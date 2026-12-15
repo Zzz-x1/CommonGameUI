@@ -2658,4 +2658,4 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 ### Unity Git 包发布
 
-发布分支 codex/upm 随两个包提供 MIT 许可证、Unity .meta、Debug Core／MVVM／Weaver DLL 及配套的可移植 PDB，另附 MVVM 控件适配生成器。项目在 manifest.json 中以同一完整提交 SHA 指定两个 Git 依赖，并提交 packages-lock.json 保持版本一致。
+主分支 main 和自 v0.1.0-beta.2 起的发布标签随两个包提供 MIT 许可证、Unity .meta、Debug Core／MVVM／Weaver DLL 及配套的可移植 PDB，另附 MVVM 控件适配生成器。项目在 manifest.json 中以同一完整提交 SHA 指定两个 Git 依赖，并提交 packages-lock.json 保持版本一致。

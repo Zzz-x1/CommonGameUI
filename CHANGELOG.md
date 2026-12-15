@@ -1,0 +1,31 @@
+# Changelog
+
+## [v0.1.0-beta.2](https://github.com/Zzz-x1/CommonGameUI/compare/v0.1.0-beta.1...v0.1.0-beta.2)
+
+### 新增 / Added
+
+- Stack 和 Modal 遵守 Single 注册。可用 `await view.WaitForCloseAsync()` 等待本次打开结束及清理完成。资源可以按类型列表预加载。
+- Unity 和 Godot 支持声明控件属性与命令，代码和编辑器共用定义。可扩展已有适配，绑定自定义控件输入，组合多项 VM 属性，并通过 `NotifyChanged` 主动刷新只读数据。
+- Unity 两个 Git 包包含调试程序集和符号。MVVM 包还包含控件适配生成器。
+
+### 变更 / Changed
+
+- 属性绑定默认在帧末合并刷新。依赖同步读回的绑定需显式使用 `BindingUpdateTiming.Immediate`。控件绑定迁移到 `slider.Bindable().Value` 等生成成员。
+- 集合按键应用快照，保留未变化的行。VM Provider 使用静态注册，运行时和预览共享绑定规则。
+
+### 修复 / Fixed
+
+- 当前页被原生引擎销毁后恢复历史页。弹窗关闭时按页面打开会话恢复焦点，避免把输入交给已失效的页面。
+- 修复节点初始化时注册生命周期回调、生成的 Dialog 调用传参和已完成 MVVM 命令的清理。异步任务在观察及释放时保留原始异常。
+
+### English
+
+- **Added** single-instance support in stacks and modals, per-opening close waits including cleanup, type-list preloading, declarative control adapters for both engines, custom two-way input, multi-property callbacks and explicit VM notifications. Unity Git packages include debug binaries and symbols.
+- **Changed** property updates now coalesce at frame end. Select `BindingUpdateTiming.Immediate` for synchronous readback and migrate to generated members such as `slider.Bindable().Value`. Keyed snapshots retain unchanged rows. Providers register statically and previews share runtime binding rules.
+- **Fixed** history recovery after native destruction, modal focus restoration, lifecycle registration during initialization, generated dialog arguments and completed command cleanup. MVVM task observation and disposal preserve original failures.
+
+## [v0.1.0-beta.1](https://github.com/Zzz-x1/CommonGameUI/releases/tag/v0.1.0-beta.1)
+
+首个公开测试版，包含 Core、Unity 和 Godot 适配、可选 MVVM 与客户端示例。
+
+First public beta with Core, Unity and Godot adapters, optional MVVM and client demos.

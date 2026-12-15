@@ -4,7 +4,7 @@
 
 [中文文档](docs/site/index.md) · [English documentation](docs/site/en/index.md)
 
-首个预发布版本：[v0.1.0-beta.1](https://github.com/Zzz-x1/CommonGameUI/releases/tag/v0.1.0-beta.1)。Unity 安装包附带 Debug DLL／PDB；先安装基础包，再按需安装 MVVM 包。Beta API 仍可能调整。
+[更新日志](CHANGELOG.md) · 当前预发布版本：[v0.1.0-beta.2](https://github.com/Zzz-x1/CommonGameUI/releases/tag/v0.1.0-beta.2)。Unity 安装包附带 Debug DLL／PDB；先安装基础包，再按需安装 MVVM 包。Beta API 仍可能调整。
 
 ## 文档
 

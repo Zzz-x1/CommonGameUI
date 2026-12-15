@@ -1,3 +1,27 @@
+# v0.1.0-beta.2
+
+商店里同时更新单价、数量和余额时，绑定现在默认在帧末显示最终报价。Unity 和 Godot 的代码与编辑器共用控件声明，项目可为自定义控件添加双向输入。Stack 和 Modal 支持单实例复用，普通窗口可用 `await view.WaitForCloseAsync()` 等待本次关闭和清理完成。
+
+**从 beta.1 升级**　需要在赋值后立即读取控件值时，指定 `BindingUpdateTiming.Immediate`。将控件绑定迁移到 `slider.Bindable().Value` 等生成成员。一起更新 Runtime、Weaver 和生成器，重新编译 VM。详见[变更记录](https://github.com/Zzz-x1/CommonGameUI/blob/v0.1.0-beta.2/CHANGELOG.md)和[绑定指南](https://github.com/Zzz-x1/CommonGameUI/blob/v0.1.0-beta.2/docs/site/manual/mvvm.md)。
+
+## 下载与安装
+
+- **Unity 6000.3**　在 Package Manager 选择 **Add package from tarball**，先安装 `com.ui-framework.unity-0.1.0-beta.2.tgz`，再按需安装 `com.ui-framework.mvvm.unity-0.1.0-beta.2.tgz`。两包已带预编译文件，无需再导入 DLL 压缩包。
+- **.NET**　`CommonGameUI-0.1.0-beta.2-dll.zip` 含 .NET Standard 2.1 Core、MVVM 和匹配的 Debug PDB。Weaver 和控件生成器仅供构建工具使用。
+- **源码和 Demo**　下载本标签的 Source code ZIP 或 tar.gz。Godot 4.7.2 .NET 用户请按 [Godot 入门](https://github.com/Zzz-x1/CommonGameUI/blob/v0.1.0-beta.2/docs/site/getting-started/godot.md)接入。框架采用 MIT，Demo 素材另见[署名记录](https://github.com/Zzz-x1/CommonGameUI/blob/v0.1.0-beta.2/Demo/Godot/Assets/SOURCES.md)。
+
+本次重新生成了 Debug 程序集，10 项 MVVM 控件生成器测试通过。未重跑全量回归、引擎原生测试或平台导出。
+
+## English
+
+Property bindings now coalesce changes at frame end. Use `BindingUpdateTiming.Immediate` where code reads a control back synchronously. Migrate to generated members such as `slider.Bindable().Value` and rebuild VMs with the matching runtime, Weaver and generator. Unity and Godot share control declarations between code and editor workflows. Stacks and modals honor single-instance registrations. Use `WaitForCloseAsync()` to await cleanup for one opening.
+
+For Unity 6000.3, install the base tarball first and optionally add the MVVM tarball. Both contain binaries. The separate DLL ZIP provides .NET Standard 2.1 runtime libraries and Debug symbols, with build tools in a separate directory. For Godot 4.7.2 .NET, use the tagged source and [setup guide](https://github.com/Zzz-x1/CommonGameUI/blob/v0.1.0-beta.2/docs/site/en/getting-started/godot.md).
+
+Debug builds and all 10 MVVM generator tests passed. Full regression, native engine tests and platform exports were not repeated. See the [changelog](https://github.com/Zzz-x1/CommonGameUI/blob/v0.1.0-beta.2/CHANGELOG.md) for details.
+
+---
+
 # v0.1.0-beta.1
 
 CommonGameUI 首个公开 Beta，采用 MIT 协议。API 尚未稳定，后续调整不保留历史兼容层。
