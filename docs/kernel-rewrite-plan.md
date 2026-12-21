@@ -1,32 +1,44 @@
 # CommonGameUI 内核重写实施计划
 
-重写 CommonGameUI 的运行时内核与更新机制，优先提高可靠性，让执行顺序可预测、可测试，并减少复杂界面中的无效工作。游戏开发者专注内容、交互和业务规则，框架承担调度、同步与清理。
+让开发者可以直接用 C# 和引擎原生控件搭建页面。Core 在宿主的单一 UI 线程上管理状态、寿命、操作、原子提交和输入保护。页面内容、控件、动画和业务流程由项目决定。
 
-规划于 2026-12-16，基于 [`1c08d22`](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77)。架构与 API 见[设计决策第 47 节](design-decisions.md#47-内核与更新机制重写)。阶段 0 已完成纯 C# 基线回放。阶段 1 已完成内部无动画 Tab 按帧提交，公开驱动尚未迁移。
+**最小用法。** 拿到容器引用后即可写 `await tabs.SwitchAsync("材料")`。项目可以自己组织页面和传递引用。普通 View 无需安装 MVVM、生成器或编辑器，也无需自行驱动内核。
 
-**先用一个页面切换证明内核时序。** 在纯 C# 测试中发起一次无动画 `SwitchAsync`，从受理一直追踪到绘制前。先验证页面状态、输入归属与 `await` 恢复顺序，再接入 Unity、Godot 和可选 MVVM。这样可以分清问题出在容器规则、原生写入，还是控件绑定。
+规划于 2026-12-16，基于 [`1c08d22`](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77)。架构与 API 见[设计决策第 47 节](design-decisions.md#47-内核与更新机制重写)。阶段 0 已完成纯 C# 基线回放。阶段 1 已完成内部无动画 Tab 按帧提交，公开驱动尚未迁移。下一步先验证[单线程边界](#阶段-1-下一步验证单线程边界)。
 
-**业务代码的变化。** 普通 View 按实例声明固定事件，每次打开只提供数据、动作和必须等待的内容。业务直接调用 Panel、Stack、Modal、Tab 并等待结果。需要数据绑定的页面可单独使用 MVVM。首显准备、输入保护、增量更新和资源清理由框架统一调度。
+**线程边界。** 所有 UI 调用都在宿主 UI 线程执行，包括读取状态、登记等待、处理取消和读取已完成结果。外部服务可以在工作线程取数。宿主或适配器先把数据、错误或取消信号送回 UI 线程，才可调用 Core。错误线程直接调用 UI 时，在读写状态或执行回调前报错。Core 不代为切换线程。
+
+**按需增加能力。** 先把普通 View 从打开到关闭的路径跑通。保留稀疏变更、可复用提交缓冲和可重复等待的轻量操作。新增池化、调度层级或异步工具前，先给出当前写法无法满足的业务用例或可复现的性能瓶颈。
 
 [交付顺序](#交付顺序) · [旧版基线](#旧版基线与验证重点) · [性能与可靠性验收](#性能与可靠性验收) · [验证入口](#按改动选用的验证入口) · [业务场景](#业务场景走查) · [分场景验收](#分场景验收用例) · [验证状态](#待确认事项与验证状态)
 
+## 本次修订供评审
+
+| 场景 | 原计划 | 本次方案与取舍 |
+| --- | --- | --- |
+| 资源加载后切页 | 内核用锁接收跨线程回执 | 宿主只把结果交回 UI 线程。Core 只处理 UI 线程上的请求，宿主须接好外部完成与取消 |
+| 第一次打开详情 | 先接生成器和层级容器组 | 直接传容器和强类型定义，手写与生成共用一种调用。项目决定如何传递引用 |
+| 多步购买 | 自定义异步方法生成器、任务转换和组合 | 普通 `async Task` 直接等待窗口。交付当帧保证仅覆盖直接等待，不延伸到外层任务 |
+| 两个入口关闭同一张卡 | 所有请求撤销后恢复窗口 | 受理后只取消各自的等待。即使无人等待也继续关闭。需要反悔的业务应在发起关闭前做决定 |
+| 列表滚动与转场 | 控件和行 VM 同时复用，点击自动提供来源 | 先复用控件，行 VM 数量仍随数据量增长。需要关联动画的调用显式提供来源 |
+
 ## 交付顺序
 
-下表是建议的实施顺序。阶段 0 至 5 打通 Core。阶段 6 只依赖阶段 2 的生成器契约，阶段 7 接入容器生命周期。列表和转场在阶段 8 联合验收。
+阶段 0 至 5 覆盖 Core 和宿主接入。阶段 6 至 9 为可选模块，按实际需要接入。阶段 10 分开验证基础安装与启用可选模块的项目。
 
 | 阶段 | 交付结果 | 关键验收 |
 | --- | --- | --- |
 | [0　基线](#阶段-0-固定业务样例和测量基线) | 可控帧、测试适配器和旧版测量记录 | 相同输入可重放，区分保留和替换的行为 |
-| [1　最小内核](#阶段-1-先让无动画-tab-按帧提交) | 统一调度、批量提交、`UIOperation`、无动画 Tab | 每帧至多提交一次，直接等待者在交付帧绘制前恢复 |
-| [2　最小引擎接入](#阶段-2-让两端只装-core-就能打开页面) | 打开身份、View 生命周期、生成的窗口定义及两端帧入口 | 不安装 MVVM 即可编译并打开页面，异步首显无旧内容 |
+| [1　最小内核](#阶段-1-先让无动画-tab-按帧提交) | 单线程调度、跨容器原子提交、`UIOperation`、无动画 Tab | 每帧至多提交一次，直接等待者在交付帧绘制前恢复 |
+| [2　最小引擎接入](#阶段-2-让两端只装-core-就能打开页面) | 打开身份、View 生命周期、可直接声明的窗口定义及两端帧入口 | 不安装生成器和 MVVM 即可编译并打开页面，异步首显无旧内容 |
 | [3　容器与实例](#阶段-3-容器页面寿命与输入保护) | Panel、Stack、内嵌 Tab、缓存、异步按钮与输入保护 | 独立窗口不互相阻塞，旧操作不能写回重开的页面 |
 | [4　Modal](#阶段-4-modal结果与排队) | 嵌套确认、独立作答、排队与中间弹窗取消 | 让出结构队列，只有所属容器空闲时才显示排队项 |
-| [5　转场与预算](#阶段-5-转场与宿主调度) | 统一选择和调度转场，宿主共享分帧预算 | 父级关闭时子转场先停写，整组只清理一次 |
+| [5　转场与预算](#阶段-5-转场与宿主调度) | 项目指定来源，宿主按帧限制预热工作量 | 父级关闭时子转场先停写，整组只清理一次 |
 | [6　绑定编译](#阶段-6-可选-mvvm-的生成和织入) | 强类型与字符串共用成员信息，IL Weaver 织入通知 | 显式跨 VM 依赖和跨程序集注册在两端可用 |
 | [7　增量刷新](#阶段-7-按变化刷新控件并管理-vm-寿命) | 来源归属、即时输入、绘制前合并与隐藏恢复 | 单项变化不遍历所有绑定，旧 VM 在使用结束后释放 |
 | [8　列表与复用](#阶段-8-普通列表虚拟列表与关联转场) | 普通列表、等尺寸虚拟列表与网格、关联转场 | 行身份正确，可见控件数量由视口和缓冲决定 |
 | [9　制作工具](#阶段-9-两端可视化制作与静态预览) | Unity 与 Godot 的可视化绑定和静态样本 | 代码与可视化结果一致，预览不执行业务 VM |
-| [10　端到端交付](#阶段-10-完整接入验证与本地交付) | 两端 Demo、生成器、实际引用的程序集与中英文指南 | 复核真实业务流程、包版本匹配和性能对照，移除旧实现 |
+| [10　端到端交付](#阶段-10-完整接入验证与本地交付) | 两端 Demo、启用的可选模块、实际引用的程序集与中英文指南 | 复核真实业务流程、包版本匹配和性能对照，移除旧实现 |
 
 ## 验收顺序与范围边界
 
@@ -36,13 +48,15 @@
 
 **同步交付。** 一项公开行为改变时，一起更新相关运行时、生成器、测试、引擎引用、受影响的 Demo 场景和中英文用法。最后一阶段做完整联调。实施期间按[工程协作约定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/AGENTS.md)将通用契约维护在[唯一设计文档](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md)，不保留旧版兼容层。
 
-**范围外。** 不引入项目专用层级、自动控件焦点、原生动画属性自动恢复或计算属性依赖推断。实时编辑预览留到静态样本流程经实际项目验证后再评估。
+**暂缓。** 自定义异步方法生成器、框架版 `WhenAll`、通用 `Task` 转换、多级优先队列和行 VM 池均不作为交付前提。只有直接等待无法表达实际业务时才重评异步工具。用预热竞争和列表内存实测决定是否细分预算或复用 VM。
+
+**范围外。** 不引入跨线程 UI API、自动推断转场来源、项目专用层级、自动控件焦点、原生动画属性自动恢复或计算属性依赖推断。实时编辑预览留作后续候选。
 
 ## 执行顺序
 
 **先打通 Core。** 按 0 → 1 → 2 → 3 → 4 → 5 的顺序推进。阶段 1 先证明时序，阶段 2 让同一份普通 View 在两个引擎工作。转换 API 时同步修改受影响的调用方、测试和引擎使用的程序集。
 
-**再接可选模块。** 阶段 6 依赖 2 的类型与生成器契约，7 汇合 3 和 6，8 汇合 5 和 7，9 依赖 8。阶段 10 依据本计划完成两端交付。阶段号表示依赖与验收顺序，跨程序集不可分割的修改合并交付。
+**再接可选模块。** 阶段 6 依赖 2 的类型契约，7 汇合 3 和 6，8 汇合 5 和 7，9 依赖 8。阶段 10 可先验证基础包。阶段号表示依赖与验收顺序，跨程序集不可分割的修改合并交付。
 
 **变更边界。** 每阶段先写出应保留的业务结果、要替换的旧断言和可复现的失败路径。每次修改使用一套有效的公开 API 和驱动。对照旧版时用独立基线数据，不在产品中保留旧入口、双驱动或开关。以下链接指向重写前的定位入口，文件可按新职责重组。
 
@@ -87,11 +101,11 @@ dotnet test tests/UIFramework.Mvvm.Tests -c Release --filter Scenario=KernelBase
 
 **依赖 0。** 从 [UIContext](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/UIContext.cs)、[操作队列](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/ContainerOperations.cs)、[Tab](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L522) 和 [UINode 状态计算](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/UINode.cs#L59)切入。首个可运行结果是纯 C#、两个已经准备好的内嵌页、一次 `SwitchAsync("材料")`，无需 MVVM 或引擎。
 
-**第一步。** 用独立打开记录保存身份与已提交状态。操作按槽位和代次定位，活跃工作用紧凑表与就绪队列保存。回执只登记完成，固定收集时点交换缓冲，核对操作及等待身份。通知、清理、等待者恢复均在锁外执行。
+**第一步。** 每个容器只推进可执行的队首。UI 线程每帧固定收集一次回执，核对操作与等待身份。复用槽位时核对代次，保留仍可被调用方读取的结果。内部表和槽位按实际成本选用。
 
-**第二步。** 让容器先算目标结构。合并受影响子树，自上而下计算最终显隐、激活和输入，只写差异。整批复核通过后截止普通取消，写入成功再统一发布。末尾隔离通知异常、完成必要清理、恢复直接等待者，并提供可选的绘制前刷新入口。
+**第二步。** 让容器先算目标结构。合并受影响子树，自上而下计算最终显隐、激活和输入，只写差异。同批按请求受理顺序处理，未就绪项不阻塞其他容器。整批复核通过后截止普通取消，写入成功再统一发布。逐个记录同步用户通知异常并继续，操作结果不受影响。各操作完成必要清理后恢复直接等待者，最后执行可选的绘制前刷新。
 
-**第三步。** 实现 `UIOperation` 和泛型版本的等待器、异步方法生成器、重复等待与 `WhenAll`。外部 `Task` 通过显式转换接入所属上下文。完成记录和调度槽位分开，先固定结果再恢复等待者，旧操作副本始终可读。
+**第三步。** 保留轻量 `UIOperation` 等待器。先固定本次可交付的结果，再在 UI 线程恢复直接等待者。业务多步流程可写成 `async Task`。只有直接等待框架操作享有交付帧时序保证。带结果的类型等到窗口引用或弹窗确实需要时再加。
 
 | 第一个验收用例 | 必须观察到的结果 |
 | --- | --- |
@@ -99,13 +113,13 @@ dotnet test tests/UIFramework.Mvvm.Tests -c Release --filter Scenario=KernelBase
 | 当帧提交与通知 | 当前页变为材料，通知看到整批最终状态，符合条件的输入已恢复 |
 | 必要清理完成，直接等待者继续打开详情 | 等待者在交付帧绘制前恢复，本帧不再提交第二次 |
 | 清理跨帧、无结构变化的帧也收到结果 | 无需空提交即可交付，其他可执行操作不被拖住 |
-| 重复等待、复用槽位、同一操作两次放入组合 | 已完成项返回原结果，每个登记位置只结算一次 |
+| 同一操作有两个等待者，槽位复用后再次等待 | 每位等待者只恢复一次，旧操作仍返回原结果 |
 
-**失败验证。** 在复核前后注入取消、回调重入、迟到回执、部分原生写入失败和回滚失败。可恢复时不发布未完成状态。不可恢复时停止受影响的 UIContext，另一个上下文继续。保留首个原始错误与清理错误。此步未稳定前先修正调度路径。
+**失败验证。** 在复核前后注入取消、回调重入、迟到回执、部分原生写入失败和回滚失败。可恢复时不发布未完成状态。恢复失败仅停止受影响上下文的结构操作，仍允许清理和销毁。其他上下文继续。写入错误记录一次，被回滚的操作共享原始异常，额外清理错误保留可查。此步未稳定前先修正调度路径。
 
 ### 阶段 1 首个内部里程碑
 
-[纯 C# 回放](../tests/UIFramework.Tests/TabKernelTests.cs)使用真实 `UIContext`、`TabContainerNode` 与已绑定的叶页。公开入口完成初选，随后只由测试宿主推进内部 [TabKernel](../src/UIFramework.Core/TabKernel.cs)。每次 `Advance` 代表一帧，末尾回调模拟普通绑定刷新。准备与清理可通过受控回执延迟。未接入引擎帧循环、嵌套子树、动画或 MVVM。公开驱动迁移、泛型操作、异步方法生成器和 `WhenAll` 留待后续。
+[纯 C# 回放](../tests/UIFramework.Tests/TabKernelTests.cs)使用真实 `UIContext`、`TabContainerNode` 与已绑定的叶页。公开入口完成初选，随后只由测试宿主推进内部 [TabKernel](../src/UIFramework.Core/TabKernel.cs)。每次 `Advance` 代表一帧，末尾回调模拟普通绑定刷新。准备与清理可通过受控回执延迟。未接入引擎帧循环、嵌套子树、动画或 MVVM。以下记录对应 `eb7c2cc`，早于单线程边界调整。
 
 - 装备切到材料、音频切到图形。受理即保护输入，写入时仍读到两个旧选择。两种回执顺序下首条退出通知都看到两个新选择。视图与处理器分别抛错时只记日志，当帧继续。写入、通知和等待者发起的后续请求最早下一帧发布。
 - 队首等待时其他容器可提交。每帧只交换一次回执缓冲，受理序号兼作槽位代次，准备与清理各有独立等待标识。覆盖取消截止前后、目标销毁、槽位复用、重复回执和等待者多次读取。
@@ -127,15 +141,24 @@ dotnet test tests/UIFramework.Mvvm.Tests -c Release --filter Scenario=KernelBase
 DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filter 'FullyQualifiedName~Kernel|FullyQualifiedName~LifecycleTests' --logger 'console;verbosity=detailed'
 ```
 
+### 阶段 1 下一步验证单线程边界
+
+**现状。** [TabKernel](../src/UIFramework.Core/TabKernel.cs) 已在受理和推进时检查线程，但回执登记和缓冲交换仍用锁。取消注册可能在取消方线程调用 `Receipt.Complete`。[UIOperation](../src/UIFramework.Core/UIOperation.cs) 也还没有完整检查等待者所在线程。下面是待验证的改动，不能沿用上次测试结论。
+
+1. 沿用宿主的 `VerifyAccess` 或等价检查。在工作线程尝试请求、查询、推进、登记等待、读取已完成结果和销毁。断言调用明确失败，状态、队列、输入、回调次数均不变。
+2. 用手动宿主暂存外部结果。准备挂起时从工作线程取消。工作线程只给宿主发信号。UI 线程收到后唤醒一次、恢复输入并交付取消。无需等原始加载结束或逐帧轮询。随后让旧加载返回，验证换页、重开和销毁后均无过期写入。
+3. 仅在 UI 线程登记及交换回执，移除 Core 为跨线程投递设置的锁。分别在收集前后、最终复核前后触发信号。复核前复查普通取消，截止后不得拆散本批。验证回调重入仍不能引发第二次提交。
+4. 重跑上述回放，记录 UI 线程身份、实际写入、空闲及挂起帧分配。单独统计宿主转交成本。通过后再迁移公开入口。
+
 ## 阶段 2 让两端只装 Core 就能打开页面
 
-**依赖 1。** 用 `UIContext.Root`、项目容器组、最小 Panel、`WindowRef<TView>` 和 `Self` 串起普通 View。落实 `OnCreate`、`OnOpen`、`Prepare`、`OnClose` 与每次打开独立的令牌。同步调用保持同步，`Prepare` 应用结果前验证本次打开仍有效。
+**依赖 1。** 用 `UIContext.Root`、直接传入的容器引用、最小 Panel、`WindowRef<TView>` 和 `Self` 串起普通 View。落实 `OnCreate`、`OnOpen`、`Prepare`、`OnClose` 与每次打开独立的令牌。同步调用保持同步，`Prepare` 应用结果前验证本次打开仍有效。
 
-**先验证编译链。** 从 [窗口生成器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Generators/UIResourceGenerator.cs)生成无参、有参、带结果的窗口定义。给 [Core 示例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/examples/core/CoreExamples.csproj)和 [Godot 教程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/examples/godot/Tutorial.csproj)接入生成器。Unity 基础包单独分发窗口生成器，不能依赖可选 MVVM 包。现有两类生成器引用的 Roslyn 版本不同，需在目标 Unity 编译器实际加载并编译生成的调用。
+**先跑通普通 View。** 直接声明强类型窗口定义并传入容器引用。用普通 C# 方法打开详情、加载数据和关闭。生成器只为启用它的项目生成同一种定义。层级查找可由项目按需提供。
 
-**再验证一帧。** 核对 Unity 的 [FramePump](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/FramePump.cs)、[LifetimeRunner](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/LifetimeRunner.cs) 和 Godot 的 [场景树寿命管理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Lifetimes.cs)。每个宿主循环只有一处驱动同一上下文。引擎负责时钟、资源、原生对象寿命与最终写入，焦点交给引擎和项目。
+**再验证一帧。** 核对 Unity 的 [FramePump](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/FramePump.cs)、[LifetimeRunner](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/LifetimeRunner.cs) 和 Godot 的 [场景树寿命管理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Lifetimes.cs)。每个宿主循环只有一处驱动同一上下文。外部加载完成后用宿主现有机制回到 UI 线程，核验打开身份后才应用数据。引擎负责时钟、资源、原生对象寿命与最终写入，焦点交给引擎和项目。
 
-**交付证据。** 在纯 C#、Godot 4.7.2 .NET 和 Unity 基础包样例中，从生成的定义打开详情、应用延迟数据并关闭。两端第一帧都不能显示旧数据。让引擎在准备中销毁对象，核对资源只归还一次、等待者有终态、停机不依赖下一次正常帧。移除可选 MVVM 引用再编译最小项目。
+**交付证据。** 在纯 C#、Godot 4.7.2 .NET 和 Unity 基础包样例中，从手写定义打开详情、应用延迟数据并关闭。两端第一帧都不能显示旧数据。让引擎在准备中销毁对象，核对资源只归还一次、等待者有终态、停机不依赖下一次正常帧。基础样例须在没有生成器、MVVM 和织入工具时独立编译。
 
 ## 阶段 3 容器、页面寿命与输入保护
 
@@ -143,7 +166,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 | 用例 | 交付与验收 |
 | --- | --- |
-| 两张 Panel 对比卡同时关闭 | 不同卡独立推进，同一卡串行。逆序完成时层级正确，共用关闭的各方独立取消，最后一个撤销后再来请求不继承旧取消 |
+| 两张 Panel 对比卡同时关闭 | 不同卡独立推进，同一卡只执行一次关闭。取消等待只影响该调用方，即使所有人都停止等待，已受理的关闭仍继续。逆序完成后层级正确 |
 | Stack 进入详情后连续返回 | 重开下层单实例直接返回。前序提交前取消或失败时取消依赖它的无目标返回，后续指定目标仍独立执行 |
 | 内嵌 Tab 与嵌套初选 | 绑定资源中已有实例，名称缺失或重复时报错。只等待本次实际创建的首批内容。声明预热的子页在父页显示后按预算准备 |
 | 隐藏、关闭、重开 | 隐藏保留变化，默认关闭销毁，指定缓存才休眠。旧实例忙则新建，空闲才复用。旧引用不能操作新页面 |
@@ -161,19 +184,21 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 ## 阶段 5 转场与宿主调度
 
-**依赖 3、4。** 将 [转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs)与[效果声明](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Transitions.cs)分开。容器默认、页面配置、调用覆盖逐层决定一组效果，保留直接返回所需的覆盖和来源身份。Tab 只提供声明顺序。每次播放创建独立实例。
+**依赖 3、4。** 将 [转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs)与[效果声明](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Transitions.cs)分开。容器默认、页面配置、调用覆盖逐层决定一组效果，需要关联动画时显式传入 `origin`，未传时播放普通转场。保留直接返回所需的覆盖和来源身份。Tab 只提供声明顺序。每次播放创建独立实例。
 
 **两条播放路径。** 内核更新活跃的进度回调，项目可通过异步接口交给 Unity Timeline 或 Godot 原生播放器。普通主动停播按提前完成处理。内核请求取消时先停止写入，整组结束后统一清理。项目负责恢复自己的表现属性。时长、延迟、错峰和速度由可调资源提供并标明单位。
 
 **两端验收。** 在 [Unity 时间线](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/TimelineTransitions.cs)和 [Godot 转场](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Transitions.cs)验证跨页来源、不同播放顺序、单段失败、外部停播、父页关闭与迟到完成。未停写前不回收参与对象。父页退场前先恢复子树已提交状态。取消期间不重复释放遮罩、实例或输入保护。
 
-**预算。** 同一宿主的多个上下文共用预算，主动请求优先于可见缺口、缓冲和后台预热。先用 Tab 预热验证，再让阶段 8 的列表加入竞争。记录单次不可拆分的实例化超时，预算只能限制是否继续开始下一项，必要清理和结果交付不被预算推迟。
+**预算。** 在同一 UI 线程优先满足当前需要，剩余时间才做预热。按需用宿主的一个时间预算限制下一项创建，沿用已有进度。记录单次实例化超时。必要提交、清理和结果交付不受预热预算限制。先验证 Tab，再按需加入列表。
 
 ## 阶段 6 可选 MVVM 的生成和织入
 
-**依赖 2。** 对照 [绑定计划](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingPlans.cs)、[控件生成器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Generators/ControlAdapterGenerator.cs) 和 [Weaver](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs)，先约定来源类型、属性、动作和方向的描述。C# 使用生成的强类型成员，编辑器保留稳定字符串路径。两个入口解析到同一成员和执行路径，场景不保存构建内编号。
+**可选窗口生成。** 基于阶段 2 的定义验证[窗口生成器](../src/UIFramework.Generators/UIResourceGenerator.cs)。独立验证无参、带参、带结果的定义与手写定义共用同一套调用。在 Godot 及 Unity 实际编译器中验证可独立安装，无需引用 MVVM。
 
-**编译顺序。** 源生成器先产生编译所需的窗口和绑定成员。编译完成后 IL Weaver 注入属性通知、显式依赖和静态注册。核对 [Godot 编译目标](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/build/UIFramework.Mvvm.targets)、[Unity IL 后处理器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Unity/Editor/CodeGen/MvvmILPostProcessor.cs)和依赖程序集注册。计算属性只使用显式依赖，覆盖跨 VM 路径，不推断 getter，也不引入专门 Analyzer。
+**可选 MVVM，依赖 2。** 对照 [绑定计划](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingPlans.cs)、[控件生成器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Generators/ControlAdapterGenerator.cs) 和 [Weaver](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs)，先约定来源类型、属性、动作和方向的描述。C# 使用生成的强类型成员，编辑器保留稳定字符串路径。两个入口解析到同一成员和执行路径，场景不保存构建内编号。
+
+**编译顺序。** MVVM 生成器先产生绑定成员。编译完成后 IL Weaver 注入属性通知、显式依赖和静态注册。核对 [Godot 编译目标](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/build/UIFramework.Mvvm.targets)、[Unity IL 后处理器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Unity/Editor/CodeGen/MvvmILPostProcessor.cs)和依赖程序集注册。计算属性只使用显式依赖，覆盖跨 VM 路径，不推断 getter，也不引入专门 Analyzer。
 
 **验收。** 同一报价和按钮用强类型、字符串分别绑定，逐项核对结果。缺失成员、类型错误和依赖环必须暴露。用 [跨程序集样例](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.ProviderFixture)覆盖玩家 VM 在独立程序集、页面在主工程的情况。验证增量重编译不重复织入、各引擎注册不丢失、Core 独立项目不加载 Weaver。
 
@@ -193,7 +218,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 **依赖 5、7。** 先用 [集合条目](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/CollectionItems.cs)完成按稳定物品 ID 的普通列表，再对接 [Unity](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Unity/Runtime/CollectionTarget.cs) 和 [Godot](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Godot/CollectionTarget.cs) 视口。合并集合变化，区分身份、位置和绑定代次。首批移位保留等待，被替换则撤销旧等待，迟到回执不能覆盖新行。
 
-**虚拟列表。** 支持等尺寸列表和网格。完整行 VM 集合与按可见范围复用 VM 共用绑定流程，允许按 ID 或整体刷新。先复用，再按宿主预算补建。每帧取最终可见范围，未准备好的位置不能显示旧内容或响应旧动作。忙碌 VM 与可复用控件分别核算。
+**虚拟列表。** 支持等尺寸列表和网格。先借用已有的行 VM，按稳定键复用可见范围和缓冲区的控件。每帧只处理最终范围，未就绪的位置不能显示旧内容或响应旧动作。分开统计控件、订阅和行 VM 的成本。
 
 **返回验收。** 同一物品卡在商店和背包固定绑定、分别注入数据与动作。打开详情后排序、筛除、删除或替换原物品。默认跟随原 ID，也支持保留滚动位置。关联转场期间只暂缓关联列表结构变化，整组清理后按最新数据同步一次。核对滚动位置、可见内容、点击对象、布局和资源持有量。
 
@@ -205,7 +230,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 ## 阶段 10 完整接入、验证与本地交付
 
-**依赖 4、5、8、9。** 前面每步都同步相应调用方与资源。最后串联两端的登录、设置、商店购买、奖励、背包排序返回、对比卡、邀请取消和缓存重开。对照 [Godot Demo 测试](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests) 与 [Unity 流程测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Tests/ClientFlowTests.cs)。验证从普通 View 逐页采用可选 MVVM，不需要修改已经可用的普通页面。
+**基础验收依赖 4、5。** 两端先用普通 View 验证打开、返回、确认与关闭。启用列表和编辑器时再纳入 8、9 的用例。 前面每步都同步相应调用方与资源。最后串联两端的登录、设置、商店购买、奖励、背包排序返回、对比卡、邀请取消和缓存重开。对照 [Godot Demo 测试](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests) 与 [Unity 流程测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Tests/ClientFlowTests.cs)。验证从普通 View 逐页采用可选 MVVM，不需要修改已经可用的普通页面。
 
 **移除旧路径。** 检查旧队列、分散的逐帧观察、自动控件焦点、旧运行时 VM 模板、过期 API、自动生成代码、引擎序列化引用和 Demo 脚本。仅删除已被本次契约替换的实现。测试与文档示例同时改成新调用，旧测试数不能作为新版正确性的证明。
 
@@ -249,7 +274,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 **验证要求。** 在测试适配器部分写入后主动抛错。分别覆盖可恢复与不可恢复的路径，检查本批及排队任务有明确结果、清理错误可观察、同宿主其他 UIContext 继续工作。停止结构操作本身无法保证故障控件已停止接收原生输入。
 
-**集中交付的性能风险。** 同一操作的多个直接等待者及已就绪的 `WhenAll` 都要在交付当帧恢复。恢复后同步执行的业务代码会推迟绘制前刷新。建议先固定本批结果与等待者，再迭代派发，避免回调反复进入结构调度。单独统计结算、业务续接、绑定刷新各自的峰值耗时，不把已承诺当帧恢复的等待者移入后台分帧预算。
+**集中交付的性能风险。** 同一操作的多个直接等待者 都要在交付当帧恢复。恢复后同步执行的业务代码会推迟绘制前刷新。建议先固定本批结果与等待者，再迭代派发，避免回调反复进入结构调度。单独统计结算、业务续接、绑定刷新各自的峰值耗时，不把已承诺当帧恢复的等待者移入预热预算。
 
 **任务观察成本。** [帧驱动](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/MvvmFrameDriver.cs#L28)逐帧调用 [ObserveTasks](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/MvvmRuntime.cs#L191)。现有实现遍历所有绑定作用域，任务非空时每帧复制任务数组，完成后再逐个从列表移除。建议框架任务在完成时登记一次，由所属运行时按批消费。外部回执遵守固定收集点，内核本批已确定的结果仍可当帧交付。固定挂起而无新增完成结果时，单独验证访问量与托管分配。
 
@@ -275,11 +300,11 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 | 固定 4 个活跃转场，逐步增加隐藏窗口数 | 只推进 4 个，单段一帧至多一次。分开报告原生寿命观察与 Core 成本 |
 | 同一 Tab 来回切换，页面深度 5 与 10，增加无关兄弟页 | 单上下文每帧最多提交一次。记录状态求值与原生写入次数，无关子树不因局部变更重写 |
 | 100、1,000、10,000 条绑定，分别改变 1 条和全部 | 单条修改只触达依赖项。一个双向输入提交只做一轮即时合并。记录全量变化与恢复首帧峰值 |
-| 1,000 与 10,000 件物品，视口 20 格，缓冲 4 格 | 稳态活动格子约 24 个，随可见范围变化。区分原始数据索引、完整 VM、复用 VM、忙碌实例与活动控件 |
-| 1、100、1,000 个操作同帧完成 | 直接等待者和就绪组合在交付帧各恢复一次。记录等待者派发、业务续接与刷新三项峰值 |
+| 1,000 与 10,000 件物品，视口 20 格，缓冲 4 格 | 稳态活动格子约 24 个，随可见范围变化。区分原始数据索引、借用的行 VM、忙碌实例与活动控件 |
+| 1、100、1,000 个操作同帧完成 | 直接等待者在交付帧各恢复一次。记录等待者派发、业务续接与刷新三项峰值 |
 | 反复关闭、取消、换源与重开，再让所有旧任务结束 | 非缓存实例、临时引用、令牌注册与旧订阅回到稳定水平。单列显式缓存、保留容量和调用方仍持有的结果 |
 
-**解释目标。** 同步成功、转发现有操作、重复读取成功结果和预热后的调度循环以零分配为目标。跨帧完成记录、多等待者、组合结果、外部 Task 转换、取消和异常逐项给实测值。不要为压低分配复用仍可被读取的完成结果。
+**解释目标。** 同步成功、转发现有操作、重复读取成功结果和预热后的调度循环以零分配为目标。跨帧完成记录、多等待者、取消和异常逐项给实测值。不要为压低分配复用仍可被读取的完成结果。
 
 **判定。** 执行时序、输入归属、过期写入、重复结算、原始异常和资源泄漏属于正确性要求。发现偏差先用最小用例复现并修正。尚无目标设备基线的毫秒数不设硬阈值。出现性能回退要复测并给出归因及取舍，不能只报告平均值。
 
@@ -299,16 +324,16 @@ dotnet test tests/UIFramework.Mvvm.Generators.Tests/UIFramework.Mvvm.Generators.
 
 ### Unity 基础包和可选包
 
-**独立接入。** 更新 [Test-UnityNodes.ps1](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Test-UnityNodes.ps1) 对新窗口生成器的接入和固定用例数检查。该脚本目前会把 Release Core DLL 写入包目录。改为隔离测试产物或在检查完成后恢复正式配置，防止包中 DLL 与 PDB 不匹配。
+**独立接入。** 更新 [Test-UnityNodes.ps1](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Test-UnityNodes.ps1)，先检查无生成器时的窗口调用，再独立测试可选生成器。该脚本目前会把 Release Core DLL 写入包目录。改为隔离测试产物或在检查完成后恢复正式配置，防止包中 DLL 与 PDB 不匹配。
 
-**完整接入。** 更新 [Prepare-Mvvm.ps1](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Prepare-Mvvm.ps1) 使 Core 窗口生成器能独立分发。检查 Unity 项目真实解析的包、生成代码、IL 后处理与原生控件。执行 [Run-UnityDemo.ps1](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Run-UnityDemo.ps1) 的 Play Mode 验证。跨程序集注册和编辑器导入改变时，加测[注册与转换器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Test-MvvmConverters.ps1)。涉及裁剪、AOT 或交付路径时，用 [WebGL 样例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Test-MvvmWebGL.ps1) 做针对性验证。
+**完整接入。** 更新 [Prepare-Mvvm.ps1](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Prepare-Mvvm.ps1) 使可选窗口生成器能独立分发。检查 Unity 项目真实解析的包、生成代码、IL 后处理与原生控件。执行 [Run-UnityDemo.ps1](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Run-UnityDemo.ps1) 的 Play Mode 验证。跨程序集注册和编辑器导入改变时，加测[注册与转换器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Test-MvvmConverters.ps1)。涉及裁剪、AOT 或交付路径时，用 [WebGL 样例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/scripts/Test-MvvmWebGL.ps1) 做针对性验证。
 
 ```powershell
 ./scripts/Run-UnityDemo.ps1 -Configuration Debug -SelfTest
 ./scripts/Prepare-Mvvm.ps1 -Configuration Debug
 ```
 
-**交付复核。** 按[仓库发布约定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L2661)在可能覆盖包的脚本之后核对 Debug Core、MVVM、Weaver DLL 和对应便携 PDB，窗口及绑定生成器、`.meta` 与实际安装位置。逐项比对产物与包内散列，检查只有 Core、Core 加 MVVM 两种组合。测试工程的输出不能替代引擎引用的 DLL。
+**交付复核。** 按[仓库发布约定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L2661)在可能覆盖包的脚本之后核对 Debug Core、MVVM、Weaver DLL 和对应便携 PDB，窗口及绑定生成器、`.meta` 与实际安装位置。逐项比对产物与包内散列，分别检查基础包、基础包加窗口生成器和启用 MVVM 的项目。测试工程的输出不能替代引擎引用的 DLL。
 
 ### Godot 与双语文档
 
@@ -356,14 +381,14 @@ dotnet test tests/UIFramework.Mvvm.Generators.Tests/UIFramework.Mvvm.Generators.
 
 #### 编写页面和绑定
 
-**从列表进入购买页。** 项目在所属 UIContext 提供一次 `Player`。`AppUI` 提供模态容器 `Dialogs`，`ShellUI` 提供页面栈 `Pages`。两条请求来自不同的玩家操作。商品行只接受本次物品和动作，商店注入打开购买页的动作，省去[逐行改写绑定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ShopView.cs#L27)。
+**从列表进入购买页。** 项目在所属 UIContext 提供一次 `Player`。项目把页面栈 `pages` 和模态容器 `dialogs` 直接传给需要它们的页面。两条请求来自不同的玩家操作。商品行只接受本次物品和动作，商店注入打开购买页的动作，省去[逐行改写绑定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ShopView.cs#L27)。
 
 ```csharp
 // 大厅的商店入口
-await GetUI<ShellUI>().Pages.PushAsync(Views.Shop);
+await pages.PushAsync(Views.Shop);
 
 // 商品行的选择动作
-await GetUI<AppUI>().Dialogs.OpenAsync(Views.Purchase, itemId);
+await dialogs.OpenAsync(Views.Purchase, itemId);
 ```
 
 **购买页。** `OrderVm` 是项目的普通 C# 对象。`SelectItem` 根据 ID 读取商品并重置数量。`Total` 显式依赖单价和数量，`CanBuy` 显式依赖总价和玩家余额。绑定可通过编辑器配置或在 `OnCreate` 声明一次，避免同一目标绑定两次。下例 `Bind.TwoWay`、带可用条件和保护范围的 `Bind.Click` 是便于检查业务写法的候选签名。`protect: this` 表示仅保护这张购买页及其关联的返回入口。控件、`store` 及商品查询由项目提供。
@@ -392,9 +417,8 @@ protected override void OnOpen(int itemId)
 **点击购买。** 本例按 Unity 的顺序处理。确认前固定本次商品、数量与价格。确认文案和实际扣款使用同一份数据，不能在等待后取当前控件的数量。示例沿用项目固定价格表。[Store.Buy](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientStore.cs#L61)会再次检查余额并完成扣款、入包和数据通知。余额不足或保存出错时不能继续打开奖励。若项目有动态定价，还须由业务核对确认的报价是否仍有效。
 
 ```csharp
-private async UIOperation BuyAsync()
+private async Task BuyAsync()
 {
-    var dialogs = GetUI<AppUI>().Dialogs;
     var id = Order.ItemId;
     var name = Order.Name;
     var count = Order.Quantity;
@@ -421,21 +445,12 @@ private async UIOperation BuyAsync()
 
 **业务手动保存的 VM 引用。** `Order.Player = Player` 只在打开时传入当前实例。玩家对象内余额变化会沿显式依赖更新。若在页面存活期间替换整个账号，业务属性不会自动收到新引用。项目需要结束旧订单或重新注入相应玩家，跨账号的交易由业务层拒绝。框架只自动切换按来源建立的绑定。
 
-**事件和命令统一接收框架操作。** [Unity 按钮入口](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientViews.cs#L25)、[Godot 按钮入口](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientView.cs#L24)和[物品行动作](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientInventoryVm.cs#L22)目前依赖 `Func<Task>`，[现有命令织入](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs#L253)只接受 `void` 和 `Task`。重写时要同步修改委托、编译后织入和执行跟踪，不能让调用在转成无返回值的同步回调时丢失操作。
+**事件和命令使用普通 C#。** 同步回调直接返回，异步回调返回 `Task`。沿用 [Unity 按钮](../Demo/Unity/Assets/Scripts/ClientViews.cs#L25)与 [Godot 按钮](../Demo/Godot/Scripts/ClientView.cs#L24)的任务观察方式，异步期间保护关联输入。业务可在方法内部直接等待窗口操作。只有该次直接等待享有交付帧保证，外层任务按 C# 与宿主的调度规则恢复。
 
-**打开商店只需直接返回操作。** 无结果操作返回 `UIOperation`，有结果操作返回 `UIOperation<T>`。按钮无需使用打开引用时，框架仍跟踪完成、错误、取消与输入保护。需要消费结果时使用上面的 `async UIOperation BuyAsync()`。普通 `Task` 由外部业务库提供，接入方式见异步操作设计。
-
-```csharp
-BindClick(shopButton, () => pages.PushAsync(Views.Shop));
-```
-
-**保存操作提案。** 外部存档接口若返回 `Task`，按钮可以直接返回转换后的 `UIOperation`。示例中的 `saves` 是项目服务。明确指定当前页面所属的 `UIContext`，便于两个上下文同时运行时各自接收完成结果。
+**保存按钮。** 仅转发已有的 `Task` 时直接传方法组。业务服务负责存档，宿主在 UI 线程处理其结果和按钮状态。
 
 ```csharp
-private UIOperation SaveAsync()
-{
-    return saves.SaveAsync().AsUIOperation(Context);
-}
+BindClick(saveButton, saves.SaveAsync);
 ```
 
 ### 背包与详情
@@ -447,17 +462,17 @@ private UIOperation SaveAsync()
 | 打开背包 | 声明默认分类、条目模板和绑定 | 准备初选 Tab 和进入首批的物品，按身份等待就绪 |
 | 筛选或排序 | 提供最新业务结果和稳定物品 ID | 复用匹配条目，更新可见范围的绑定 |
 | 滚动 | 点击动作只使用当前物品 ID | 优先换绑离开屏幕的格子，按统一预算补建控件 |
-| 打开详情 | 将物品 ID 传入 `PushAsync` | 受理时取得转场来源并保护关联区域，内容和布局就绪后启动转场 |
+| 打开详情 | 传入物品 ID，需要关联动画时显式传入来源 | 保护关联区域，内容和布局就绪后启动转场 |
 | 在详情中取消收藏 | 业务修改收藏状态 | 已完全隐藏的列表只记录变化，重新显示前再同步 |
 | 返回原列表 | 保留分类与筛选条件 | 按最新顺序核对物品身份并恢复滚动位置 |
 | 打开另一件物品 | `OnOpen` 选择新物品 | 空闲时复用缓存详情，旧实例忙时新建，首次可见内容必须属于新物品 |
 
-**只在交互发生时发起窗口操作。** `GetUI<ShellUI>()` 从背包所在分支取得项目容器。条目把触发当时的业务键传给父页面提供的动作。示例沿用项目中的 `ItemDetailsView` 和字符串 ID。列表滚动无需为每一帧创建 `UIOperation`。
+**仅在点击时打开详情。** 项目提供页面栈和物品列表。关联动画的来源由调用方显式指定。若需等待服务校验，先保存来源，在 UI 线程恢复后核对物品和绑定。省略来源时播放普通转场。
 
 ```csharp
-private UIOperation<WindowRef<ItemDetailsView>> OpenItem(string itemId)
+private async Task OpenItemAsync(string itemId)
 {
-    return GetUI<ShellUI>().Pages.PushAsync(Views.ItemDetails, itemId);
+    await pages.PushAsync(Views.ItemDetails, itemId, origin: equipment.Origin(itemId));
 }
 ```
 
@@ -470,10 +485,10 @@ private UIOperation<WindowRef<ItemDetailsView>> OpenItem(string itemId)
 ### 窗口定义与生命周期
 
 - **窗口调用。** 用两端详情页验证不同 ID 类型，用确认框验证文案输入和布尔结果。分别编译正确调用、缺少必传参数、参数类型错误和结果类型错误的用例。检查返回背包恢复原打开记录，带参调用无需业务转换类型。只使用 Core 时也能完成操作。
-- **窗口定义生成。** 分别用特性里的地址和编辑器关联的资源打开同一类窗口，验证两种配置能产生相同的强类型调用。覆盖跨命名空间同名页面、替换资源、缺失或重复配置，以及不安装 MVVM 的项目。
-- **容器引用。** 使用 Root 与 Shell 两个层级验证背包进入详情、打开对比卡和退出后重新登录。覆盖同类型容器组按最近父级查找、缺失报错、跨分支打开及缓存复用。新页面应使用新栈，旧页面不能误操作新栈，Root 的弹窗仍可使用。
+- **可选窗口定义生成。** 分别用特性里的地址和编辑器关联的资源打开同一类窗口，验证两种配置能产生相同的强类型调用。覆盖跨命名空间同名页面、替换资源、缺失或重复配置，以及不安装 MVVM 的项目。
+- **容器引用。** 由项目传入当前页面栈与弹窗容器，验证打开详情、对比卡及重新登录。新页面使用新栈，旧引用不能操作新栈。若项目启用层级查找，再测最近父级、缺失与跨分支访问。
 - **生命周期入口。** 对照[缓存重开测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.Tests.cs#L159)，先打开 A、覆盖后返回、关闭后空闲复用打开 B。跟踪 `OnCreate()`、`OnOpen(A)`、`OnClose()` 和 `OnOpen(B)` 的顺序及次数。首次打开与重开各选择一次物品，重开首轮绑定和转场首帧均为 B。旧回调和旧结果不能影响新请求。
-- **本次打开的取消。** 分别验证关闭已隐藏的 Panel、跨多层返回、关闭撤销、缓存重开、[打开准备失败](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/CacheTests.cs#L196)和提前销毁。旧令牌不能取消新任务。未读取令牌的打开不创建取消源。注入取消处理器异常，核对关闭回调和必要清理仍执行，关闭结果保留原始错误。关窗前启动的预览响应取消，关窗后奖励流程仍能继续。
+- **本次打开的取消。** 分别验证关闭已隐藏的 Panel、跨多层返回、退出准备失败、缓存重开、[打开准备失败](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/CacheTests.cs#L196)和提前销毁。旧令牌不能取消新任务。未读取令牌的打开不创建取消源。让同步关闭通知抛错，核对记录原始异常后继续清理，关闭结果不受影响。另测必要清理失败，调用方收到原始错误。关窗前启动的预览响应取消，关窗后奖励流程仍能继续。
 - **异步准备。** 验证 `OnOpen` 同步返回后，`Prepare` 的任务仍阻止首显，应用结果在 UI 线程执行。覆盖多项加载倒序完成、加载后才创建首批条目、应用失败和加载失败。用忽略取消的加载器模拟 A 取消后 B 已打开，A 的数据最后才返回。确认 A 的应用函数未调用，B 的数据和事件不受影响，资源按所有权释放，原始错误可观察。
 
 ### 绑定、来源与静态预览
@@ -496,9 +511,9 @@ private UIOperation<WindowRef<ItemDetailsView>> OpenItem(string itemId)
 
 ### 命令、分配与数据依赖
 
-- **单步按钮与命令。** 用 C# 验证同步方法、`async UIOperation`、直接返回窗口操作、泛型结果、表达式 lambda 和方法组的签名选择。验证普通 `Task` 经过转换可以接入。覆盖异常、取消、重复点击和换绑，检查回调不会误选 `Action` 而丢失异步操作。分别核对普通 View、命令织入、Unity 和 Godot。
-- **外部任务转换。** 分别接入已完成、在收集前和收集后完成的任务，覆盖不同 UIContext、跨线程完成、泛型结果、重复等待、原始异常、取消以及上下文停止后的晚到异常。确认结果只进入所属上下文一次，转换不重复启动工作。
-- **分配测量。** 在可控宿主和两端目标运行环境预热并固定容量。分别检查空闲帧、固定挂起数量、转场推进、直接转发、同步成功、已完成的成功结果反复读取时框架新增分配是否为 0 B。单独记录创建、首次挂起、额外等待者、`WhenAll`、`Task` 转换、取消、失败及扩容的字节数。对照真实业务流程与固定数据测试，区分调度、VM、文案、图标及控件开销。内存不能随已结束且不再被业务持有的操作数持续增长。
+- **按钮与命令。** 覆盖同步方法、返回 `Task` 的方法组、直接等待窗口操作的异步方法。验证异常、取消、重复点击和换绑，不允许异步结果被同步委托丢弃。先验普通 View，启用 MVVM 时再验命令。
+- **外部任务。** 让加载在工作线程成功、失败或取消。只有宿主送回所属 UI 线程后才能进入本帧收集。销毁后迟到的结果不得触碰已释放的 UI，错误仍由任务所有者观察。
+- **分配测量。** 在可控宿主和两端目标运行环境预热并固定容量。分别检查空闲帧、固定挂起数量、转场推进、直接转发、同步成功、已完成的成功结果反复读取时框架新增分配是否为 0 B。单独记录创建、首次挂起、额外等待者、取消、失败及扩容的字节数。对照真实业务流程与固定数据测试，区分调度、VM、文案、图标及控件开销。内存不能随已结束且不再被业务持有的操作数持续增长。
 - **计算依赖。** 给总价公式增加折扣并补充声明，逐一修改输入，检查总价、购买资格和报价。核对同一通知经多条路径到达同一命令时只更新一次，修改无关属性时不重新求值。覆盖错误成员、依赖循环、继承和跨程序集。用业务用例检测公式漏写依赖。
 - **IL 织入。** 检查自定义 setter 逻辑、校正后值不变、异常传播及手动通知。重复织入后通知次数保持不变，调试符号可用。验证 Unity、Godot 实际运行的程序集都包含预期通知逻辑，并核对只接入 Core 的项目无需安装 MVVM 工具。
 - **跨 VM 依赖。** 针对两个控件观察同一计算属性、解绑其中一个、切换值相等的不同玩家、A → B → A 后旧通知迟到、跨程序集路径和运行期循环，检查监听数量、刷新次数、旧来源释放和命令状态。分别覆盖完全隐藏、缓存休眠与重开。
@@ -510,14 +525,14 @@ private UIOperation<WindowRef<ItemDetailsView>> OpenItem(string itemId)
 - **隐藏后恢复。** 隐藏期间对同一商品多次改价并调整顺序。验证隐藏页面不写控件，其他可见页面正常更新。恢复时按最新值和位置更新受影响的内容，返回动画首帧不读取旧图标。
 - **虚拟列表。** 固定可见范围，改变数据量，对照实例数和订阅数。测试大跨度滚动和排序，核对点击和迟到图标的物品身份。返回时分别验证默认跟随、保留位置和原物品被过滤，关联转场不得引用已换绑的图标。测量单帧耗时、可见区填满时间和滚动中的占位数量。
 - **关联列表结构更新。** 在图标飞行中和图标先到位后分别注入多次排序、删除与换绑请求，核对清理前格子身份不变、有效数量字段和其他列表继续刷新。让两组同时使用一张列表，分别以完成、取消和失败收尾，并重复投递旧回执。检查最后一组清理后，可见列表仅按最终结果统一同步，隐藏列表等到恢复前再同步。确认清理不改写新物品，过期动作不可触发，未增加窗口结构提交次数。
-- **背包与行数据成本。** 用完整行 VM 和按需填充两种方式运行同一组用例。固定可见范围后扩大总量，分别统计原生格子、行 VM、活动订阅、委托和图标。核对首显、滚动复用、倒序、移除原项、取消收藏返回、缓存重开及点击。借用的 VM 不由行控件释放，仍被异步操作使用的 VM 不换绑给新物品。迟到的通知和图标不可落到其他物品。
-- **原始数据变更。** 同一批将 A 的数量从 2 改到 3 再到 4，核对可见 A 只填充最后的 4 一次，范围外的 A 进入时才填充。再将精确通知与排序后的整体刷新按相反顺序送入同一批，验证最终内容、位置与点击身份一致。反转 100 行保持可复用的显示对象，参考[既有用例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/CollectionItemTests.Snapshot.cs#L8)。
+- **背包与行数据成本。** 绑定已有行 VM 集合，只复用格子。固定可见范围后扩大总量，分别统计原生格子、行 VM、活动订阅、委托和图标。核对首显、滚动复用、倒序、移除原项、取消收藏返回、缓存重开及点击。借用的 VM 不由行控件释放，同一物品的 VM 保持身份。迟到的通知和图标不可落到其他物品。
+- **行数据变更。** 同一批将 A 的数量从 2 改到 3 再到 4，核对可见 A 只显示最后的 4 一次，范围外的 A 进入时才读取最新值。再将属性通知与排序后的集合变更按相反顺序送入同一批，验证最终内容、位置与点击身份一致。反转 100 行保持可复用的显示对象，参考[既有用例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/CollectionItemTests.Snapshot.cs#L8)。
 - **筛选后返回。** 验证在普通背包与只看收藏下取消收藏，分别得到更新单项和移除单项的结果。原格子换绑为 B 后，A 的迟到图标、点击和关联动画都不可误用 B。另测最后一件收藏被移除、目标仍在但未就绪、真实加载失败及转场取消。
 
 ### 转场与焦点
 
 - **转场选择与输入范围。** 分别验证只有容器默认、页面提供配置、调用时覆盖三种情况。离开页和进入页同时配置时只选择目标页整组效果。将详情页换到另一容器，确认页面配置随页面复用。覆盖不改变下一次独立打开，资源错误不得触发默认动画。奖励窗与背包返回同批提交时，背景页不能响应确认输入。
-- **返回转场。** 以详情页配置图标展开、某次打开改用淡入淡出为例，验证直接回原页面使用淡出，返回请求显式指定其他效果优先。覆盖单实例自动返回、原引用返回、取消后重试、缓存重开与同类型不同打开记录。跨层返回只涉及实际首尾页面，不能播放中间页的关联动画。原物品被筛掉、格子换绑或中途取消时清理临时表现。
+- **返回转场。** 验证显式传入来源、等待后传入来源和省略来源。以详情页配置图标展开、某次打开改用淡入淡出为例，验证直接回原页面使用淡出，返回请求显式指定其他效果优先。覆盖单实例自动返回、原引用返回、取消后重试、缓存重开与同类型不同打开记录。跨层返回只涉及实际首尾页面，不能播放中间页的关联动画。原物品被筛掉、格子换绑或中途取消时清理临时表现。
 - **Tab 转场。** 装备、材料、礼包按序声明。打乱初始化完成顺序，验证从装备直接切到礼包时只提供 `0 → 2`。继续排入切到材料的操作，前一次成功时为 `2 → 1`，失败且当前项保持装备时为 `0 → 1`。明确覆盖本次切换后，再次切换仍按目标页和容器配置重新选择。只在项目动画测试中判断左右方向。
 - **原生动画与整组清理。** 验证适配器解除自身订阅，框架不回写项目动画属性。先完成飞行图标，再让详情淡入分别成功、提前停止、取消或失败。在剩余段确认停写前不执行转场清理。再注入清理异常、对象销毁和迟到回执，核对每项清理只执行一次，失败不跳过其他清理，错误保留原始身份。验证保留原生终态、移除临时图标和停止粒子由项目控制。
 - **混合驱动与独立实例。** 用可控时钟把进度回调和异步播放放入同一组，交换结束顺序。核对每段有独立实例、每帧最多采样一次、异步段只启动一次、整组停写后才清理。模拟准备中途失败，验证部分创建的临时对象得到清理，原始异常可见。扩展[共用配置先后打开两个窗口的测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionBackdropTests.cs#L311)，让两张对比卡并行入场。取消左卡并重开，注入旧回执，检查右卡和新左卡的画面、完成结果与清理次数。直接返回和缓存重开也应创建新实例。分别记录创建、逐帧采样及清理的托管分配。
@@ -527,25 +542,25 @@ private UIOperation<WindowRef<ItemDetailsView>> OpenItem(string itemId)
 
 - **执行时序。** 用可控的异步完成顺序，验证返回大厅并发出通知后，挂起旧页清理仍能打开商店。随后让清理成功或失败，确认原任务结果、商店的激活状态和输入保护正确。覆盖取消重开、重入、场景销毁、共享运行时和无操作帧。用可控时钟验证可见条目补建与多个 Tab 同时准备时的预算消耗和跨帧进度。
 - **最终写入期间的重入。** 在[内存适配器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/CoreTests.cs#L6)分别于最终复核前、通过后尚未写入时、两项写入之间、发布后投递普通取消。覆盖无原生差异的提交。只有截止前的普通取消能撤销操作。第一项写入时取消第二项不得拆散本批。另测同步查询、关闭父页、写入失败与销毁，核对状态一致、输入保护未丢失、任务结果正确且没有重复提交。对照[提交前取消](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerReturnTests.cs#L157)和[提交后取消](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/WindowStackTests.cs#L262)。
-- **重复写入与恢复峰值。** 固定切换的两页，分别增加节点深度、不相关分支数量与同帧等待者数。记录逻辑访问、适配器遍历、实际原生写入、主线程时间和托管分配。让子按钮先进入异步忙碌，再锁定并恢复父区域。核对鼠标及键盘不能提前触发，其他可交互控件正常恢复。分别测量空续接和真实页面回调，核对直接等待与组合等待都在当帧绑定刷新之前恢复。
+- **重复写入与恢复峰值。** 固定切换的两页，分别增加节点深度、不相关分支数量与同帧等待者数。记录逻辑访问、适配器遍历、实际原生写入、主线程时间和托管分配。让子按钮先进入异步忙碌，再锁定并恢复父区域。核对鼠标及键盘不能提前触发，其他可交互控件正常恢复。分别测量空续接和真实页面回调，核对直接等待在当帧绑定刷新之前恢复。
 - **父页关闭。** 分别在材料页准备中、切换动画进行到一半时发起商店关闭。验证子切换取消、无材料页激活通知、父页退出首帧显示已恢复的装备页。覆盖关闭成功、退出失败、迟到资源和动画完成回调。核对输入保护持续到正确时点，每份资源只释放一次。
 - **业务负担。** 普通 View 无需手写事件解绑和逐帧任务检查。快速点击两次“培养”只扣一次资源，其他未关联控件仍可使用。配置范围后验证关联控件一起受保护。验证容器已提交但回调未结束、余额不足、缓存重开、取消和失败，确保无重复回调、残留保护或未观察的异常。
 - **转场结果。** 在 Unity 和 Godot 分别验证自然结束、业务直接停止、父页取消后收到停止信号、重复或迟到的完成回调和播放故障。核对页面状态、任务结果、清理次数与双语指南一致。
 - **调度成本与归属。** 固定活跃转场数量，分别增加休眠页面和挂起操作，核对每帧转场访问与操作推进次数。分别测量适配器寿命检查、局部提交、模态切换、集中完成和清理的耗时及托管分配。模拟同一依赖重复通知、旧槽位被复用后收到回执，验证不会重复唤醒、提交或释放。
 - **首显时序。** 用可控帧时钟让结果分别在收集前、内核推进中和提交后到达。验证多层初选无需逐层等帧，预算内完成最后一项能赶上本帧。交换 A 的完成与 A 被 B 替换的顺序，补测同帧 A → B → A、旧回执重复和父页取消。核对等待只结算一次，首批不会重新扩大，旧动作不可用，资源与错误均有归属。
-- **切换首帧与结果交付。** 材料页隐藏时把数量从 3 改为 8，分别核对转场第一帧和无动画提交当帧的显示。记录结构提交、必要清理、结果交付、直接等待恢复与普通绑定刷新帧号。让宿主延迟普通 `Task` 续接，检查框架直接等待仍在交付当帧的刷新前恢复。覆盖失败和取消时的 `catch`、`finally`、连续请求、自关闭、无新提交时旧清理完成、无 MVVM 与宿主停机。单独测量普通等待与组合等待的分配。
+- **切换首帧与结果交付。** 材料页隐藏时把数量从 3 改为 8，分别核对转场第一帧和无动画提交当帧的显示。记录结构提交、必要清理、结果交付、直接等待恢复与普通绑定刷新帧号。让宿主延迟普通 `Task` 续接，检查框架直接等待仍在交付当帧的刷新前恢复。覆盖失败和取消时的 `catch`、`finally`、连续请求、自关闭、无新提交时旧清理完成、无 MVVM 与宿主停机。单独测量单个和多个直接等待者的分配。
 
 ### 等待、取消与资源释放
 
-- **组合与重复等待。** 让两张对比卡逆序完成，验证结果顺序与当帧恢复。对同一操作同时登记两个直接等待者、一个组合，另测同一输入重复出现、旧槽位复用后再次等待。注入单项失败、取消、多个失败和重复关闭，验证每次等待只恢复一次，异常保持原身份，退场和清理各执行一次。检查完成记录不再持有已执行的回调和临时资源。
-- **定向关闭的取消顺序。** 交换卡片和全局返回的请求顺序，分别取消首个、后来者及全部请求。对照重复等待、`WhenAll(close, close)` 与两次 `CloseAsync`。在最终复核前后及清理挂起时触发取消，核对各方结果、原始异常、退场与清理次数、输入保护、`OpenLifetime` 和 `OnClose()`。测量单请求和合并请求的分配。
-- **撤销与重试交错。** 在最后一次撤销前、停止回调内和恢复期间分别发起 C。推演继续原退场与排队重新退场两条路径。延迟旧回执到达时间并复用操作槽位，验证新请求及重开的窗口不受影响，转场写入不重叠。
-- **自关闭与循环等待。** 对照[单个自关闭命令](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L420)、[直接销毁节点](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L435)和[跨容器检查](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/OperationQueueTests.cs#L152)。挂起业务回调和界面清理，先完成必要的界面清理，核对 `CloseAsync` 此时交付且回调仍可独立结束。覆盖直接等待、经 `WhenAll` 等待、加入已有关闭、跨容器相互等待。验证仅一次退场、迟到错误归属原操作、自有 VM 最后一次使用后才释放。区分普通关闭与整个上下文销毁。
+- **重复等待。** 让两张对比卡逆序完成。对同一操作登记两个直接等待者，槽位复用后再等一次。验证每次等待只恢复一次，保留原始异常，退场与清理各执行一次。完成记录不再持有临时回调和资源。
+- **定向关闭。** A 和 B 关闭同一次打开，分别取消一个或两个等待。验证关闭继续且只执行一次，未取消者收到真实结果。即使无人等待也要观察失败并清理。
+- **后续请求。** 所有等待者离开后，C 在原关闭仍进行时加入，验证不会启动第二次退场。关闭结束后复用实例重开，旧回执不得影响新窗口。
+- **自关闭与循环等待。** 对照[单个自关闭命令](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L420)、[直接销毁节点](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L435)和[跨容器检查](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/OperationQueueTests.cs#L152)。挂起业务回调和界面清理，先完成必要的界面清理，核对 `CloseAsync` 此时交付且回调仍可独立结束。覆盖直接等待、加入已有关闭、跨容器相互等待。验证仅一次退场、迟到错误归属原操作、自有 VM 最后一次使用后才释放。区分普通关闭与整个上下文销毁。
 - **关闭后的资源和失败。** 让业务工作忽略取消，关闭 A 并打开 B，再让 A 的业务回调和延后释放分别失败。核对 A 的关闭结果不变、原始错误可观察、B 的输入和绑定不变。重复正常关闭、取消、错误与缓存重开，测量已处理的失败任务是否随次数积累。停机时不得依赖下一次正常帧才能观察清理结果。
 - **打开身份与 `Self`。** 核对调用方拿到的打开引用与 View 的 `Self` 指向同一次打开。覆盖或隐藏后恢复仍沿用它。让 A 保存 `Self` 后异步等待，B 分别在发出关闭前或排队期间覆盖 A。验证执行时 B 仍在顶层则定向关闭失败，不会关掉 B。再让 A 关闭后空闲复用，核对旧引用不能访问或操作新窗口，固定事件读取新的 `Self`。无目标返回仍按原有队列依赖退一层。重复打开下层单实例背包只返回一次，重复打开下层设置应报错且保留上层确认框，显式 `CloseToAsync` 可返回。
-- **排队返回。** 在详情加载期间排入连续两次返回，分别让详情成功、失败、提交前取消、提交后通知或清理失败。另测第一条返回尚在排队时取消、两条请求之间插入有效或已失效的指定目标、取消交付后重新请求，以及未作答的上层弹窗。核对各自的操作结果、最终历史和输入保护。验证未依赖该操作的请求仍然执行。对合并关闭分别取消一个和全部请求，核对后续返回是否保留。挂起队首并连续撤销排队项，检查取消交付后仍被队列引用的请求、令牌注册和业务对象数量。
+- **排队返回。** 在详情加载期间排入连续两次返回，分别让详情成功、失败、提交前取消、提交后通知或清理失败。另测第一条返回尚在排队时取消、两条请求之间插入有效或已失效的指定目标、取消交付后重新请求，以及未作答的上层弹窗。核对各自的操作结果、最终历史和输入保护。验证未依赖该操作的请求仍然执行。对合并关闭分别取消一个和全部等待，验证后续返回仍取决于实际结构结果。挂起队首并连续撤销排队项，检查取消交付后仍被队列引用的请求、令牌注册和业务对象数量。
 
 ## 待确认事项与验证状态
 
-- **范围与设计。** 当前没有阻止制定实施顺序的未决需求。本文标注为提案的内部数据布局、命名、辅助 API 和调度细节可由实现验证后调整。会改变已确认的可见行为时需重新讨论。
-- **验证状态。** 阶段 0 的旧版回放见[实测记录](#阶段-0-实测记录)。阶段 1 已验证[内部提交时序](#阶段-1-首个内部里程碑)，后续需验证公开驱动、峰值开销、两端渲染顺序和生成器与织入兼容性。
+- **范围与设计。** 本次轻量化方案供评审，单线程是明确约束。重点核对定向关闭的取消语义和直接等待的帧保证。本文标注为提案的内部数据布局、命名、辅助 API 和调度细节可由实现验证后调整。会改变已确认的可见行为时需重新讨论。
+- **验证状态。** 阶段 0 的旧版回放见[实测记录](#阶段-0-实测记录)。阶段 1 已验证[内部提交时序](#阶段-1-首个内部里程碑)，单线程边界尚待实施和复验。随后验证公开驱动、峰值开销和两端渲染顺序。生成器与织入兼容性单独验证。
