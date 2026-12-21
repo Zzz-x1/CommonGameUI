@@ -2886,11 +2886,46 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 ### 47.5 结果弹窗与排队
 
-#### 阶段 4 评审稿 · Escape 与遮罩点击
+#### 阶段 4 评审稿 · Escape、遮罩与关闭按钮
 
 **已确定由 View 决定如何响应。** 玩家按 Escape 或点击弹窗外的遮罩时，View 可以提交答案、取消本次提问，或保持打开继续等待。以恢复默认设置为例，Escape 可以等同于点“否”，而误点遮罩仍保留问题。这里处理玩家输入，调用方取消、程序关闭和销毁沿用各自的生命周期规则。
 
-**接口提案。** 在 `Dialog<TArgs, TResult>` 上提供同步的 `OnDismissRequested(DismissSource source)`。来源为 `Escape` 和 `Backdrop`。建议基类默认调用 `Cancel()`。重写后直接返回即可保留弹窗。本例沿用 [Godot 确认窗](../Demo/Godot/Scripts/ConfirmView.cs) 的控件路径，示例仅展示阶段 4 的拟议用法。
+**已选用 `BindDismiss`。** View 在 `OnCreate` 绑定同步或返回 `Task` 的处理方法。回调可直接返回以保留窗口，也可等待嵌套确认。框架负责观察任务。以下示例为阶段 4 评审稿。
+
+**关闭按钮提案。** 给 `BindDismiss` 增加可选参数 `closeButton`。指定路径后，按钮、Escape 和遮罩共用同一次打开的同一个处理入口，来源分别为 `CloseButton`、`Escape` 和 `Backdrop`。不再对该按钮单独调用 `BindClick`。仅把同一业务方法交给两个独立绑定，仍可能在首次等待期间再次进入方法。
+
+例如，[设置页](../Demo/Unity/Assets/Scripts/SettingsView.cs)有未保存的草稿时，按 Escape 和点关闭按钮都应询问是否放弃修改。下例中 `_modals` 由项目传入，`_dirty` 表示有未保存的草稿，关闭页面即丢弃草稿。
+
+```csharp
+protected override void OnCreate()
+{
+    BindDismiss(TryDismissAsync, closeButton: "Panel/Close");
+}
+
+private async Task TryDismissAsync(DismissSource source)
+{
+    if (source == DismissSource.Backdrop)
+        return;
+
+    if (_dirty)
+    {
+        var lifetime = OpenLifetime;
+        bool discard = await _modals.ShowDialogAsync(
+            Views.Confirm, "放弃未保存的修改？", cancellationToken: lifetime);
+
+        if (!discard || lifetime.IsCancellationRequested)
+            return;
+    }
+
+    await CloseSelfAsync();
+}
+```
+
+**重复输入的处理提案。** UI 线程按受理顺序处理。调用业务方法前就标记这次打开正在处理关闭请求。回调未结束时，消费并丢弃同一窗口的重复请求，不排队。按钮事件只指向其所属窗口。等待期间让出容器结构操作队列，嵌套确认有自己的输入和处理状态。沿用异步按钮的任务观察和异常记录，回调完成、取消或失败时在 `finally` 中解除本次保护。窗口已进入关闭流程时仍受原关闭规则保护，迟到回调不能改变新窗口的状态。
+
+**验收。** 同帧先按 Escape 再点击关闭按钮、反向操作，以及回调同步重入，均只发起一次确认。确认窗可独立接收 Escape。选择保留修改后，原设置页可再次提问。选择放弃后只关闭一次。取消或失败后可重试。
+
+**同步示例。** 沿用 [Godot 确认窗](../Demo/Godot/Scripts/ConfirmView.cs) 的控件路径。
 
 ```csharp
 public sealed class ConfirmView : Dialog<string, bool>
@@ -2899,7 +2934,7 @@ public sealed class ConfirmView : Dialog<string, bool>
     {
         BindClick("Center/Confirm", () => Complete(true));
         BindClick("Center/Cancel", () => Complete(false));
-        BindClick("Center/Close", Cancel);
+        BindDismiss(HandleDismiss, closeButton: "Center/Close");
     }
 
     protected override void OnSetArgs(string message)
@@ -2907,13 +2942,12 @@ public sealed class ConfirmView : Dialog<string, bool>
         this.GetControl<Label>("Center/Pages/Text/Body").Text = message;
     }
 
-    protected override void OnDismissRequested(DismissSource source)
+    private void HandleDismiss(DismissSource source)
     {
-        if (source == DismissSource.Backdrop)
-            return;
-
         if (source == DismissSource.Escape)
             Complete(false);
+        else if (source == DismissSource.CloseButton)
+            Cancel();
     }
 }
 ```
