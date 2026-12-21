@@ -39,7 +39,24 @@ A new instance runs `OnCreate()`. The framework writes `Parameters`, calls `OnSe
 
 Within one Panel, opening the same View type again with arguments calls only `OnSetArgs`. It preserves `Self` and `OpenLifetime`. Failure or cancellation restores `Parameters`. The framework cannot undo business code that already changed controls. Access the live instance through `item.View`. Closing invalidates the reference, cancels the token and calls `OnClose()` once. Bind an `IWindowButton` with `BindClick(button, CloseSelfAsync)` in `OnCreate`. Callers share one accepted close and can cancel their own waits independently.
 
-The registration examples below use the existing node API. Typed windows currently support opening, updating and targeted closing without animation.
+## Compare two items
+
+Here `cards` is a separate Panel. Use the same instance policy for a given View type in each container. New cards retain request order even if their resources arrive out of order.
+
+```csharp
+var card = new Window<ItemView, int>("UI/Item", windowMode: WindowInstanceMode.Multiple);
+var left = await cards.OpenAsync(card, 1001);
+var right = await cards.OpenAsync(card, 1002);
+await cards.HideAsync(left);
+await cards.ShowAsync(left);
+await cards.CloseAsync(right);
+```
+
+Hiding keeps the opening and its token. Each card processes its own requests in order. A slow close on the left leaves the right card usable. To close both together, issue both calls before awaiting either result.
+
+Closing normally destroys the View. With `cacheMode: NodeCacheMode.KeepAlive`, the container can reuse an idle closed instance. Reopening creates a new reference and token. Access through the old reference fails. If a registered callback is still running, reopening creates a fresh instance. Use `await cards.ClearCacheAsync<ItemView>()` to evict the cached card. A busy instance releases when its callback ends.
+
+Typed operations run without transitions. The following examples use registered nodes.
 
 ## Resource structure
 

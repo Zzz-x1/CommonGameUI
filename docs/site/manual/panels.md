@@ -39,7 +39,24 @@ await windows.CloseAsync(item);
 
 同一 Panel 按 View 类型复用当前打开。第二次传参只触发 `OnSetArgs`，保留 `Self` 和 `OpenLifetime`。更新失败或取消会还原 `Parameters`，业务已写入的控件不会自动还原。可通过 `item.View` 访问打开的实例。真正关闭后引用失效，令牌取消，再执行一次 `OnClose()`。窗口内可在 `OnCreate` 中用 `BindClick(button, CloseSelfAsync)` 绑定 `IWindowButton`。已受理的定向关闭只执行一次，取消只结束各自的等待。
 
-以下注册式用法适用于原有节点 API。强类型窗口本阶段支持无动画打开、更新和定向关闭。
+## 同时对比两件装备
+
+下面的 `cards` 是另一个 Panel。同一容器中同一 View 类型使用一致的实例策略。两次资源加载即使乱序完成，卡片仍按受理次序排列。
+
+```csharp
+var card = new Window<ItemView, int>("UI/Item", windowMode: WindowInstanceMode.Multiple);
+var left = await cards.OpenAsync(card, 1001);
+var right = await cards.OpenAsync(card, 1002);
+await cards.HideAsync(left);
+await cards.ShowAsync(left);
+await cards.CloseAsync(right);
+```
+
+隐藏保留打开身份和令牌。同一卡片的请求按序执行。左卡关闭较慢，右卡仍可操作。同时关闭时先发出两个请求，再分别等待结果。
+
+关闭默认销毁实例。定义中指定 `cacheMode: NodeCacheMode.KeepAlive` 后可复用已关闭且空闲的实例。重开取得新的引用和令牌，旧引用失效。旧按钮回调还在运行时另建实例。用 `await cards.ClearCacheAsync<ItemView>()` 清除缓存，仍忙的实例会在回调结束后释放。
+
+强类型调用当前不播放转场。以下示例使用注册式节点。
 
 ## 资源结构
 

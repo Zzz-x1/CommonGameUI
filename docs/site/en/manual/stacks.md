@@ -2,6 +2,26 @@
 
 Use it to show the current window and return to a previous history window: lobby → inventory → item details, or settings → graphics → advanced graphics. Business nodes may be named Window or View; no dedicated Page base type is required.
 
+## Typed Back and return to inventory
+
+Create a Stack named `pages` with the Unity or Godot adapter. Use the [inventory with embedded tabs](tabs.md) and [item detail](panels.md) Views below with your own resource paths. Godot scene paths start with `res://`.
+
+```csharp
+var inventory = new Window<InventoryView>("UI/Inventory", cacheMode: NodeCacheMode.KeepAlive);
+var detail = new Window<ItemView, int>("UI/Item");
+var bag = await pages.PushAsync(inventory);
+await pages.PushAsync(detail, 1001);
+await pages.PopToAsync(bag);
+await pages.PopAsync();
+await pages.ClearCacheAsync<InventoryView>();
+```
+
+Opening details covers the inventory. Returning restores the selected category, reference and lifetime without another `OnOpen`. Pushing the same parameterless single-instance inventory also returns to it. A Stack rejects replacement arguments on a live single instance. `PopToAsync(bag)` keeps the target and removes the entries above it. The final `PopAsync()` closes the inventory and makes it eligible for caching.
+
+Bind `CloseSelfAsync` for a detail button that can close only that opening at the top. Use `PopAsync()` for global Back. If an earlier queued push fails before publication, consecutive Back requests depending on it are canceled. A later explicit target remains independent.
+
+The following registered-node examples select the animated overload explicitly with `playAnimation: true`. Keep one navigation style per Stack.
+
 ## Resource structure
 
 Each window uses a separate Prefab/PackedScene with its business script on the root. All windows enter the same Stack mount:
@@ -22,8 +42,8 @@ var settings = await windows.PushAsync<SettingsWindow>();
 await windows.PushAsync<GraphicsWindow>();
 await windows.PushAsync<AdvancedGraphicsWindow>();
 
-await windows.PopAsync(); // AdvancedGraphics → Graphics
-await windows.PopAsync(); // Graphics → Settings
+await windows.PopAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await windows.PopAsync(playAnimation: true); // Graphics → Settings
 ```
 
 After pushing advanced graphics, settings and graphics retain their original instances and are hidden. Back disposes advanced graphics and restores the original graphics instance. Back again restores the original settings instance, retaining state already stored in its node/controls.

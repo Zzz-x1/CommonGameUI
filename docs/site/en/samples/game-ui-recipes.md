@@ -10,8 +10,8 @@ One Modal shell hosts a Stack, with a separate resource for each window. The com
 var window = await modals.OpenAsync<SettingsFlowWindow>();
 await window.Pages.PushAsync<GraphicsWindow>();
 await window.Pages.PushAsync<AdvancedGraphicsWindow>();
-await window.Pages.PopAsync(); // AdvancedGraphics → Graphics
-await window.Pages.PopAsync(); // Graphics → Settings
+await window.Pages.PopAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await window.Pages.PopAsync(playAnimation: true); // Graphics → Settings
 ```
 
 Only the current window is visible in a stable state. Each Pop steps back one level and restores the original instance. Back again from settings closes the outer Modal through project code. Audio/graphics categories inside Settings still use Tab and do not join the menu history.

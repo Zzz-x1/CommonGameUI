@@ -109,15 +109,15 @@ After registering the shell and the three window resources, the flow is:
 var window = await modals.OpenAsync<SettingsFlowWindow>();
 await window.Pages.PushAsync<GraphicsWindow>();
 await window.Pages.PushAsync<AdvancedGraphicsWindow>();
-await window.Pages.PopAsync(); // AdvancedGraphics → Graphics
-await window.Pages.PopAsync(); // Graphics → Settings
+await window.Pages.PopAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await window.Pages.PopAsync(playAnimation: true); // Graphics → Settings
 ```
 
 The project routes Back/Esc according to history, either stepping back or closing the whole flow:
 
 ```csharp
 if (window.Pages.History.Count > 1)
-    await window.Pages.PopAsync();
+    await window.Pages.PopAsync(playAnimation: true);
 else
     await modals.CloseAsync(window);
 ```

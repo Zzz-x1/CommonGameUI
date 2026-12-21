@@ -3442,9 +3442,9 @@ bool confirmed = await modals.ShowDialogAsync(Views.Confirm, message);
 
 **实现提案。** 定义使用只读的 Core 类型。通过 C# 类型约束分别处理无参、必传参数和带结果弹窗。容器直接返回 `UIOperation` 或 `UIOperation<T>`，保留当帧恢复语义。项目可以按模块组织定义，如 `Lobby.Views.Settings` 和 `Battle.Views.Settings`。同名页面可参考[现有测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/GeneratorTests.cs#L98)。
 
-#### 阶段 3 评审稿 · 背包、详情与装备对比
+#### 阶段 3 · 背包、详情与装备对比
 
-**玩家流程。** 在背包切到材料，进入物品详情，再返回时仍停在材料。对比两件装备时可以单独隐藏、显示或关闭其中一张卡。阶段 2 已提供手写定义、单实例 Panel 的带参更新、打开引用和按钮自关。下列强类型 Stack、按引用显隐、定义选项及嵌入式 Tab 绑定是设计草案，待评审后实施。
+**玩家流程。** 在背包切到材料，进入物品详情，再返回时仍停在材料。对比两件装备时可以单独隐藏、显示或关闭其中一张卡。阶段 2 已提供手写定义、单实例 Panel 的带参更新、打开引用和按钮自关。阶段 3 已在同一 UI 线程和帧内核上接入强类型 Stack、按引用显隐、定义选项及嵌入式 Tab 绑定。以下流程不播放转场。
 
 **把实例和缓存选项放在定义上。** 沿用 `Window<TView>` 和 `Window<TView, TArgs>`，在已有的资源和可选工厂参数后追加 `windowMode` 和 `cacheMode`，默认值为 `WindowInstanceMode.Single` 与 `NodeCacheMode.None`。同一容器的同一 View 类型应使用一致的实例策略。示例按 Unity 资源路径书写，Godot 项目使用自己的场景地址。
 
@@ -3485,7 +3485,7 @@ await cards.CloseAsync(right);
 
 **已确定自动发现嵌入页。** 在父 View 的 `OnCreate()` 里调用 `BindTabs("Body", initial: "Equipment")`，按 `Body` 的直接子节点名登记现有页面。选择按钮置于外面。重复名称、初选名不存在或缺失挂载点都立即报错。沿用预制体或场景里的控件，不加载或克隆子页。普通分类页无需自定义 View。
 
-**自定义子页提案。** 在父页的同一次 `OnCreate()` 内，按已发现的名字调用 `tabs.BindView<TView>(name)` 指定可选的 C# 逻辑。名字不存在或同一项重复指定 View 时立即报错。只登记类型，等父页完成声明后再准备初选页。下例为两个分类都指定 View，也可以只给其中一项指定。
+**自定义子页。** 在父页的同一次 `OnCreate()` 内，按已发现的名字调用 `tabs.BindView<TView>(name)` 指定可选的 C# 逻辑。名字不存在或同一项重复指定 View 时立即报错。只登记类型，等父页完成声明后再准备初选页。下例为两个分类都指定 View，也可以只给其中一项指定。
 
 ```csharp
 public sealed class InventoryView : WindowView
@@ -3503,9 +3503,9 @@ public sealed class InventoryView : WindowView
 }
 ```
 
-**初选与切换。** 初选随背包一起准备和提交，父页无需等待子页的正式切换操作。其他子页默认首次选择时准备。运行期调用 `SwitchAsync(name)`，通过 `CurrentName` 读取已提交的选中项，`HideAsync()` 收起内容。嵌套初选只等待实际选中的子树。选填的提前初始化放到父页显示之后，其配置写法待单独评审。
+**初选与切换。** 初选随背包一起准备和提交，父页无需等待子页的正式切换操作。其他子页默认首次选择时准备。运行期调用 `SwitchAsync(name)`，通过 `CurrentName` 读取已提交的选中项，`HideAsync()` 收起内容。嵌套初选只等待实际选中的子树。需要预热时在同一次 `OnCreate` 中声明 `tabs.Prewarm("Materials")`。父页提交后，从下一帧开始用剩余预算准备。
 
-**子页生命周期提案。** 自定义页继承 `TabView`，以对应的子节点为控件路径起点。子页由父窗口持有，不分配独立的 `WindowRef`。下例中 `SortEquipment`、`inventory` 和 `DisplayEquipment` 由项目提供。
+**子页生命周期。** 自定义页继承 `TabView`，以对应的子节点为控件路径起点。子页由父窗口持有，不分配独立的 `WindowRef`。下例中 `SortEquipment`、`inventory` 和 `DisplayEquipment` 由项目提供。
 
 ```csharp
 public sealed class EquipmentView : TabView
@@ -3522,7 +3522,7 @@ public sealed class EquipmentView : TabView
 }
 ```
 
-| 玩家操作 | 建议的子页回调顺序 |
+| 玩家操作 | 子页回调顺序 |
 | --- | --- |
 | 首次打开背包，初选装备 | 父页 `OnCreate` 完成登记，接收可选参数并执行 `OnOpen`。装备页执行 `OnCreate`、`OnOpen`。父页和初选子树的必要准备及布局完成后一起提交，装备页收到 `OnEntered`。材料页尚未初始化。 |
 | 首次切换到材料 | 在原材料节点上创建并绑定 View，运行 `OnCreate`、`OnOpen`。准备成功后提交切换，装备页收到 `OnExited`，材料页收到 `OnEntered`。准备失败则仍选中装备。 |
@@ -3530,13 +3530,15 @@ public sealed class EquipmentView : TabView
 | 真正关闭背包 | 本次打开中成功准备过的子页各收到一次 `OnClose`，包括已隐藏的子页。未使用的子页没有关闭回调。 |
 | 从空闲缓存重开背包 | 复用的 View 不重复执行 `OnCreate`。每个子页在这次打开中首次准备时重新执行 `OnOpen`。 |
 
+**本阶段的预算。** `UIContext.PrewarmBudget` 默认每帧 1 毫秒，设为零可暂停新的后台工作。可执行队首先处理当前需求，再检查能否开始下一项预热。一次同步创建或初选子树的准备可能超过预算。玩家等待同一页时接续已有准备，不受后台预算限制。阶段 5 再把预算统一到宿主。
+
 **提前准备。** 显式预热也可以触发子页的 `OnCreate` 和 `OnOpen`，此时子页保持隐藏。首次选择时接着等待或直接复用已完成的准备。每次成功切入才调用 `OnEntered`，获得输入时才调用 `OnActivated`。关闭父页会撤销尚未完成的准备，迟到结果不能写入新一轮打开。
 
 ##### 缓存与按钮保护
 
 **显示、关闭与缓存。** 返回背包或重新显示对比卡保留原引用和令牌，显示前补齐必要更新。返回保留分类与是否缓存无关。关闭结束本次打开，默认销毁。`KeepAlive` 只允许复用已关闭且空闲的实例，重开会获得新的引用和令牌，旧回调仍占用实例时另建。清理空闲缓存沿用容器的 `ClearCacheAsync<TView>()`。
 
-**按钮保护。** 沿用 `BindClick`，接受同步动作、`Func<UIOperation>` 和 `Func<Task>`。普通异步动作默认防止同一按钮重复触发，建议用 `BindClick("Equip", EquipAsync, protect: this)` 扩展到当前页。操作只保护相关区域，独立窗口不受牵连。允许业务回调等待自己关闭，旧回调结束不能解除新绑定的保护。
+**按钮保护。** 沿用 `BindClick`，接受同步动作、`Func<UIOperation>` 和 `Func<Task>`。普通异步动作默认防止同一按钮重复触发，用 `BindClick("Equip", EquipAsync, protect: this)` 可扩展到当前页。操作只保护相关区域，独立窗口不受牵连。允许业务回调等待自己关闭，旧回调结束不能解除新绑定的保护。
 
 #### 可选工具 · 从 View 生成窗口定义
 

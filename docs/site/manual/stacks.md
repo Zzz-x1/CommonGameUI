@@ -2,6 +2,26 @@
 
 用于“只显示当前窗口，返回上一个历史窗口”的流程：大厅 → 背包 → 物品详情，或设置 → 画质 → 高级画质。业务节点可以叫 Window 或 View，不必继承专用 Page 类型。
 
+## 强类型返回与背包状态
+
+用 Unity 或 Godot 适配器创建名为 `pages` 的 Stack。下面使用[内嵌分类的背包](tabs.md)和[物品详情](panels.md)中的 View。资源路径换成项目地址，Godot 场景使用 `res://` 开头的路径。
+
+```csharp
+var inventory = new Window<InventoryView>("UI/Inventory", cacheMode: NodeCacheMode.KeepAlive);
+var detail = new Window<ItemView, int>("UI/Item");
+var bag = await pages.PushAsync(inventory);
+await pages.PushAsync(detail, 1001);
+await pages.PopToAsync(bag);
+await pages.PopAsync();
+await pages.ClearCacheAsync<InventoryView>();
+```
+
+详情覆盖背包。返回时保留原分类、打开引用和令牌，不重复 `OnOpen`。无参再次推入同一个单实例背包也会直接返回。栈内已有的单实例不接受重新传参。`PopToAsync(bag)` 保留背包并移除上层页面。最后的 `PopAsync()` 真正关闭背包，之后才允许缓存复用。
+
+详情按钮绑定 `CloseSelfAsync`，只在本次打开仍是栈顶时关闭。全局返回使用 `PopAsync()`。前序进入在提交前失败时，依赖它的连续返回一起取消。后续指定目标的请求仍独立执行。
+
+以下注册式节点示例用 `playAnimation: true` 显式选择原有动画重载。同一个 Stack 使用一套调用方式。
+
 ## 资源结构
 
 每个窗口使用独立 Prefab／PackedScene，业务脚本挂在各自资源根。所有窗口进入同一个 Stack 挂载：
@@ -22,8 +42,8 @@ var settings = await windows.PushAsync<SettingsWindow>();
 await windows.PushAsync<GraphicsWindow>();
 await windows.PushAsync<AdvancedGraphicsWindow>();
 
-await windows.PopAsync(); // AdvancedGraphics → Graphics
-await windows.PopAsync(); // Graphics → Settings
+await windows.PopAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await windows.PopAsync(playAnimation: true); // Graphics → Settings
 ```
 
 推进高级画质后，设置和画质窗口保留原实例并隐藏。返回一次销毁高级画质，恢复原画质实例；再次返回恢复原设置实例，其已保存于节点／控件中的状态继续保留。

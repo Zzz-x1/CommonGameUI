@@ -2,6 +2,12 @@
 
 Esc handles the top modal, then comparison windows, page history and finally quit confirmation.
 
+## Typed window buttons
+
+Bind once in `OnCreate`. Use `BindClick("Sort", Sort)` for a synchronous action and `BindClick("Close", CloseSelfAsync)` for a direct `UIOperation`. A method returning `Task` can await business work and then await its own close. The close completes independently of the callback.
+
+By default an asynchronous action blocks repeats on its own button. To protect the whole page, bind `BindClick("Equip", EquipAsync, protect: this)`. A separate card remains interactive. A completed callback releases only its own protection. Keep all UI access and UI operation awaits on the host UI thread. Return background data through the host before touching a View.
+
 ## Usage
 
 This return policy belongs to the project. Containers own their input locks; the shell gates external buttons and global keys.
@@ -11,7 +17,7 @@ async Task BackAsync()
 {
     if (modals.Current is ConfirmView confirm) confirm.Complete(false);
     else if (modals.Current is SettingsFlowWindow flow && flow.Pages.History.Count > 1)
-        await flow.Pages.PopAsync();
+        await flow.Pages.PopAsync(playAnimation: true);
     else if (modals.Current is { } modal) await modals.CloseAsync(modal);
     else if (compareWindows.Count > 0)
     {
@@ -19,7 +25,7 @@ async Task BackAsync()
         await windows.CloseAsync(window);
         compareWindows.Remove(window);
     }
-    else if (pages.History.Count > 1) await pages.PopAsync();
+    else if (pages.History.Count > 1) await pages.PopAsync(playAnimation: true);
     else await AskQuitAsync();
 }
 // Call only after the project verifies that the current layer is interactive.

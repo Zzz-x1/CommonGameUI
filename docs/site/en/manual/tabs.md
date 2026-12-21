@@ -2,6 +2,40 @@
 
 Use it for audio/graphics in Settings or equipment/materials in Inventory. All pages are authored in one resource; runtime switching selects existing nodes. Tab does not record switching history. Use [Stack](stacks.md) to return to a previous history page.
 
+## Discover pages in a typed window
+
+Put Equipment and Materials directly under Body in the prefab or scene. Keep EquipmentButton, MaterialsButton and Back outside Body. Put Sort under Equipment. The adapter borrows the existing controls. Bind an optional custom View using the exact child name.
+
+```csharp
+public sealed class InventoryView : WindowView
+{
+    protected override void OnCreate()
+    {
+        var tabs = BindTabs("Body", initial: "Equipment");
+        tabs.BindView<EquipmentView>("Equipment");
+        BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
+        BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
+        BindClick("Back", CloseSelfAsync);
+    }
+}
+
+public sealed class EquipmentView : TabView
+{
+    public bool SortByPower { get; private set; }
+
+    protected override void OnCreate()
+    {
+        BindClick("Sort", () => SortByPower = !SortByPower);
+    }
+}
+```
+
+A missing mount, duplicate child name, unknown selection or duplicate View binding fails. The parent and its selected subtree prepare and publish together. Materials needs no script. Each View runs `OnCreate` once per instance and `OnOpen` when first prepared in each parent opening. A child can register `Prepare(load, apply)` in `OnOpen`. Switching back uses the prepared page. Repeated selection skips enter and exit. `CurrentName` stays on the committed selection while loading. `HideAsync()` clears selection. Closing the parent cancels pending work and calls `OnClose` once on every prepared page.
+
+Declare `tabs.Prewarm("Materials")` during `OnCreate` to prepare the hidden page after the parent appears. `ui.PrewarmBudget` limits starting additional background pages per frame. A zero budget defers them until demanded. Selecting a page already warming uses the same work.
+
+The following example binds registered nodes explicitly.
+
 ## Resource structure
 
 ```text

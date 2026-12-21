@@ -10,8 +10,8 @@
 var window = await modals.OpenAsync<SettingsFlowWindow>();
 await window.Pages.PushAsync<GraphicsWindow>();
 await window.Pages.PushAsync<AdvancedGraphicsWindow>();
-await window.Pages.PopAsync(); // AdvancedGraphics → Graphics
-await window.Pages.PopAsync(); // Graphics → Settings
+await window.Pages.PopAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await window.Pages.PopAsync(playAnimation: true); // Graphics → Settings
 ```
 
 稳定状态每次只显示当前窗口；Pop 每次回退一层，恢复原实例。回到设置后再次返回，项目关闭外层 Modal。设置窗口中的音量／画面平级分类仍使用 Tab，不加入多级窗口历史。

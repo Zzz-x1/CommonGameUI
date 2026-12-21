@@ -54,7 +54,11 @@ for (const [path, text] of texts) {
     const boundary = inSite ? site : root
     assert.ok(target.startsWith(boundary + '/') || target.startsWith(boundary + '\\'), `Link escapes documentation: ${local} → ${url}`)
     assert.ok((await stat(target)).isFile(), `Invalid link: ${local} → ${url}`)
-    if (fragment) assert.ok(anchors.get(target)?.has(decodeURIComponent(fragment)), `Invalid anchor: ${relative(root, path)} → ${url}`)
+    const sourceLine = target.endsWith('.cs') && fragment?.match(/^L([1-9]\d*)$/)
+    if (sourceLine) {
+      const lines = (await readFile(target, 'utf8')).trimEnd().split(/\r?\n/)
+      assert.ok(Number(sourceLine[1]) <= lines.length, `Invalid source line: ${url}`)
+    } else if (fragment) assert.ok(anchors.get(target)?.has(decodeURIComponent(fragment)), `Invalid anchor: ${relative(root, path)} → ${url}`)
   }
 }
 for (const engine of ['godot', 'unity']) {

@@ -48,14 +48,14 @@ ui.Register<InventoryView>("inventory-resource", cacheMode: NodeCacheMode.KeepAl
 ui.Register<ItemDetailsView>("item-resource", cacheMode: NodeCacheMode.KeepAlive);
 
 var inventory = await pages.PushAsync<InventoryView>();
-await pages.PopAsync();
+await pages.PopAsync(playAnimation: true);
 var same = await pages.PushAsync<InventoryView>();
 
 var details = await pages.PushAsync<ItemDetailsView>(new ItemArgs("sword-01"));
-await pages.PopAsync();
+await pages.PopAsync(playAnimation: true);
 var reused = await pages.PushAsync<ItemDetailsView>(new ItemArgs("shield-01"));
-await pages.PopAsync();
-await pages.PopAsync();
+await pages.PopAsync(playAnimation: true);
+await pages.PopAsync(playAnimation: true);
 
 await pages.ClearCacheAsync<ItemDetailsView>();
 await pages.ClearCacheAsync();

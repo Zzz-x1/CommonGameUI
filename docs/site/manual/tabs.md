@@ -2,6 +2,40 @@
 
 用于设置里的音量／画面、背包里的装备／材料分类。所有页预先放在同一资源中，运行时切换已存在的节点。Tab 不记录切换历史；返回上一个历史页面使用 [Stack](stacks.md)。
 
+## 自动发现强类型窗口中的分类
+
+在预制体或场景的 Body 下直接放置 Equipment、Materials。EquipmentButton、MaterialsButton 和 Back 放在 Body 外，Sort 放在 Equipment 内。适配器沿用原生控件，需要自定义逻辑时按子节点名指定 View。
+
+```csharp
+public sealed class InventoryView : WindowView
+{
+    protected override void OnCreate()
+    {
+        var tabs = BindTabs("Body", initial: "Equipment");
+        tabs.BindView<EquipmentView>("Equipment");
+        BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
+        BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
+        BindClick("Back", CloseSelfAsync);
+    }
+}
+
+public sealed class EquipmentView : TabView
+{
+    public bool SortByPower { get; private set; }
+
+    protected override void OnCreate()
+    {
+        BindClick("Sort", () => SortByPower = !SortByPower);
+    }
+}
+```
+
+缺失挂载点、重名、选择不存在的名称或重复绑定 View 都会报错。父页与初选子树一起准备并提交。Materials 无需脚本。每个 View 实例执行一次 `OnCreate`，每次父窗口打开中首次准备时执行 `OnOpen`。子页可在 `OnOpen` 中登记 `Prepare(load, apply)`。切回复用已准备的页面，重复选择当前项不重复通知。等待期间 `CurrentName` 仍是已提交的选择。`HideAsync()` 清空选择。关闭父窗口会取消未完成的准备，并对每个已成功准备的子页调用一次 `OnClose`。
+
+需要提前准备时，在 `OnCreate` 声明 `tabs.Prewarm("Materials")`。父页显示后才开始准备，子页保持隐藏。`ui.PrewarmBudget` 限制每帧开始下一项后台准备的时间，设为零时等用户选中才推进。选中正在预热的页会接续已有准备。
+
+以下示例使用显式绑定的注册式节点。
+
 ## 资源结构
 
 ```text

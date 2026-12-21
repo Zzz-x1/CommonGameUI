@@ -216,11 +216,35 @@ pwsh -File scripts/Test-UnityNodes.ps1 -UnityPath "<Unity 6000.3.24f1>"
 | 两张 Panel 对比卡同时关闭 | 不同卡独立推进，同一卡只执行一次关闭。取消等待只影响该调用方，即使所有人都停止等待，已受理的关闭仍继续。逆序完成后层级正确 |
 | Stack 进入详情后连续返回 | 重开下层单实例直接返回。前序提交前取消或失败时取消依赖它的无目标返回，后续指定目标仍独立执行 |
 | 内嵌 Tab 与嵌套初选 | 自动发现挂载点已有的直接子页，名称缺失或重复时报错。只等待初选子树实际创建的首批内容。声明预热的子页在父页显示后按预算准备 |
-| [自定义子页提案](design-decisions.md#内嵌-tab-与自定义-view) | 混用普通页和自定义页。跟踪初选、首次切换、切回、预热和缓存重开的回调次数。验证延迟初始化时旧页仍选中，父页关闭后迟到数据不写回 |
+| [自定义子页](design-decisions.md#内嵌-tab-与自定义-view) | 混用普通页和自定义页。跟踪初选、首次切换、切回、预热和缓存重开的回调次数。验证延迟初始化时旧页仍选中，父页关闭后迟到数据不写回 |
 | 隐藏、关闭、重开 | 隐藏保留变化，默认关闭销毁，指定缓存才休眠。旧实例忙则新建，空闲才复用。旧引用不能操作新页面 |
 | 普通 View 的异步按钮 | 默认保护触发按钮，允许扩展范围。业务回调可以等待自己关闭，关闭结果不等待业务回调。旧回调不能解除新绑定的保护 |
 
 **额外检查。** 对照 [操作队列](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/OperationQueueTests.cs)、[实例缓存](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/CacheTests.cs) 与 [返回测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerReturnTests.cs)。父级关闭先撤销子准备，跨容器循环等待不能挂死。只在请求变化时调整依赖与引用，取消的排队项不因队首长期挂起而保留业务对象。
+
+### 阶段 3 无动画实现与验证
+
+[定义和引用](../src/UIFramework.Core/Windows.cs)、[首显与切换](../src/UIFramework.Core/WindowRequest.Pages.cs)、[内嵌分类](../src/UIFramework.Core/EmbeddedTabs.cs)和[按钮](../src/UIFramework.Core/WindowView.cs)共用 `UIKernel` 的受理、准备、统一提交、通知、清理和交付。多实例 Panel 按打开身份分别推进，单实例按类型预留。Stack 按已提交历史解析目标。队中取消会断开对应请求和连续依赖它的无目标返回，独立目标继续执行。直接等待其他 UI 操作的 `Prepare` 会检查框架能看到的依赖环，外部任务内部的其他等待仍由项目负责。
+
+`BindTabs` 借用挂载点的直接子页。初选与父页使用同一次准备和提交。可选的 `Prewarm` 在父页显示后按 `UIContext.PrewarmBudget` 推进，选中时接手现有准备。父级退出先撤销子准备，关闭回调只分发给已准备成功的页。旧按钮回调占用缓存时另建实例，旧回调结束后再释放被淘汰的实例。Godot Demo 的[装备对比卡](../Demo/Godot/Scripts/CompareView.cs)使用普通 C# View 和多实例定义。原注册式 Stack 示例显式传入 `playAnimation: true`，无参数 `PopAsync()` 用于强类型历史。
+
+**验证记录。** 代码快照 `d6d773b` 的 Release 测试通过 Core 320 项、MVVM 154 项、MVVM 生成器 10 项。覆盖[容器与缓存](../tests/UIFramework.Tests/TypedContainerTests.cs)、[嵌套分类和预热](../tests/UIFramework.Tests/EmbeddedPageTests.cs)、[事件及循环等待](../tests/UIFramework.Tests/PageActionTests.cs)。复跑阶段 1 的 `SparseReplay`，无关容器为 0 或 100 时，已准备 Tab 切换均为 4 次写入、4 次有效变化和 280 字节分配。各 1,000 帧空闲加结果重读、挂起等待均为 0 字节。该数字只适用于原有手动宿主回放，未测新建 View、强类型切换、原生布局或整帧成本。
+
+- Godot 4.7.2 .NET 的[纯 Core 场景](../tests/UIFramework.Godot.CoreTests/Main.cs)与 Unity 的[同一玩家流程](../tests/UIFramework.Unity.Tests/NativeNodeTests.Stage3.cs)验证原生控件身份、子页按钮、无脚本分类、返回保留材料页、两张卡独立显隐和关闭、空闲缓存重开与清除。Godot headless 通过。隔离副本中的 Demo 客户端 161 项、寿命 19 项通过。写入目录的预期异常按 Windows 和 Unix 区分。故意触发的失败路径会输出日志。
+- Unity 6000.3.24f1 参考程序集外部编译通过，原有 `preferredFocus` 序列化字段产生 CS0649。目标版本仍缺编辑器授权，未跑该版 Play Mode。沿用阶段 2 的临时版本与依赖调整，Unity 2022.3.62f3 隔离 Play Mode 10/10 通过。已核对随包 Core Debug DLL 和便携 PDB 分别与本地输出的 SHA-256 一致。仓库固定版本未改。
+- 中英文使用说明与调用同步更新。文档检查区分源码行号和 Markdown 标题，100 个 Markdown 文件与 32 组双语页面通过。未做浏览器截图、导出或整站渲染验证。
+
+复跑前设置 `DOTNET_ROLL_FORWARD=Major`（本机 .NET 11 运行 net10.0 测试）。引擎命令沿用阶段 2；Demo 从项目根目录按[操作说明](../Demo/Godot/README.md)运行客户端及寿命测试。
+
+```sh
+dotnet test tests/UIFramework.Tests -c Release
+dotnet test tests/UIFramework.Mvvm.Tests -c Release
+dotnet test tests/UIFramework.Mvvm.Generators.Tests -c Release
+dotnet test tests/UIFramework.Tests -c Release --filter FullyQualifiedName~SparseReplay --logger "console;verbosity=detailed"
+node scripts/Check-Docs.mjs
+```
+
+**后续范围。** 手写定义与原注册式用例分别使用各自的 Stack。Modal、转场、跨上下文共享预热预算与可选 MVVM 新流程按后续阶段推进。此处未改引擎动画实现，也未将整个客户端迁移到新入口。
 
 ## 阶段 4 Modal、结果与排队
 

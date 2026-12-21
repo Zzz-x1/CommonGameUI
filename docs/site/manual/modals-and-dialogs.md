@@ -109,15 +109,15 @@ Pages = await this.CreateContainerAsync<StackContainerNode>(
 var window = await modals.OpenAsync<SettingsFlowWindow>();
 await window.Pages.PushAsync<GraphicsWindow>();
 await window.Pages.PushAsync<AdvancedGraphicsWindow>();
-await window.Pages.PopAsync(); // AdvancedGraphics → Graphics
-await window.Pages.PopAsync(); // Graphics → Settings
+await window.Pages.PopAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await window.Pages.PopAsync(playAnimation: true); // Graphics → Settings
 ```
 
 返回按钮／Esc 由项目按历史决定回退还是关闭整个流程：
 
 ```csharp
 if (window.Pages.History.Count > 1)
-    await window.Pages.PopAsync();
+    await window.Pages.PopAsync(playAnimation: true);
 else
     await modals.CloseAsync(window);
 ```
