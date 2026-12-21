@@ -45,6 +45,18 @@ public sealed class UIContext : IAsyncDisposable
         foreach (var extension in _contextExtensions) extension.Initialize(this);
     }
 
+    private TimeSpan _prewarmBudget = TimeSpan.FromMilliseconds(1);
+    public TimeSpan PrewarmBudget
+    {
+        get { Host.VerifyAccess(); return _prewarmBudget; }
+        set
+        {
+            Host.VerifyAccess();
+            if (value < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(value));
+            _prewarmBudget = value;
+        }
+    }
+
     private UIKernel? _kernel;
     internal UIKernel Kernel
     {

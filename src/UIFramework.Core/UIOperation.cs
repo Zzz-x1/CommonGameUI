@@ -32,6 +32,7 @@ public class UIOperation : INotifyCompletion
     public UIOperation GetAwaiter()
     {
         VerifyAccess();
+        WindowRequest.Awaiting(this);
         return this;
     }
 
@@ -74,6 +75,7 @@ public sealed class UIOperation<T> : UIOperation
     public new UIOperation<T> GetAwaiter()
     {
         VerifyAccess();
+        WindowRequest.Awaiting(this);
         return this;
     }
 

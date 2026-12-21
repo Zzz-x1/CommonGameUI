@@ -136,6 +136,11 @@ public abstract partial class ContainerNode
         if (channel.Cache == NodeCacheMode.None || !_cache.TryGetValue(channel.ViewType, out var node)) return null;
         _cache.Remove(channel.ViewType);
         var view = (WindowViewBase)node;
+        if (view.Callbacks != 0)
+        {
+            _ = view.Evict();
+            return null;
+        }
         view.Cached = false;
         view.CacheReuse = true;
         return view;
@@ -150,7 +155,7 @@ public abstract partial class ContainerNode
         _cache.TryGetValue(type, out var previous);
         view.Cached = true;
         _cache[type] = view;
-        return previous?.DisposeAsync() ?? default;
+        return previous is WindowViewBase old ? old.Evict() : default;
     }
 
     internal void RemoveOpening(WindowRef opening)

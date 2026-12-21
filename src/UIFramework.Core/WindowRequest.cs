@@ -4,16 +4,25 @@ internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo }
 
 // One record per request, including parameter updates that reuse the opening.
 // A loader has no right to apply data just because its opening is still current.
-internal sealed class WindowRequest
+internal sealed partial class WindowRequest
 {
+    // The dependency scope follows a Prepare delegate across its own awaits. No
+    // worker completion runs the kernel, and delivery severs the outgoing edges.
+    private static readonly AsyncLocal<WindowRequest?> Preparing = new();
+    internal List<UIOperation>? Dependencies;
     internal readonly ContainerNode Owner;
     internal readonly WindowAction Action;
     private readonly WindowChannel? _channel;
     private readonly bool _withArgs;
     private List<WindowRef>? _removed;
-    internal object Key => Owner is StackContainerNode ? Owner : _channel!;
-    internal UINode? Current => Owner is StackContainerNode ? Owner.Top?.Instance : _channel!.Current?.Instance;
-    internal WindowViewBase? Next;
+    internal object Key => Warm ? _page! : Owner is StackContainerNode or EmbeddedTabs ? Owner : _channel!;
+    internal UINode? Current => Owner switch
+    {
+        EmbeddedTabs group => Warm ? null : group.Selected?.View,
+        StackContainerNode => Owner.Top?.Instance,
+        _ => _channel!.Current?.Instance
+    };
+    internal PageView? Next;
     internal LifecycleReason Reason;
     internal bool Returning => Action == WindowAction.Pop;
     internal WindowRef? Opening;
@@ -60,9 +69,22 @@ internal sealed class WindowRequest
 
     internal void Register<T>(Func<CancellationToken, Task<T>> load, Action<T> apply)
     {
-        var task = load(LoadToken) ?? throw new InvalidOperationException("Prepare returned no task.");
+        var previous = Preparing.Value;
+        Task<T> task;
+        Preparing.Value = this;
+        try { task = load(LoadToken) ?? throw new InvalidOperationException("Prepare returned no task."); }
+        finally { Preparing.Value = previous; }
         Observe(task);
         (_apply ??= new()).Add(() => apply(task.GetAwaiter().GetResult()));
+    }
+
+    internal static void Awaiting(UIOperation result)
+    {
+        if (Preparing.Value is not { _ended: false } request || result.IsCompleted) return;
+        request.Owner.VerifyAccess();
+        if (request.Context.Kernel.DependsOn(result, request))
+            throw new InvalidOperationException("Circular UI preparation dependency.");
+        (request.Dependencies ??= new()).Add(result);
     }
 
     private void Observe(Task task, bool resource = false)
@@ -109,6 +131,7 @@ internal sealed class WindowRequest
     private void Check(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (Revoked) throw new OperationCanceledException();
         if (_failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(_failure).Throw();
         if (!Valid) throw new ObjectDisposedException("Window");
     }
@@ -118,6 +141,9 @@ internal sealed class WindowRequest
         get
         {
             if (Context.Root.State != NodeState.Ready || Owner.State != NodeState.Ready || Owner.IsCached) return false;
+            if (Owner is EmbeddedTabs tabs)
+                return !Revoked && _parent is { Published: true } && tabs.ParentView.Window == _parent.Instance &&
+                    (_page?.View == null || _page.View.State is NodeState.Ready or NodeState.Initializing);
             if (Opening != null && (View is not { State: NodeState.Ready } || Opening.Instance != View ||
                 (NewOpening ? _channel!.Current != null : _channel!.Current != Opening))) return false;
             if (Next != null && Next.State != NodeState.Ready) return false;
@@ -145,6 +171,7 @@ internal sealed class WindowRequest
     {
         _wake = wake;
         Check(token);
+        if (Owner is EmbeddedTabs tabs) return AdvanceTab(tabs, token);
         if (Action != WindowAction.Open)
         {
             if (Owner is StackContainerNode)
@@ -210,20 +237,15 @@ internal sealed class WindowRequest
             try
             {
                 _configure!(Opening);
-                if (NewOpening) View.Open();
+                if (NewOpening)
+                {
+                    View.Open();
+                    IncludeChildren(View);
+                }
             }
             finally { View.Preparing = null; }
         }
-        Check(token);
-        if (_pending != 0) return false;
-        if (_apply != null)
-        {
-            foreach (var apply in _apply)
-            {
-                Check(token);
-                apply();
-            }
-        }
+        if (!FinishPreparation(token)) return false;
         Next = View;
         if (Owner is StackContainerNode)
         {
@@ -236,6 +258,15 @@ internal sealed class WindowRequest
 
     internal void Publish(long order)
     {
+        if (_pages != null)
+        {
+            foreach (var page in _pages)
+            {
+                page.View!.Opened = true;
+                if (page != _page) page.Group.Selected = page;
+            }
+        }
+        if (Owner is EmbeddedTabs group && !Warm) group.Selected = _page;
         if (_removed != null)
         {
             foreach (var entry in _removed)
@@ -279,6 +310,12 @@ internal sealed class WindowRequest
     internal ValueTask Cleanup(bool published)
     {
         _ended = true;
+        if (Warm && _page!.Warming == this)
+        {
+            _page.Warming = null;
+            _page.Result = null;
+        }
+        Dependencies = null;
         _wake = default;
         _apply = null;
         if (!published && _configured) View!.FinishArgs(false);

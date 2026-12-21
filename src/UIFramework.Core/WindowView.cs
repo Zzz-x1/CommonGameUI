@@ -12,13 +12,211 @@ public interface IWindowButton
     event Action Clicked;
 }
 
-public abstract class WindowViewBase : UINode
+/// <summary>Optional native input gate that leaves business-controlled availability intact.</summary>
+public interface IWindowButtonGate : IWindowButton
 {
+    void Protect(bool blocked);
+}
+
+public abstract partial class PageView : UINode
+{
+    private List<Action>? _unbind;
+    internal WindowRequest? Preparing;
+    internal abstract WindowViewBase Window { get; }
+
+    private IWindowButton Button(string path)
+    {
+        VerifyAccess();
+        if (Element is not IWindowElement display) throw new InvalidOperationException("Expected a native page.");
+        return display.GetButton(path);
+    }
+
+    protected void BindClick(string path, Action callback)
+    {
+        BindClick(Button(path), callback);
+    }
+
+    protected void BindClick(string path, Func<UIOperation> callback, PageView? protect = null)
+    {
+        BindClick(Button(path), callback, protect);
+    }
+
+    protected void BindClick(string path, Func<Task> callback, PageView? protect = null)
+    {
+        BindClick(Button(path), callback, protect);
+    }
+
+    protected void BindClick(IWindowButton button, Action callback)
+    {
+        Bind(button, callback, null, null, null);
+    }
+
+    protected void BindClick(IWindowButton button, Func<UIOperation> callback, PageView? protect = null)
+    {
+        Bind(button, null, callback, null, protect);
+    }
+
+    protected void BindClick(IWindowButton button, Func<Task> callback, PageView? protect = null)
+    {
+        Bind(button, null, null, callback, protect);
+    }
+
+    private void Bind(IWindowButton button, Action? sync, Func<UIOperation>? operation, Func<Task>? task, PageView? protect)
+    {
+        if (State != NodeState.Initializing) throw new InvalidOperationException("Bind buttons in OnCreate.");
+        if (protect != null && protect != this) throw new ArgumentException("Protect the current page.", nameof(protect));
+        bool pending = false;
+        void Gate(bool busy)
+        {
+            if (protect == null)
+            {
+                if (State == NodeState.Ready) (button as IWindowButtonGate)?.Protect(busy);
+                return;
+            }
+            ButtonLocks += busy ? 1 : -1;
+            if (State == NodeState.Ready && (busy || IsInteractive)) Element?.SetInteractive(!busy);
+        }
+
+        void Finish(Action read)
+        {
+            VerifyAccess();
+            try { read(); }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Context.Report(error, "Page button"); }
+            finally
+            {
+                pending = false;
+                try { Gate(false); }
+                catch (Exception error) { Context.Report(error, "Button protection"); }
+                Window.ReleaseCallback();
+            }
+        }
+
+        void Click()
+        {
+            VerifyAccess();
+            if (pending || State != NodeState.Ready || !IsInteractive) return;
+            try
+            {
+                if (sync != null)
+                {
+                    sync();
+                    return;
+                }
+                pending = true;
+                Window.Callbacks++;
+                Gate(true);
+                if (operation != null)
+                {
+                    var result = operation();
+                    result.OnCompleted(() => Finish(result.GetResult));
+                }
+                else
+                {
+                    var result = task!();
+                    void Done()
+                    {
+                        Finish(result.GetAwaiter().GetResult);
+                    }
+                    if (result.IsCompleted) Done();
+                    else ((IUIFrameHost)Context.Host).Observe(result, Done);
+                }
+            }
+            catch (Exception error)
+            {
+                if (pending) Finish(() => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw());
+                else Context.Report(error, "Page button");
+            }
+        }
+        button.Clicked += Click;
+        (_unbind ??= new()).Add(() => button.Clicked -= Click);
+    }
+
+    protected void Prepare<T>(Func<CancellationToken, Task<T>> load, Action<T> apply)
+    {
+        VerifyAccess();
+        (Preparing ?? throw new InvalidOperationException("Register preparation in OnSetArgs or OnOpen."))
+            .Register(load, apply);
+    }
+
+    protected virtual void OnCreate()
+    {
+    }
+
+    protected virtual void OnOpen()
+    {
+    }
+
+    protected virtual void OnClose()
+    {
+    }
+
+    protected sealed override async Task OnInitializeAsync(CancellationToken token)
+    {
+        if (this is WindowViewBase window && Element is IWindowElement display) display.BindWindowLifetime(window);
+        OnCreate();
+        if (Groups != null)
+        {
+            foreach (var tabs in Groups)
+                await tabs.AttachAsync(this, tabs.Path, cancellationToken: token, initiallyVisible: true);
+        }
+    }
+
+    internal void Open()
+    {
+        OnOpen();
+    }
+
+    internal void NotifyClosed()
+    {
+        try { OnClose(); }
+        catch (Exception error) { Context.Report(error, "Page close"); }
+    }
+
+    internal abstract void DisposeOpening();
+
+    protected sealed override Task OnDisposeAsync()
+    {
+        DisposeOpening();
+        if (_unbind != null)
+        {
+            foreach (var remove in _unbind)
+                remove();
+            _unbind.Clear();
+        }
+        return Task.CompletedTask;
+    }
+}
+
+public abstract class WindowViewBase : PageView
+{
+    internal override WindowViewBase Window => this;
+    internal int Callbacks;
+    private bool _retired;
+
+    internal ValueTask Evict()
+    {
+        if (Callbacks == 0) return DisposeAsync();
+        _retired = true;
+        return default;
+    }
+
+    internal void ReleaseCallback()
+    {
+        if (--Callbacks != 0 || !_retired || State != NodeState.Ready) return;
+        var release = DisposeAsync().AsTask();
+        void Observe()
+        {
+            try { release.GetAwaiter().GetResult(); }
+            catch (Exception error) { Context.Report(error, "Retired window"); }
+        }
+        if (release.IsCompleted) Observe();
+        else ((IUIFrameHost)Context.Host).Observe(release, Observe);
+    }
+
     private WindowRef? _self;
     private bool _ending;
     private CancellationTokenSource? _lifetime;
-    private List<Action>? _unbind;
-    internal WindowRequest? Preparing;
 
     public WindowRef Self
     {
@@ -46,70 +244,9 @@ public abstract class WindowViewBase : UINode
         return Context.Kernel.Close(self, default);
     }
 
-    protected void BindClick(string path, Func<UIOperation> callback)
-    {
-        if (Element is not IWindowElement display) throw new InvalidOperationException("Expected a native window root.");
-        BindClick(display.GetButton(path), callback);
-    }
-
-    protected void BindClick(IWindowButton button, Func<UIOperation> callback)
-    {
-        if (State != NodeState.Initializing) throw new InvalidOperationException("Bind buttons in OnCreate.");
-        UIOperation? pending = null;
-        void Click()
-        {
-            VerifyAccess();
-            if (!IsInteractive || pending is { IsCompleted: false }) return;
-            try
-            {
-                var result = pending = callback();
-                result.OnCompleted(() =>
-                {
-                    try { result.GetResult(); }
-                    catch (Exception error) { Context.Report(error, "Window button"); }
-                    finally { pending = null; }
-                });
-            }
-            catch (Exception error) { Context.Report(error, "Window button"); }
-        }
-        button.Clicked += Click;
-        (_unbind ??= new()).Add(() => button.Clicked -= Click);
-    }
-
-    protected void Prepare<T>(Func<CancellationToken, Task<T>> load, Action<T> apply)
-    {
-        VerifyAccess();
-        (Preparing ?? throw new InvalidOperationException("Register preparation in OnSetArgs or OnOpen."))
-            .Register(load, apply);
-    }
-
-    protected virtual void OnCreate()
-    {
-    }
-
-    protected virtual void OnOpen()
-    {
-    }
-
-    protected virtual void OnClose()
-    {
-    }
-
-    protected sealed override Task OnInitializeAsync(CancellationToken token)
-    {
-        if (Element is IWindowElement display) display.BindWindowLifetime(this);
-        OnCreate();
-        return Task.CompletedTask;
-    }
-
     internal void Begin(WindowRef opening)
     {
         _self = opening;
-    }
-
-    internal void Open()
-    {
-        OnOpen();
     }
 
     internal virtual void FinishArgs(bool success)
@@ -122,18 +259,15 @@ public abstract class WindowViewBase : UINode
         _ending = true;
         try { _lifetime?.Cancel(); }
         catch (Exception error) { Context.Report(error, "Window lifetime"); }
-        if (notify)
-        {
-            try { OnClose(); }
-            catch (Exception error) { Context.Report(error, "Window close"); }
-        }
+        EndPages();
+        if (notify) NotifyClosed();
         _lifetime?.Dispose();
         _lifetime = null;
         _self = null;
         _ending = false;
     }
 
-    protected sealed override Task OnDisposeAsync()
+    internal override void DisposeOpening()
     {
         if (_self is { } opening)
         {
@@ -143,13 +277,6 @@ public abstract class WindowViewBase : UINode
             End(published);
             opening.Detach();
         }
-        if (_unbind != null)
-        {
-            foreach (var remove in _unbind)
-                remove();
-            _unbind.Clear();
-        }
-        return Task.CompletedTask;
     }
 }
 

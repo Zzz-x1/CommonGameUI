@@ -145,7 +145,11 @@ public abstract partial class ContainerNode : UINode
             foreach (var node in nodes)
             {
                 _cache.Remove(node.RegisteredType!);
-                try { await node.DisposeAsync(); }
+                try
+                {
+                    if (node is WindowViewBase window) await window.Evict();
+                    else await node.DisposeAsync();
+                }
                 catch (Exception ex) { Context.Report(ex, "Clear cached node"); if (first == null) first = ex; else UIFailure.AddSecondary(first, ex); }
             }
             if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();

@@ -64,7 +64,8 @@ public class UINode : IUINode
     public bool IsVisible { get { VerifyAccess(); return _visible && (Parent?.IsVisible ?? true); } }
     internal bool CommittedVisible => _committedVisible && (Parent?.CommittedVisible ?? true);
     public bool IsActive { get { VerifyAccess(); return CommittedVisible && _interactive && Context.AllowsInput(this) && (Parent?.IsActive ?? true); } }
-    public bool IsInteractive => IsVisible && IsActive && !_inputLocked && (Parent?.IsInteractive ?? true);
+    internal int ButtonLocks;
+    public bool IsInteractive => IsVisible && IsActive && ButtonLocks == 0 && !_inputLocked && (Parent?.IsInteractive ?? true);
     public CancellationToken Lifetime { get { VerifyAccess(); return _lifetime.Token; } }
     private int _transitionOrder;
     /// <summary>Higher values draw on top during paired transitions; equal values use the container's default.</summary>

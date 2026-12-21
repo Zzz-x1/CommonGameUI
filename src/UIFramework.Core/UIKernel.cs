@@ -77,14 +77,15 @@ internal sealed class UIKernel(UIContext ui)
         }
     }
 
-    private readonly struct Change(Slot slot, ContainerNode parent, UINode? old, UINode? next, LifecycleReason reason)
+    private readonly struct Change(Slot slot, ContainerNode parent, UINode? old, UINode? next, LifecycleReason reason, bool nested = false, bool active = true)
     {
+        internal readonly bool Nested = nested;
         internal readonly Slot Slot = slot;
         internal readonly UINode? Old = old, Next = next;
         internal readonly bool WasVisible = old?.IsVisible == true;
         internal readonly bool WasActive = old?.IsActive == true;
-        internal readonly bool Visible = next != null && parent.IsVisible;
-        internal readonly bool Active = next != null && parent.IsActive && parent.Context.AllowsInput(next);
+        internal readonly bool Visible = next != null && (nested || parent.IsVisible);
+        internal readonly bool Active = next != null && (nested ? active : parent.IsActive) && parent.Context.AllowsInput(next);
         internal readonly LifecycleContext? Exit = old == null ? null : new(old, parent, reason, old, next);
         internal readonly LifecycleContext? Enter = next == null || reason == LifecycleReason.Show ? null : new(next, parent, reason, old, next);
     }
@@ -166,6 +167,7 @@ internal sealed class UIKernel(UIContext ui)
         {
             var slot = Accept(request.Key, request.Current, result, token);
             slot.Window = request;
+            if (slot.Previous == null && !token.IsCancellationRequested) request.RevokeChildren();
             if (slot.Previous != null && token.CanBeCanceled)
             {
                 var cancel = new Receipt(this, slot.Index, slot.Order, Wait.Cancellation);
@@ -178,6 +180,27 @@ internal sealed class UIKernel(UIContext ui)
             _accepting--;
             if (_shutdown != null) DrainShutdown();
         }
+    }
+
+    internal bool DependsOn(UIOperation result, WindowRequest source)
+    {
+        if (result.IsCompleted) return false;
+        if (result is CloseWait { Owner: { } close }) result = close;
+        foreach (var queue in _queues.Values)
+        {
+            for (var slot = queue.Head; slot != null; slot = slot.Next)
+            {
+                if (slot.Result != result) continue;
+                if (queue.Head.Window == source) return true;
+                if (queue.Head.Window?.Dependencies is { } waits)
+                {
+                    foreach (var wait in waits)
+                        if (DependsOn(wait, source)) return true;
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     internal UIOperation Close(WindowRef window, CancellationToken token)
@@ -297,9 +320,24 @@ internal sealed class UIKernel(UIContext ui)
         _ready.Add(slot);
     }
 
+    internal void CancelPages(WindowViewBase parent)
+    {
+        if (parent.Groups == null) return;
+        foreach (var queue in _queues.Values)
+        {
+            if (queue.Head.Window?.BelongsTo(parent) != true) continue;
+            for (var slot = queue.Head; slot != null; slot = slot.Next)
+                slot.Window!.Revoked = true;
+            if (queue.Head.Waiting != Wait.Preparation) continue;
+            queue.Head.Waiting = Wait.None;
+            Schedule(queue.Head);
+        }
+    }
+
     internal void Invalidate(UINode node)
     {
         ui.Host.VerifyAccess();
+        if (node is WindowViewBase window) CancelPages(window);
         if (node is WindowViewBase or ContainerNode)
         {
             foreach (var pair in _queues.Values)
@@ -458,7 +496,12 @@ internal sealed class UIKernel(UIContext ui)
     private void PrepareHeads()
     {
         if (_batch.Count > 1)
-            _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+            _batch.Sort(static (a, b) =>
+            {
+                var background = (a.Window?.Warm == true).CompareTo(b.Window?.Warm == true);
+                return background == 0 ? a.Order.CompareTo(b.Order) : background;
+            });
+        long started = 0;
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
         {
@@ -470,6 +513,23 @@ internal sealed class UIKernel(UIContext ui)
             {
                 try
                 {
+                    if (request.Revoked)
+                    {
+                        slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
+                        _batch[count++] = slot;
+                        continue;
+                    }
+                    if (request.Warm && !request.Demanded)
+                    {
+                        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+                        if (started == 0) started = now;
+                        if (now - started >= ui.PrewarmBudget.TotalSeconds * System.Diagnostics.Stopwatch.Frequency)
+                        {
+                            Schedule(slot);
+                            continue;
+                        }
+                    }
+                    request.RevokeChildren();
                     var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
                     if (!request.Advance(wake, slot.Token))
                     {
@@ -487,6 +547,7 @@ internal sealed class UIKernel(UIContext ui)
             _batch[count++] = slot;
         }
         _batch.RemoveRange(count, _batch.Count - count);
+        if (started != 0 && count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
         if (_shutdown != null) _batch.Clear();
     }
 
@@ -497,7 +558,8 @@ internal sealed class UIKernel(UIContext ui)
             if (slot.Failure != null) continue;
             if (slot.Window is { } request)
             {
-                if (!slot.Token.IsCancellationRequested && !request.Valid) Fail(slot, new ObjectDisposedException("Window"));
+                if (request.Revoked) slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
+                else if (!slot.Token.IsCancellationRequested && !request.Valid) Fail(slot, new ObjectDisposedException("Window"));
             }
             else if (slot.Current is not { } old || !Available(slot.Tabs, old, slot.Target))
                 Fail(slot, new ObjectDisposedException(slot.Target.Name));
@@ -514,10 +576,28 @@ internal sealed class UIKernel(UIContext ui)
                 slot.Target = request.Next!;
                 var old = slot.Current;
                 if (old == request.Next || old?.IsVisible != true) old = null;
-                _changes.Add(new Change(slot, request.Owner, old, request.Next, request.Reason));
+                if (old is PageView exiting) StageChildren(slot, exiting, false, false);
+                var change = new Change(slot, request.Owner, old, request.Next, request.Reason);
+                _changes.Add(change);
+                if (change.Enter != null) StageChildren(slot, request.Next!, true, change.Active);
             }
             else if (slot.Current != slot.Target)
                 _changes.Add(new Change(slot, slot.Tabs, slot.Current, slot.Target, LifecycleReason.Switch));
+        }
+    }
+
+    private void StageChildren(Slot slot, PageView page, bool enter, bool active)
+    {
+        if (page.Groups == null) return;
+        foreach (var group in page.Groups)
+        {
+            var child = enter ? slot.Window!.Selection(group) : group.Selected?.View;
+            if (child == null) continue;
+            if (!enter) StageChildren(slot, child, false, false);
+            var change = new Change(slot, group, enter ? null : child, enter ? child : null,
+                LifecycleReason.Ancestor, nested: true, active);
+            _changes.Add(change);
+            if (enter) StageChildren(slot, child, true, change.Active);
         }
     }
 
@@ -546,7 +626,7 @@ internal sealed class UIKernel(UIContext ui)
                 var slot = change.Slot;
                 if (change.Old != null) WriteValue(change.Old, false, change.WasVisible, false);
                 if (change.Next == null) continue;
-                if (slot.Window is { NewOpening: true } request)
+                if (!change.Nested && slot.Window is { NewOpening: true } request)
                 {
                     // Resource completion order need not match acceptance order.
                     Raise(slot.Target.Element!);
@@ -556,9 +636,12 @@ internal sealed class UIKernel(UIContext ui)
                             if (later.Order > slot.Order) Raise(later.Instance!.Element!);
                     }
                 }
-                WriteValue(slot.Target, false, slot.Target.IsVisible, change.Visible);
-                slot.Enabled = slot.Next == null && change.Active && slot.Target.Parent!.IsInteractive && slot.Target.Element != null;
-                WriteValue(slot.Target, true, false, slot.Enabled);
+                var target = change.Next;
+                WriteValue(target, false, target.IsVisible, change.Visible);
+                var enabled = slot.Next == null && target.ButtonLocks == 0 && change.Active &&
+                    (change.Nested ? slot.Enabled : target.Parent!.IsInteractive) && target.Element != null;
+                if (!change.Nested) slot.Enabled = enabled;
+                WriteValue(target, true, false, enabled);
             }
         }
         catch (Exception error)
@@ -579,6 +662,12 @@ internal sealed class UIKernel(UIContext ui)
         foreach (var change in _changes)
         {
             var slot = change.Slot;
+            if (change.Nested)
+            {
+                change.Old?.PublishPageState(true, false, false);
+                change.Next?.PublishPageState(true, change.Visible, change.Active);
+                continue;
+            }
             change.Old?.PublishPageState(false, false, false);
             change.Old?.ProtectInput(false);
             change.Next?.PublishPageState(true, change.Visible, change.Active);
@@ -655,8 +744,12 @@ internal sealed class UIKernel(UIContext ui)
         foreach (var change in _changes)
         {
             change.Old?.DispatchPageExit(change.Exit!);
-            change.Slot.Window?.NotifyClose();
-            if (change.Enter != null) change.Next!.DispatchPageEnter(change.Enter);
+            if (!change.Nested) change.Slot.Window?.NotifyClose();
+            if (change.Enter != null)
+            {
+                change.Next!.DispatchPageEnter(change.Enter);
+                if (change.Next is PageView view) view.StartWarmup();
+            }
         }
         _changes.Clear();
     }
