@@ -240,6 +240,7 @@ public sealed class EmbeddedPageTests
         Assert.True(equipment.Visible && !equipment.Interactive);
         Assert.False(materials.Visible);
         var close = stack.PopAsync();
+        Assert.True(second.Token.IsCancellationRequested);
         host.Tick();
         close.GetResult();
         Assert.Throws<OperationCanceledException>(change.GetResult);
@@ -287,6 +288,48 @@ public sealed class EmbeddedPageTests
         Assert.Equal(1, second.Enters);
         Assert.Equal(7, second.Applied);
         Assert.True(materials.Visible && materials.Interactive);
+    }
+
+    [Fact]
+    public async Task DestroyingNestedInitialPageWakesParentWithoutWaitingForData()
+    {
+        await using var ui = await Create();
+        var wait = new TaskCompletionSource<int>();
+        head.Data = wait.Task;
+        var open = stack.PushAsync(bag);
+        host.Tick();
+        var first = (Equipment)view.Tabs.GetChild("Equipment");
+        var child = (Category)first.Nested.GetChild("Head");
+        await child.DisposeAsync();
+        host.Tick();
+        Assert.Throws<ObjectDisposedException>(() => open.GetResult());
+        Assert.Empty(stack.History);
+        wait.SetResult(3);
+        host.Tick();
+        Assert.Equal(0, child.Applied);
+    }
+
+    [Fact]
+    public async Task FailedPrewarmWakesJoinedSelectionAndLogsOnlyOnce()
+    {
+        await using var ui = await Create();
+        view.Warm = true;
+        var pending = new TaskCompletionSource<int>();
+        materials.Data = pending.Task;
+        var open = stack.PushAsync(bag);
+        host.Tick();
+        open.GetResult();
+        host.Tick();
+        var joined = view.Tabs.SwitchAsync("Materials");
+        host.Tick();
+        var error = new Exception();
+        pending.SetException(error);
+        host.Tick();
+        host.Tick();
+        Assert.Same(error, Assert.Throws<Exception>(joined.GetResult));
+        Assert.Same(error, Assert.Single(host.Errors));
+        Assert.Equal("Equipment", view.Tabs.CurrentName);
+        Assert.True(equipment.Interactive && !materials.Visible);
     }
 
     [Fact]

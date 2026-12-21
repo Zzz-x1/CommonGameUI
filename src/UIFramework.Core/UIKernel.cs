@@ -323,14 +323,22 @@ internal sealed class UIKernel(UIContext ui)
     internal void CancelPages(WindowViewBase parent)
     {
         if (parent.Groups == null) return;
+        List<WindowRequest>? cancel = null;
         foreach (var queue in _queues.Values)
         {
             if (queue.Head.Window?.BelongsTo(parent) != true) continue;
+            if (!queue.Head.Window.Revoked) (cancel ??= new()).Add(queue.Head.Window);
             for (var slot = queue.Head; slot != null; slot = slot.Next)
                 slot.Window!.Revoked = true;
             if (queue.Head.Waiting != Wait.Preparation) continue;
             queue.Head.Waiting = Wait.None;
             Schedule(queue.Head);
+        }
+        // Token callbacks can enqueue other work. Mark every affected request first.
+        if (cancel != null)
+        {
+            foreach (var request in cancel)
+                request.CancelPreparation();
         }
     }
 
@@ -338,12 +346,12 @@ internal sealed class UIKernel(UIContext ui)
     {
         ui.Host.VerifyAccess();
         if (node is WindowViewBase window) CancelPages(window);
-        if (node is WindowViewBase or ContainerNode)
+        if (node is PageView or ContainerNode)
         {
             foreach (var pair in _queues.Values)
             {
                 var head = pair.Head;
-                if (head.Window is { } request && (request.View == node || request.Owner == node) &&
+                if (head.Window is { } request && request.Uses(node) &&
                     head.Waiting == Wait.Preparation)
                 {
                     head.Waiting = Wait.None;
@@ -502,6 +510,7 @@ internal sealed class UIKernel(UIContext ui)
                 return background == 0 ? a.Order.CompareTo(b.Order) : background;
             });
         long started = 0;
+        bool background = false;
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
         {
@@ -519,6 +528,7 @@ internal sealed class UIKernel(UIContext ui)
                         _batch[count++] = slot;
                         continue;
                     }
+                    background |= request.Warm;
                     if (request.Warm && !request.Demanded)
                     {
                         var now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -542,12 +552,16 @@ internal sealed class UIKernel(UIContext ui)
                         continue;
                     }
                 }
+                catch (OperationCanceledException error) when (request.Revoked || slot.Token.IsCancellationRequested)
+                {
+                    slot.Failure = ExceptionDispatchInfo.Capture(error);
+                }
                 catch (Exception error) { Fail(slot, error); }
             }
             _batch[count++] = slot;
         }
         _batch.RemoveRange(count, _batch.Count - count);
-        if (started != 0 && count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+        if (background && count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
         if (_shutdown != null) _batch.Clear();
     }
 

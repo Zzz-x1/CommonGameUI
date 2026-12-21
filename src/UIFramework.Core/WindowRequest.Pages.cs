@@ -101,12 +101,17 @@ internal sealed partial class WindowRequest
 
     internal void RevokeChildren()
     {
-        if (Owner is EmbeddedTabs || Action is WindowAction.Show or WindowAction.Hide) return;
+        if (Owner is EmbeddedTabs || Action is WindowAction.Show or WindowAction.Restore) return;
         if (Owner is StackContainerNode && Owner.Top is { } top)
         {
             if (Action == WindowAction.Close && Opening != top) return;
             var target = Action == WindowAction.PopTo ? Opening : Action == WindowAction.Open ? _channel!.Current : null;
-            if (Action == WindowAction.Open && (target == null || _withArgs)) return;
+            if (Action == WindowAction.Open && target == null)
+            {
+                Context.Kernel.CancelPages(top.Instance!);
+                return;
+            }
+            if (Action == WindowAction.Open && _withArgs) return;
             if (target != null && !Owner.Openings.Contains(target)) return;
             for (int i = Owner.Openings.Count - 1; i >= 0 && Owner.Openings[i] != target; i--)
             {
@@ -114,7 +119,18 @@ internal sealed partial class WindowRequest
                 if (target == null) break;
             }
         }
-        else if (Action == WindowAction.Close && View != null) Context.Kernel.CancelPages(View);
+        else if (Action is WindowAction.Close or WindowAction.Hide && View != null) Context.Kernel.CancelPages(View);
+    }
+
+    internal bool Uses(UINode node)
+    {
+        if (View == node || Owner == node || _page?.View == node) return true;
+        if (_pages != null)
+        {
+            foreach (var page in _pages)
+                if (page.View == node) return true;
+        }
+        return false;
     }
 
     internal bool BelongsTo(WindowViewBase parent)

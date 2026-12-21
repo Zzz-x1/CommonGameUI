@@ -12,8 +12,8 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         {
             if (!GodotObject.IsInstanceValid(button)) return;
             var state = Defaults.GetValue(button, c => new(c, c.MouseFilter, c.FocusMode));
-            button.MouseFilter = blocked ? Control.MouseFilterEnum.Ignore : state.Mouse;
-            button.FocusMode = blocked ? Control.FocusModeEnum.None : state.Focus;
+            state.Blocked = blocked;
+            state.Apply();
         }
 
         public event Action Clicked
@@ -26,7 +26,16 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         }
     }
 
-    private sealed record ControlState(Control Control, Control.MouseFilterEnum Mouse, Control.FocusModeEnum Focus);
+    private sealed record ControlState(Control Control, Control.MouseFilterEnum Mouse, Control.FocusModeEnum Focus)
+    {
+        internal bool Interactive = true, Blocked;
+
+        internal void Apply()
+        {
+            Control.MouseFilter = Interactive && !Blocked ? Mouse : Control.MouseFilterEnum.Ignore;
+            Control.FocusMode = Interactive && !Blocked ? Focus : Control.FocusModeEnum.None;
+        }
+    }
     private static readonly ConditionalWeakTable<Control, ControlState> Defaults = new();
     private readonly bool _owned;
     private bool _disposed;
@@ -98,8 +107,8 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         foreach (var control in Enumerate(Control))
         {
             var state = Defaults.GetValue(control, c => new(c, c.MouseFilter, c.FocusMode));
-            state.Control.MouseFilter = interactive ? state.Mouse : Control.MouseFilterEnum.Ignore;
-            state.Control.FocusMode = interactive ? state.Focus : Control.FocusModeEnum.None;
+            state.Interactive = interactive;
+            state.Apply();
             // Mouse/focus gating must not overwrite a business-controlled Button.Disabled value.
         }
     }

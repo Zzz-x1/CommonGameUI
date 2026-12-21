@@ -394,7 +394,7 @@ public partial class PanelContainerNode : ContainerNode
 public partial class StackContainerNode : ContainerNode
 {
     private readonly List<PresentationSession> _history = new();
-    public IReadOnlyList<IUINode> History { get { VerifyAccess(); return Openings.Count != 0 ? Openings.Select(entry => entry.Instance!.Owner).ToArray() : _history.Select(entry => entry.Node.Owner).ToArray(); } }
+    public IReadOnlyList<IUINode> History { get { VerifyAccess(); return Top != null ? Openings.Select(entry => entry.Instance!.Owner).ToArray() : _history.Select(entry => entry.Node.Owner).ToArray(); } }
     public IUINode? Current { get { VerifyAccess(); return CurrentNode?.Owner; } }
     private UINode? CurrentNode => Top?.Instance ?? _history.LastOrDefault()?.Node;
     protected override bool IsPresented(UINode child) => ReferenceEquals(CurrentNode, child);

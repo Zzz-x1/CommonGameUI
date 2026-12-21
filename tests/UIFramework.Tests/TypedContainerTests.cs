@@ -206,6 +206,46 @@ public sealed class TypedContainerTests
     }
 
     [Fact]
+    public async Task UnexpectedTopLossRestoresTheSurvivingOpeningOnTheNextFrame()
+    {
+        await using var ui = await Create();
+        var bag = Tick(pages.PushAsync(inventory));
+        var top = Tick(pages.PushAsync(item, 1));
+        await top.View.DisposeAsync();
+        Assert.Throws<InvalidOperationException>(() => top.View);
+        host.Tick();
+        Assert.Same(bag.View, pages.Current);
+        Assert.True(bag.View.IsVisible && bag.View.IsInteractive);
+        Assert.Equal(1, bag.View.Opens);
+        Assert.Empty(host.Errors);
+    }
+
+    [Fact]
+    public async Task CancelledHeadCancelsOnlyDependentBackAndDiscardsLateLoad()
+    {
+        await using var ui = await Create();
+        var bag = Tick(pages.PushAsync(inventory));
+        var pending = loader.Pending = new();
+        using var cancel = new CancellationTokenSource();
+        var detail = pages.PushAsync(item, 1, cancel.Token);
+        var back = pages.PopAsync();
+        host.Tick();
+        cancel.Cancel();
+        var target = pages.PopToAsync(bag);
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => detail.GetResult());
+        Assert.Throws<OperationCanceledException>(back.GetResult);
+        var late = new Display(loader.Order);
+        pending.SetResult(late);
+        host.Tick();
+        target.GetResult();
+        Assert.Same(bag.View, pages.Current);
+        Assert.Equal(1, late.Released);
+        Assert.Single(loader.Order);
+        Assert.Empty(host.Errors);
+    }
+
+    [Fact]
     public async Task FailedPushCancelsConsecutiveReturnsUntilIndependentTarget()
     {
         await using var ui = await Create();

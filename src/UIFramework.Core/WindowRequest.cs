@@ -1,6 +1,6 @@
 namespace UIFramework;
 
-internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo }
+internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo, Restore }
 
 // One record per request, including parameter updates that reuse the opening.
 // A loader has no right to apply data just because its opening is still current.
@@ -58,10 +58,10 @@ internal sealed partial class WindowRequest
         View = window.Instance;
     }
 
-    internal WindowRequest(StackContainerNode stack)
+    internal WindowRequest(StackContainerNode stack, WindowAction action = WindowAction.Pop)
     {
         Owner = stack;
-        Action = WindowAction.Pop;
+        Action = action;
     }
 
     private UIContext Context => Owner.Context;
@@ -121,7 +121,7 @@ internal sealed partial class WindowRequest
         }
         catch (Exception error)
         {
-            if (_ended && error is OperationCanceledException) return;
+            if ((_ended || Revoked) && error is OperationCanceledException) return;
             if (_failure == null) _failure = error;
             else UIFailure.AddSecondary(_failure, error);
             Context.Report(error, "Window preparation");
@@ -141,6 +141,11 @@ internal sealed partial class WindowRequest
         get
         {
             if (Context.Root.State != NodeState.Ready || Owner.State != NodeState.Ready || Owner.IsCached) return false;
+            if (_pages != null)
+            {
+                foreach (var page in _pages)
+                    if (page.View?.State is NodeState.Disposing or NodeState.Disposed) return false;
+            }
             if (Owner is EmbeddedTabs tabs)
                 return !Revoked && _parent is { Published: true } && tabs.ParentView.Window == _parent.Instance &&
                     (_page?.View == null || _page.View.State is NodeState.Ready or NodeState.Initializing);
@@ -172,6 +177,12 @@ internal sealed partial class WindowRequest
         _wake = wake;
         Check(token);
         if (Owner is EmbeddedTabs tabs) return AdvanceTab(tabs, token);
+        if (Action == WindowAction.Restore)
+        {
+            Next = Owner.Top?.Instance;
+            Reason = Next?.IsVisible == false ? LifecycleReason.Return : LifecycleReason.Show;
+            return true;
+        }
         if (Action != WindowAction.Open)
         {
             if (Owner is StackContainerNode)
@@ -307,6 +318,13 @@ internal sealed partial class WindowRequest
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
+    internal void CancelPreparation()
+    {
+        if (_preparation == null || _preparation.IsCancellationRequested) return;
+        try { _preparation.Cancel(); }
+        catch (Exception error) { Context.Report(error, "Cancel window preparation"); }
+    }
+
     internal ValueTask Cleanup(bool published)
     {
         _ended = true;
@@ -323,11 +341,7 @@ internal sealed partial class WindowRequest
         if (!published && NewOpening) Opening!.Detach();
         if (_preparation != null)
         {
-            if (!published)
-            {
-                try { _preparation.Cancel(); }
-                catch (Exception error) { Context.Report(error, "Cancel window preparation"); }
-            }
+            if (!published) CancelPreparation();
             _preparation.Dispose();
         }
         _resource?.Dispose();

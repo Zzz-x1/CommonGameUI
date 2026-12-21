@@ -272,7 +272,17 @@ public abstract class WindowViewBase : PageView
         if (_self is { } opening)
         {
             var published = opening.Published;
-            if (published) opening.Channel!.Owner.RemoveOpening(opening);
+            if (published)
+            {
+                var owner = opening.Channel!.Owner;
+                var wasTop = owner.Top == opening;
+                owner.RemoveOpening(opening);
+                // An ordinary return already removed its entries during publication.
+                // Native loss instead needs a frame to reveal the surviving top.
+                if (wasTop && owner is StackContainerNode stack && stack.Top != null &&
+                    stack.State == NodeState.Ready && Context.Root.State == NodeState.Ready && !Context.Kernel.Stopped)
+                    Context.Kernel.Enqueue(new WindowRequest(stack, WindowAction.Restore), new UIOperation(), default);
+            }
             opening.Published = false;
             End(published);
             opening.Detach();

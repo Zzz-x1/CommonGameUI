@@ -79,9 +79,10 @@ internal sealed class WindowChannel(ContainerNode owner, Type type, NodeCacheMod
 public abstract partial class ContainerNode
 {
     // Singles reserve their channel even while loading. Each multiple gets its own FIFO.
-    private readonly Dictionary<Type, (WindowInstanceMode Mode, WindowChannel? Single)> _definitions = new();
-    internal readonly List<WindowRef> Openings = new();
-    internal WindowRef? Top => Openings.Count == 0 ? null : Openings[Openings.Count - 1];
+    private Dictionary<Type, (WindowInstanceMode Mode, WindowChannel? Single)>? _definitions;
+    private List<WindowRef>? _openings;
+    internal List<WindowRef> Openings => _openings ??= new();
+    internal WindowRef? Top => _openings is { Count: > 0 } ? _openings[_openings.Count - 1] : null;
 
     internal void VerifyWindowHost()
     {
@@ -95,6 +96,7 @@ public abstract partial class ContainerNode
     {
         VerifyWindowHost();
         if (string.IsNullOrWhiteSpace(resource)) throw new ArgumentException("A resource path is required.");
+        _definitions ??= new();
         if (!_definitions.TryGetValue(typeof(T), out var definition))
         {
             definition = (mode, mode == WindowInstanceMode.Single ? new WindowChannel(this, typeof(T), cache) : null);
