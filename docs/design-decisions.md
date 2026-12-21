@@ -3210,7 +3210,16 @@ private async Task ShowRewardAsync()
 
 **执行提案。** 在同一串行队列内，受理无目标返回时记录直接前序尚未确定的结构结果。多个关闭请求共用一次执行时，返回依赖这次结构执行。等待者退出不改变前序结构结果。前序已提交或成功确认无需变更即可解除依赖，通知完成后按队列顺序继续。若前序在提交前失败或取消，沿连续依赖标记取消，逐项释放输入保护，再交付结果。只处理已登记的依赖，遇到独立请求即停止。后续新受理的请求不继承已取消的队尾。结构结果与 `UIOperation` 的最终结果分开保存，避免清理异常触发误取消。
 
-**页面主动关闭自己时，显式传入 `Self`。** [选择物品的弹窗](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L282)需要在异步工作后关闭自己。事件开始时取得代表本次打开的 `WindowRef` 和所需容器，跨 `await` 使用已保存的引用。下例的 `SaveAsync` 代表项目提供的保存操作。
+**View 用 `CloseSelfAsync()` 关闭自己。** 在 `OnCreate` 中绑定一次按钮。每次点击时，方法在 UI 线程取得当前 `Self`，立即将这次打开的定向关闭请求转交给所属容器。外部调用方仍使用 `windows.CloseAsync(window)`。两个入口共用同一份关闭操作、身份校验和清理，遵循容器原有规则。
+
+```csharp
+protected override void OnCreate()
+{
+    BindClick(closeButton, CloseSelfAsync);
+}
+```
+
+**先等待业务工作时，保存原打开引用。** [选择物品的弹窗](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L282)需要在保存完成后关闭自己。`CloseSelfAsync()` 以调用时的打开身份为准。若需要关闭保存开始时的窗口，先取得 `Self` 和所属容器，恢复到 UI 线程后用原引用请求关闭。即使实例已经重开，旧请求也无法关闭新窗口。
 
 ```csharp
 private async Task SaveAndCloseAsync()
@@ -3270,6 +3279,8 @@ private async Task SaveAndCloseAsync()
 **基础框架提供事件绑定 API，自动管理订阅、解绑和异步任务。** 普通 View 无需安装 MVVM。比如商店页通过 `BindClick(materialButton, ShowMaterialsAsync)` 关联按钮与业务方法。此处名称为草案。页面只声明点击后要执行的操作，仍可直接使用引擎原生事件。
 
 **普通 View 事件和 MVVM 命令支持同步方法与返回 `Task` 的业务方法。** 基础适配器管理订阅、停用与解绑，观察异步结果并在 UI 线程解除保护。区分预期取消和真实失败，保留原始异常。业务方法内部可以直接等待窗口操作。避免把异步回调绑定为 `async void`。
+
+**直接绑定关闭按钮的签名提案。** `CloseSelfAsync()` 直接返回容器的 `UIOperation`。普通 View 的 `BindClick` 增加接受 `Func<UIOperation>` 的重载，观察返回的操作，沿用已有的输入保护和错误处理。这样可直接传入方法组，省去额外的 `Task` 包装。同步和多步业务方法继续使用原有签名。
 
 **解绑、取消与结束是三件事。** 解绑阻止后续事件。请求取消能否让执行中的业务停下，取决于它是否响应取消。业务事件与命令即使已收到取消请求，框架也继续观察其结果并保留尚在使用的自有资源。[分类切换](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L110)等结构操作仍按内核规则处理，父页关闭会取消准备或转场中的子切换。项目自行启动且未交给框架的任务由项目观察。
 
