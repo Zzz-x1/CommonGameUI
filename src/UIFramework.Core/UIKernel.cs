@@ -4,18 +4,20 @@ namespace UIFramework;
 
 // Only the adapter registers callbacks on tokens that may be cancelled by workers.
 // The supplied wake action must run on the UI thread.
-internal interface ITabCancellationHost
+public interface IUIFrameHost
 {
+    event Action Frame;
+    void Observe(Task task, Action completed);
     CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake);
 }
 
-// Only prepared, independent embedded leaf pages participate in this first driver.
+// Prepared Tab pages and typed Panel windows share a single commit and delivery boundary.
 // The host owns frame advancement and hands off all external signals before calling Core.
-internal sealed class TabKernel(UIContext ui)
+internal sealed class UIKernel(UIContext ui)
 {
     internal enum Wait { None, Preparation, Cleanup, Cancellation }
 
-    internal readonly struct Receipt(TabKernel kernel, int index, long generation, Wait wait)
+    internal readonly struct Receipt(UIKernel kernel, int index, long generation, Wait wait)
     {
         internal void Complete(Exception? error = null)
         {
@@ -28,12 +30,27 @@ internal sealed class TabKernel(UIContext ui)
         }
     }
 
+    private sealed class CloseOperation : UIOperation
+    {
+        internal List<CloseWait>? Waits;
+    }
+
+    private sealed class CloseWait(CloseOperation owner, CancellationToken token) : UIOperation
+    {
+        internal CloseOperation? Owner = owner;
+        internal CancellationToken Token = token;
+        internal CancellationTokenRegistration Registration;
+    }
+
     private sealed class Slot(int index)
     {
         internal readonly int Index = index;
         // The monotonically increasing acceptance order also identifies this slot generation.
         internal long Order;
-        internal TabContainerNode Tabs = null!;
+        internal object Key = null!;
+        internal WindowRequest? Window;
+        internal TabContainerNode Tabs => (TabContainerNode)Key;
+        internal UINode? Current => Window == null ? Tabs.Current?.Node : Window.Channel.Current?.Instance;
         internal UINode Target = null!;
         internal UIOperation Result = null!;
         internal Slot? Next;
@@ -46,7 +63,8 @@ internal sealed class TabKernel(UIContext ui)
 
         internal void Clear()
         {
-            Tabs = null!;
+            Key = null!;
+            Window = null;
             Target = null!;
             Result = null!;
             Next = null;
@@ -59,16 +77,16 @@ internal sealed class TabKernel(UIContext ui)
         }
     }
 
-    private readonly struct Change(Slot slot, UINode old)
+    private readonly struct Change(Slot slot, ContainerNode parent, UINode? old, UINode? next, LifecycleReason reason)
     {
         internal readonly Slot Slot = slot;
-        internal readonly UINode Old = old;
-        internal readonly bool WasVisible = old.IsVisible;
-        internal readonly bool WasActive = old.IsActive;
-        internal readonly bool Visible = slot.Tabs.IsVisible;
-        internal readonly bool Active = slot.Tabs.IsActive && slot.Tabs.Context.AllowsInput(slot.Target);
-        internal readonly LifecycleContext Exit = new(old, slot.Tabs, LifecycleReason.Switch, old, slot.Target);
-        internal readonly LifecycleContext Enter = new(slot.Target, slot.Tabs, LifecycleReason.Switch, old, slot.Target);
+        internal readonly UINode? Old = old, Next = next;
+        internal readonly bool WasVisible = old?.IsVisible == true;
+        internal readonly bool WasActive = old?.IsActive == true;
+        internal readonly bool Visible = next != null && parent.IsVisible;
+        internal readonly bool Active = next != null && parent.IsActive && parent.Context.AllowsInput(next);
+        internal readonly LifecycleContext? Exit = old == null ? null : new(old, parent, reason, old, next);
+        internal readonly LifecycleContext? Enter = next == null || reason == LifecycleReason.Show ? null : new(next, parent, reason, old, next);
     }
 
     private readonly struct Write(IUIElement element, bool input, bool previous)
@@ -81,10 +99,10 @@ internal sealed class TabKernel(UIContext ui)
         }
     }
 
-    private List<(int Index, long Order, Wait Wait, Exception? Error)> _incoming = new(), _collected = new();
+    private List<(int Index, long Order, Wait Wait, Exception? Error, CloseWait? Cancel)> _incoming = new(), _collected = new();
     private readonly List<Slot> _slots = new();
     private readonly Stack<Slot> _free = new();
-    private readonly Dictionary<TabContainerNode, (Slot Head, Slot Tail)> _queues = new();
+    private readonly Dictionary<object, (Slot Head, Slot Tail)> _queues = new();
     private List<Slot> _ready = new(), _batch = new();
     private readonly List<Change> _changes = new();
     private readonly List<Write> _writes = new();
@@ -110,7 +128,7 @@ internal sealed class TabKernel(UIContext ui)
     {
         ui.Host.VerifyAccess();
         ui.VerifyStructure();
-        if (prepare != null && token.CanBeCanceled && ui.Host is not ITabCancellationHost)
+        if (prepare != null && token.CanBeCanceled && ui.Host is not IUIFrameHost)
             throw new InvalidOperationException("Suspended cancellation requires a UI host handoff.");
         var target = tabs.PreparedPage(name);
         if (tabs.Context != ui || tabs.HasPendingOperations || tabs.Current?.Node is not { } old ||
@@ -118,7 +136,16 @@ internal sealed class TabKernel(UIContext ui)
             throw new InvalidOperationException("Expected prepared embedded tabs in this context.");
 
         _accepting++;
-        try { return Accept(tabs, old, target, token, prepare, cleanup); }
+        try
+        {
+            var slot = Accept(tabs, old, new UIOperation(), token);
+            slot.Target = target;
+            slot.Cleanup = cleanup;
+            if (prepare != null && slot.Failure == null && !token.IsCancellationRequested)
+                BeginWait(slot, Wait.Preparation, prepare);
+            Schedule(slot);
+            return slot.Result;
+        }
         finally
         {
             _accepting--;
@@ -126,21 +153,79 @@ internal sealed class TabKernel(UIContext ui)
         }
     }
 
-    private UIOperation Accept(TabContainerNode tabs, UINode old, UINode target, CancellationToken token,
-        Action<Receipt>? prepare, Action<Receipt>? cleanup)
+    internal void Enqueue(WindowRequest request, UIOperation result, CancellationToken token)
+    {
+        ui.Host.VerifyAccess();
+        _accepting++;
+        try
+        {
+            var slot = Accept(request.Channel, request.Channel.Current?.Instance, result, token);
+            slot.Window = request;
+            Schedule(slot);
+        }
+        finally
+        {
+            _accepting--;
+            if (_shutdown != null) DrainShutdown();
+        }
+    }
+
+    internal UIOperation Close(WindowRef window, CancellationToken token)
+    {
+        ui.Host.VerifyAccess();
+        if (token.IsCancellationRequested)
+        {
+            var cancelled = new UIOperation();
+            cancelled.Finish(ExceptionDispatchInfo.Capture(new OperationCanceledException(token)));
+            return cancelled;
+        }
+        var operation = (CloseOperation?)window.Closing ?? new CloseOperation();
+        if (window.Closing == null)
+        {
+            window.Closing = operation;
+            Enqueue(new WindowRequest(window), operation, default);
+        }
+        return !token.CanBeCanceled ? operation : Join(operation, token);
+    }
+
+    private UIOperation Join(CloseOperation operation, CancellationToken token)
+    {
+        var wait = new CloseWait(operation, token);
+        (operation.Waits ??= new()).Add(wait);
+        wait.Registration = ((IUIFrameHost)ui.Host).RegisterCancellation(token, () =>
+        {
+            ui.Host.VerifyAccess();
+            if (wait.IsCompleted) return;
+            _incoming.Add((0, 0, Wait.None, null, wait));
+            if (_shutdown != null) DrainShutdown();
+        });
+        return wait;
+    }
+
+    private void FinishWait(CloseWait wait, ExceptionDispatchInfo? failure)
+    {
+        wait.Registration.Dispose();
+        wait.Registration = default;
+        if (wait.Token.IsCancellationRequested)
+            failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(wait.Token));
+        wait.Owner = null;
+        wait.Token = default;
+        wait.Finish(failure);
+        _delivery.Add(wait);
+    }
+
+    private Slot Accept(object key, UINode? old, UIOperation result, CancellationToken token)
     {
         var slot = _free.Count == 0 ? new Slot(_slots.Count) : _free.Pop();
         if (slot.Index == _slots.Count) _slots.Add(slot);
         slot.Order = ++_order;
-        slot.Result = new UIOperation();
-        slot.Tabs = tabs;
-        slot.Target = target;
+        slot.Result = result;
+        slot.Key = key;
         slot.Token = token;
-        slot.Cleanup = cleanup;
-        if (_queues.TryGetValue(tabs, out var queue))
+        if (_queues.TryGetValue(key, out var queue))
         {
             queue.Tail.Next = slot;
-            _queues[tabs] = (queue.Head, slot);
+            _queues[key] = (queue.Head, slot);
             // An adapter may enqueue a successor while the new page is being enabled.
             if (queue.Head.Enabled && !queue.Head.Published)
             {
@@ -150,9 +235,10 @@ internal sealed class TabKernel(UIContext ui)
         }
         else
         {
-            _queues.Add(tabs, (slot, slot));
+            _queues.Add(key, (slot, slot));
+            if (old == null) return slot;
             var disable = old.IsInteractive;
-            old.ProtectTab(true);
+            old.ProtectInput(true);
             if (disable && old.Element != null)
             {
                 try { old.Element.SetInteractive(false); }
@@ -160,10 +246,7 @@ internal sealed class TabKernel(UIContext ui)
             }
         }
 
-        if (prepare != null && slot.Failure == null && !token.IsCancellationRequested)
-            BeginWait(slot, Wait.Preparation, prepare);
-        Schedule(slot);
-        return slot.Result;
+        return slot;
     }
 
     private static bool Available(TabContainerNode tabs, UINode old, UINode target)
@@ -183,7 +266,7 @@ internal sealed class TabKernel(UIContext ui)
             if (wait == Wait.Preparation && slot.Token.CanBeCanceled)
             {
                 var wake = new Receipt(this, slot.Index, slot.Order, Wait.Cancellation);
-                slot.Registration = ((ITabCancellationHost)ui.Host).RegisterCancellation(slot.Token, wake.Wake);
+                slot.Registration = ((IUIFrameHost)ui.Host).RegisterCancellation(slot.Token, wake.Wake);
             }
             start(new Receipt(this, slot.Index, slot.Order, wait));
         }
@@ -196,9 +279,9 @@ internal sealed class TabKernel(UIContext ui)
 
     private void Schedule(Slot slot)
     {
-        if (slot.Runnable || _queues[slot.Tabs].Head != slot) return;
+        if (slot.Runnable || _queues[slot.Key].Head != slot) return;
         if (slot.Waiting == Wait.Preparation && !slot.Token.IsCancellationRequested && !Stopped &&
-            slot.Target.State == NodeState.Ready && slot.Tabs.Current != null) return;
+            (slot.Window != null || slot.Target.State == NodeState.Ready && slot.Tabs.Current != null)) return;
         slot.Runnable = true;
         _ready.Add(slot);
     }
@@ -206,12 +289,30 @@ internal sealed class TabKernel(UIContext ui)
     internal void Invalidate(UINode node)
     {
         ui.Host.VerifyAccess();
+        if (node is WindowViewBase or PanelContainerNode)
+        {
+            foreach (var pair in _queues.Values)
+            {
+                var head = pair.Head;
+                if (head.Window is { } request && (request.View == node || request.Channel.Panel == node) &&
+                    head.Waiting == Wait.Preparation)
+                {
+                    head.Waiting = Wait.None;
+                    Schedule(head);
+                }
+            }
+        }
         if (node.Parent is TabContainerNode tabs && _queues.TryGetValue(tabs, out var queue) &&
             (queue.Head.Target == node || tabs.Current?.Node == node) && queue.Head.Waiting == Wait.Preparation)
         {
             queue.Head.Waiting = Wait.None;
             Schedule(queue.Head);
         }
+    }
+
+    internal void OnFrame()
+    {
+        Advance();
     }
 
     internal void Advance(Action? refresh = null)
@@ -227,6 +328,8 @@ internal sealed class TabKernel(UIContext ui)
             (_ready, _batch) = (_batch, _ready);
             if (_batch.Count != 0)
             {
+                PrepareHeads();
+                if (_shutdown != null) return;
                 Publishing = true;
                 Validate();
                 if (_changes.Count != 0) Commit();
@@ -290,7 +393,7 @@ internal sealed class TabKernel(UIContext ui)
         var slot = _slots[index];
         var expected = wait == Wait.Cancellation ? Wait.Preparation : wait;
         if (slot.Order != generation || slot.Waiting != expected) return;
-        _incoming.Add((index, generation, wait, error));
+        _incoming.Add((index, generation, wait, error, null));
         if (_shutdown != null) DrainShutdown();
     }
 
@@ -299,6 +402,11 @@ internal sealed class TabKernel(UIContext ui)
         (_incoming, _collected) = (_collected, _incoming);
         foreach (var item in _collected)
         {
+            if (item.Cancel is { } wait)
+            {
+                if (wait.Owner?.Waits?.Remove(wait) == true) FinishWait(wait, null);
+                continue;
+            }
             var slot = _slots[item.Index];
             if (slot.Order != item.Order) continue;
             if (item.Wait == Wait.Cancellation)
@@ -315,17 +423,51 @@ internal sealed class TabKernel(UIContext ui)
         _collected.Clear();
     }
 
-    private void Validate()
+    private void PrepareHeads()
     {
         if (_batch.Count > 1)
             _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
-        foreach (var slot in _batch)
+        int count = 0;
+        for (int i = 0; i < _batch.Count; i++)
         {
+            if (_shutdown != null) break;
+            var slot = _batch[i];
             slot.Runnable = false;
             slot.Waiting = Wait.None;
-            var old = slot.Tabs.Current?.Node;
+            if (slot.Window is { } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
+            {
+                try
+                {
+                    var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
+                    if (!request.Advance(wake, slot.Token))
+                    {
+                        slot.Waiting = Wait.Preparation;
+                        if (slot.Token.CanBeCanceled && slot.Registration == default)
+                        {
+                            var cancel = new Receipt(this, slot.Index, slot.Order, Wait.Cancellation);
+                            slot.Registration = ((IUIFrameHost)ui.Host).RegisterCancellation(slot.Token, cancel.Wake);
+                        }
+                        continue;
+                    }
+                }
+                catch (Exception error) { Fail(slot, error); }
+            }
+            _batch[count++] = slot;
+        }
+        _batch.RemoveRange(count, _batch.Count - count);
+        if (_shutdown != null) _batch.Clear();
+    }
+
+    private void Validate()
+    {
+        foreach (var slot in _batch)
+        {
             if (slot.Failure != null) continue;
-            if (old == null || !Available(slot.Tabs, old, slot.Target))
+            if (slot.Window is { } request)
+            {
+                if (!request.Valid) Fail(slot, new ObjectDisposedException("Window"));
+            }
+            else if (slot.Current is not { } old || !Available(slot.Tabs, old, slot.Target))
                 Fail(slot, new ObjectDisposedException(slot.Target.Name));
         }
 
@@ -333,11 +475,20 @@ internal sealed class TabKernel(UIContext ui)
         foreach (var slot in _batch)
         {
             if (slot.Failure != null) continue;
-            var old = slot.Tabs.Current!.Node;
             if (slot.Token.IsCancellationRequested)
                 slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(slot.Token));
-            else if (old != slot.Target)
-                _changes.Add(new Change(slot, old));
+            else if (slot.Window is { } request)
+            {
+                slot.Target = request.View!;
+                if (request.Closing)
+                    _changes.Add(new Change(slot, request.Channel.Panel, request.View, null, LifecycleReason.Close));
+                else if (request.NewOpening)
+                    _changes.Add(new Change(slot, request.Channel.Panel, null, request.View, LifecycleReason.Open));
+                else
+                    _changes.Add(new Change(slot, request.Channel.Panel, null, request.View, LifecycleReason.Show));
+            }
+            else if (slot.Current != slot.Target)
+                _changes.Add(new Change(slot, slot.Tabs, slot.Current, slot.Target, LifecycleReason.Switch));
         }
     }
 
@@ -357,16 +508,17 @@ internal sealed class TabKernel(UIContext ui)
             foreach (var change in _changes)
             {
                 var slot = change.Slot;
-                WriteValue(change.Old, false, change.WasVisible, false);
-                WriteValue(slot.Target, false, false, change.Visible);
-                slot.Enabled = slot.Next == null && change.Active && slot.Tabs.IsInteractive && slot.Target.Element != null;
+                if (change.Old != null) WriteValue(change.Old, false, change.WasVisible, false);
+                if (change.Next == null) continue;
+                WriteValue(slot.Target, false, slot.Target.IsVisible, change.Visible);
+                slot.Enabled = slot.Next == null && change.Active && slot.Target.Parent!.IsInteractive && slot.Target.Element != null;
                 WriteValue(slot.Target, true, false, slot.Enabled);
             }
         }
         catch (Exception error)
         {
             var failure = ExceptionDispatchInfo.Capture(error);
-            ui.Report(error, "Tab display write");
+            ui.Report(error, "Display write");
             for (int i = _writes.Count - 1; i >= 0; i--)
             {
                 try { _writes[i].Apply(true); }
@@ -381,12 +533,13 @@ internal sealed class TabKernel(UIContext ui)
         foreach (var change in _changes)
         {
             var slot = change.Slot;
-            change.Old.PublishTabState(false, false, false);
-            change.Old.ProtectTab(false);
-            slot.Target.PublishTabState(true, change.Visible, change.Active);
-            slot.Target.ProtectTab(slot.Next != null);
+            change.Old?.PublishPageState(false, false, false);
+            change.Old?.ProtectInput(false);
+            change.Next?.PublishPageState(true, change.Visible, change.Active);
+            change.Next?.ProtectInput(slot.Next != null);
             slot.Published = true;
-            slot.Tabs.PublishSelection(slot.Target);
+            if (slot.Window != null) slot.Window.Publish();
+            else slot.Tabs.PublishSelection(slot.Target);
         }
     }
 
@@ -396,20 +549,21 @@ internal sealed class TabKernel(UIContext ui)
         {
             slot.Enabled = false;
             slot.Registration.Dispose();
-            var tabs = slot.Tabs;
+            var key = slot.Key;
             if (slot.Next != null)
             {
-                _queues[tabs] = (slot.Next, _queues[tabs].Tail);
+                _queues[key] = (slot.Next, _queues[key].Tail);
                 Schedule(slot.Next);
                 slot.Next = null;
             }
             else
             {
-                _queues.Remove(tabs);
+                _queues.Remove(key);
+                if (key is WindowChannel { Current: null } channel) channel.Panel.Forget(channel);
                 if (!slot.Published &&
-                    tabs.Current?.Node is { State: NodeState.Ready } old)
+                    slot.Current is { State: NodeState.Ready } old)
                 {
-                    old.ProtectTab(false);
+                    old.ProtectInput(false);
                     try
                     {
                         if (old.IsInteractive) old.Element?.SetInteractive(true);
@@ -447,13 +601,14 @@ internal sealed class TabKernel(UIContext ui)
     {
         foreach (var change in _changes)
         {
-            change.Old.DispatchTabState(change.Exit, false, change.WasVisible, change.WasActive);
-            change.Slot.Target.DispatchTabState(change.Enter, true, change.Visible, change.Active);
+            change.Old?.DispatchPageState(change.Exit!, false, change.WasVisible, change.WasActive);
+            if (change.Enter != null) change.Next!.DispatchPageState(change.Enter, true, change.Visible, change.Active);
         }
         foreach (var change in _changes)
         {
-            change.Old.DispatchTabExit(change.Exit);
-            change.Slot.Target.DispatchTabEnter(change.Enter);
+            change.Old?.DispatchPageExit(change.Exit!);
+            if (change.Slot.Window is { Closing: true } window) window.View!.End(true);
+            if (change.Enter != null) change.Next!.DispatchPageEnter(change.Enter);
         }
         _changes.Clear();
     }
@@ -465,16 +620,57 @@ internal sealed class TabKernel(UIContext ui)
             slot.Next = null;
             var cleanup = slot.Cleanup;
             slot.Cleanup = null;
-            if (cleanup != null) BeginWait(slot, Wait.Cleanup, cleanup);
+            if (slot.Window != null)
+            {
+                try
+                {
+                    var release = slot.Window.Cleanup(slot.Published);
+                    if (release.IsCompleted) release.GetAwaiter().GetResult();
+                    else
+                    {
+                        slot.Waiting = Wait.Cleanup;
+                        ObserveCleanup(release.AsTask(), new Receipt(this, slot.Index, slot.Order, Wait.Cleanup));
+                    }
+                }
+                catch (Exception error)
+                {
+                    slot.Waiting = Wait.None;
+                    Fail(slot, error);
+                }
+            }
+            else if (cleanup != null) BeginWait(slot, Wait.Cleanup, cleanup);
             if (slot.Waiting == Wait.None) _finished.Add(slot);
         }
         _batch.Clear();
+    }
+
+    private void ObserveCleanup(Task cleanup, Receipt receipt)
+    {
+        ((IUIFrameHost)ui.Host).Observe(cleanup, () =>
+        {
+            Exception? failure = null;
+            try { cleanup.GetAwaiter().GetResult(); }
+            catch (Exception error) { failure = error; }
+            receipt.Complete(failure);
+        });
     }
 
     private void Deliver()
     {
         foreach (var slot in _finished)
         {
+            if (slot.Result is CloseOperation close)
+            {
+                var opening = slot.Window!.Opening!;
+                opening.Closing = null;
+                if (slot.Published) opening.Detach();
+                if (close.Waits != null)
+                {
+                    foreach (var wait in close.Waits)
+                        FinishWait(wait, slot.Failure);
+                    close.Waits = null;
+                }
+            }
             slot.Result.Finish(slot.Failure);
             _delivery.Add(slot.Result);
             slot.Clear();
@@ -488,7 +684,7 @@ internal sealed class TabKernel(UIContext ui)
 
     private void Fail(Slot slot, Exception error)
     {
-        ui.Report(error, "Tab operation");
+        ui.Report(error, "UI operation");
         if (slot.Failure == null) slot.Failure = ExceptionDispatchInfo.Capture(error);
         else UIFailure.AddSecondary(slot.Failure.SourceException, error);
     }
@@ -497,6 +693,6 @@ internal sealed class TabKernel(UIContext ui)
     {
         _stop ??= failure;
         UIFailure.AddSecondary(failure.SourceException, secondary);
-        ui.Report(secondary, "Tab restoration");
+        ui.Report(secondary, "Display restoration");
     }
 }

@@ -45,23 +45,30 @@ public sealed class UIContext : IAsyncDisposable
         foreach (var extension in _contextExtensions) extension.Initialize(this);
     }
 
-    private TabKernel? _kernel;
-    internal TabKernel Kernel
+    private UIKernel? _kernel;
+    internal UIKernel Kernel
     {
         get
         {
             Host.VerifyAccess();
-            return _kernel ??= new TabKernel(this);
+            if (_kernel == null)
+            {
+                _kernel = new UIKernel(this);
+                if (Host is IUIFrameHost frames) frames.Frame += _kernel.OnFrame;
+            }
+            return _kernel;
         }
     }
 
     internal Task ShutdownKernelAsync()
     {
         Host.VerifyAccess();
-        return _kernel?.ShutdownAsync() ?? Task.CompletedTask;
+        if (_kernel == null) return Task.CompletedTask;
+        if (Host is IUIFrameHost frames) frames.Frame -= _kernel.OnFrame;
+        return _kernel.ShutdownAsync();
     }
 
-    internal void InvalidateTab(UINode node)
+    internal void InvalidateNode(UINode node)
     {
         _kernel?.Invalidate(node);
     }

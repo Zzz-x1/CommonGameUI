@@ -100,76 +100,6 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         internal readonly Display A = new(), B = new();
     }
 
-    private sealed class ManualHost : IUIHost, ITabCancellationHost, IUILog
-    {
-        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _signals = new();
-        internal readonly int ThreadId = Environment.CurrentManagedThreadId;
-
-        internal readonly List<Exception> Errors = new();
-        internal Action? Reported;
-
-        public void Exception(Exception error, string context)
-        {
-            VerifyAccess();
-            Errors.Add(error);
-            Reported?.Invoke();
-        }
-
-        public void Error(string message)
-        {
-            VerifyAccess();
-            throw new InvalidOperationException(message);
-        }
-
-        public void VerifyAccess()
-        {
-            if (Environment.CurrentManagedThreadId != ThreadId)
-                throw new InvalidOperationException("Outside the host UI thread.");
-        }
-
-        public CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake)
-        {
-            VerifyAccess();
-            return token.Register(() => Post(wake));
-        }
-
-        internal void Post(Action signal)
-        {
-            _signals.Enqueue(signal);
-        }
-
-        internal int Pump()
-        {
-            VerifyAccess();
-            int count = 0;
-            while (_signals.TryDequeue(out var signal))
-            {
-                signal();
-                count++;
-            }
-            return count;
-        }
-
-        public object? CaptureFocus()
-        {
-            return null;
-        }
-
-        public bool ContainsFocus(IUIElement scope, object target)
-        {
-            return false;
-        }
-
-        public bool TryFocus(IUIElement? scope, object? target)
-        {
-            return false;
-        }
-
-        public void ClearFocus()
-        {
-        }
-    }
-
     private readonly ManualHost adapter = new();
 
     private UIContext Create()
@@ -204,7 +134,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var handlerError = new Exception();
         var a = await Bind(ui, "Equipment", "Materials", () => throw handlerError, () => trace.Add("handler"));
         var b = await Bind(ui, "Audio", "Graphics");
-        TabKernel.Receipt left = default, right = default;
+        UIKernel.Receipt left = default, right = default;
         UIOperation? follow = null;
         a.Old.Exit = () => trace.Add($"exit {a.Tabs.CurrentName} {b.Tabs.CurrentName} {b.Target.IsInteractive}");
         a.Target.Activate = () => trace.Add("active");
@@ -256,7 +186,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var trace = new List<string>();
         var error = new Exception();
         var secondary = new Exception();
-        TabKernel.Receipt cleanup = default;
+        UIKernel.Receipt cleanup = default;
         a.Target.Enter = b.Target.Enter = () => trace.Add("unexpected");
         var left = k.SwitchAsync(a.Tabs, "Materials");
         var right = k.SwitchAsync(b.Tabs, "Graphics", cleanup: r => cleanup = r);
@@ -351,7 +281,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var b = await Bind(ui, "Audio", "Graphics");
         var k = ui.Kernel;
         using var before = new CancellationTokenSource();
-        TabKernel.Receipt stale = default, current = default, cleanup = default;
+        UIKernel.Receipt stale = default, current = default, cleanup = default;
         var cancelled = k.SwitchAsync(a.Tabs, "Materials", before.Token, r => stale = r);
         var independent = k.SwitchAsync(b.Tabs, "Graphics");
         before.Cancel();
@@ -428,7 +358,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         await using var ui = Create();
         var a = await Bind(ui);
         var k = ui.Kernel;
-        TabKernel.Receipt finish = default;
+        UIKernel.Receipt finish = default;
         var first = k.SwitchAsync(a.Tabs, "Materials", cleanup: r => finish = r);
         var second = k.SwitchAsync(a.Tabs, "Equipment");
         k.Advance();
@@ -528,7 +458,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         });
         Assert.True(pair.A.Input);
         Assert.Equal(0, pair.A.Calls + pair.B.Calls);
-        TabKernel.Receipt prepare = default, cleanup = default;
+        UIKernel.Receipt prepare = default, cleanup = default;
         var op = k.SwitchAsync(tabs, "Materials", prepare: r => prepare = r, cleanup: r => cleanup = r);
         void CheckAwaiter()
         {
@@ -569,7 +499,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var pair = await Bind(ui);
         var k = ui.Kernel;
         using var source = new CancellationTokenSource();
-        TabKernel.Receipt loader = default;
+        UIKernel.Receipt loader = default;
         var previous = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(null);
         try
@@ -609,7 +539,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             Assert.Equal(adapter.ThreadId, cleanupThread);
             output.WriteLine($"ui={adapter.ThreadId} worker={worker} cleanup={cleanupThread} delivery={delivered}");
 
-            TabKernel.Receipt retry = default;
+            UIKernel.Receipt retry = default;
             var next = k.SwitchAsync(pair.Tabs, "Materials", prepare: r => retry = r);
             Worker(() => adapter.Post(() => loader.Complete()));
             Assert.Equal(1, adapter.Pump());
@@ -680,7 +610,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var pair = await Bind(ui);
         var k = ui.Kernel;
         using var source = new CancellationTokenSource();
-        TabKernel.Receipt loader = default, cleanup = default;
+        UIKernel.Receipt loader = default, cleanup = default;
         int cleaned = 0;
         var first = k.SwitchAsync(pair.Tabs, "Materials", source.Token, r => loader = r, r =>
         {
@@ -739,7 +669,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
     {
         var ui = Create();
         var pair = await Bind(ui);
-        TabKernel.Receipt cleanup = default;
+        UIKernel.Receipt cleanup = default;
         int delivered = 0;
         var op = ui.Kernel.SwitchAsync(pair.Tabs, "Materials", cleanup: r => cleanup = r);
         op.OnCompleted(() => delivered++);
@@ -835,7 +765,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             await op;
         }
         long idle = GC.GetAllocatedBytesForCurrentThread() - start;
-        TabKernel.Receipt pending = default;
+        UIKernel.Receipt pending = default;
         var waiting = k.SwitchAsync(a.Tabs, "Equipment", prepare: r => pending = r);
         start = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; i++)

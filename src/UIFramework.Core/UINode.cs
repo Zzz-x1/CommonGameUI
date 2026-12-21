@@ -281,12 +281,12 @@ public class UINode : IUINode
     }, $"{(context.Current ? "Activated" : "Deactivated")} {GetType().Name}/{Name} ({Id})");
     internal void NotifyVisible(StateChangeContext context) => Context.Notify(() =>
     { OnVisibilityChanged(context); foreach (var h in _handlers) h.VisibilityChanged(context); }, $"VisibilityChanged {GetType().Name}/{Name} ({Id})");
-    internal void ProtectTab(bool locked)
+    internal void ProtectInput(bool locked)
     {
         _inputLocked = locked;
     }
 
-    internal void PublishTabState(bool selected, bool visible, bool active)
+    internal void PublishPageState(bool selected, bool visible, bool active)
     {
         _visible = _committedVisible = _interactive = selected;
         PublishedVisible = visible;
@@ -294,7 +294,7 @@ public class UINode : IUINode
         HasEntered |= selected;
     }
 
-    internal void DispatchTabState(LifecycleContext operation, bool entering, bool visible, bool active)
+    internal void DispatchPageState(LifecycleContext operation, bool entering, bool visible, bool active)
     {
         if (!entering && active)
             Dispatch(new StateChangeContext(operation, true, false),
@@ -307,12 +307,12 @@ public class UINode : IUINode
                 static (node, state) => node.OnActivated(state), static (h, state) => h.Activated(state));
     }
 
-    internal void DispatchTabExit(LifecycleContext exit)
+    internal void DispatchPageExit(LifecycleContext exit)
     {
         Dispatch(exit, static (node, e) => node.OnExited(e), static (h, e) => h.Exited(e));
     }
 
-    internal void DispatchTabEnter(LifecycleContext enter)
+    internal void DispatchPageEnter(LifecycleContext enter)
     {
         Dispatch(enter, static (node, e) => node.OnEntered(e), static (h, e) => h.Entered(e));
     }
@@ -320,11 +320,11 @@ public class UINode : IUINode
     private void Dispatch<T>(T data, Action<UINode, T> view, Action<INodeLifecycle, T> notify)
     {
         try { view(this, data); }
-        catch (Exception error) { Context.Report(error, $"Tab notification {Name}"); }
+        catch (Exception error) { Context.Report(error, $"Page notification {Name}"); }
         foreach (var handler in _handlers)
         {
             try { notify(handler, data); }
-            catch (Exception error) { Context.Report(error, $"Tab handler {Name}"); }
+            catch (Exception error) { Context.Report(error, $"Page handler {Name}"); }
         }
     }
 
@@ -393,7 +393,7 @@ public class UINode : IUINode
         if (_disposeTask != null) return new ValueTask(_disposeTask);
         if (State == NodeState.Detached) throw new InvalidOperationException("Detached node has no lifetime owner.");
         State = NodeState.Disposing;
-        Context.InvalidateTab(this);
+        Context.InvalidateNode(this);
         // Publish the shared task before cancellation can synchronously call back into disposal.
         var completion = new TaskCompletionSource<Task>();
         _disposeTask = completion.Task.Unwrap();

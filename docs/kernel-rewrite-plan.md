@@ -119,7 +119,7 @@ dotnet test tests/UIFramework.Mvvm.Tests -c Release --filter Scenario=KernelBase
 
 ### 阶段 1 首个内部里程碑
 
-[纯 C# 回放](../tests/UIFramework.Tests/TabKernelTests.cs)使用真实 `UIContext`、`TabContainerNode` 与已绑定的叶页。公开入口完成初选，随后只由测试宿主推进内部 [TabKernel](../src/UIFramework.Core/TabKernel.cs)。每次 `Advance` 代表一帧，末尾回调模拟普通绑定刷新。准备与清理可通过受控回执延迟。未接入引擎帧循环、嵌套子树、动画或 MVVM。以下记录对应 `eb7c2cc`，早于单线程边界调整。
+[纯 C# 回放](../tests/UIFramework.Tests/TabKernelTests.cs)使用真实 `UIContext`、`TabContainerNode` 与已绑定的叶页。公开入口完成初选，随后只由测试宿主推进内部 [UIKernel](../src/UIFramework.Core/UIKernel.cs)。每次 `Advance` 代表一帧，末尾回调模拟普通绑定刷新。准备与清理可通过受控回执延迟。未接入引擎帧循环、嵌套子树、动画或 MVVM。以下记录对应 `eb7c2cc`，早于单线程边界调整。
 
 - 装备切到材料、音频切到图形。受理即保护输入，写入时仍读到两个旧选择。两种回执顺序下首条退出通知都看到两个新选择。视图与处理器分别抛错时只记日志，当帧继续。写入、通知和等待者发起的后续请求最早下一帧发布。
 - 队首等待时其他容器可提交。每帧只交换一次回执缓冲，受理序号兼作槽位代次，准备与清理各有独立等待标识。覆盖取消截止前后、目标销毁、槽位复用、重复回执和等待者多次读取。
@@ -143,7 +143,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 ### 阶段 1 单线程边界验证
 
-[内部内核](../src/UIFramework.Core/TabKernel.cs)沿用宿主的 `VerifyAccess`。已挂接的节点和容器在查询状态前检查访问权限。[操作结果](../src/UIFramework.Core/UIOperation.cs)只保存所属线程编号、等待者和完成状态或原始异常，交付时清除等待者。登记等待、读取完成状态和重复读取结果都检查线程，无需持有上下文。
+[内部内核](../src/UIFramework.Core/UIKernel.cs)沿用宿主的 `VerifyAccess`。已挂接的节点和容器在查询状态前检查访问权限。[操作结果](../src/UIFramework.Core/UIOperation.cs)只保存所属线程编号、等待者和完成状态或原始异常，交付时清除等待者。登记等待、读取完成状态和重复读取结果都检查线程，无需持有上下文。
 
 [手动宿主](../tests/UIFramework.Tests/TabKernelTests.cs)负责暂存跨线程信号。可取消的异步准备由宿主登记取消回调，工作线程只向宿主投递。UI 线程取回信号后才登记内核回执。正常帧只交换一次缓冲，无调度锁。只有可执行队首进入本批，复核结束前再查取消。槽位代次和等待标识阻止过期回执写回。
 
@@ -177,6 +177,18 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 **再验证一帧。** 核对 Unity 的 [FramePump](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/FramePump.cs)、[LifetimeRunner](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/LifetimeRunner.cs) 和 Godot 的 [场景树寿命管理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Lifetimes.cs)。每个宿主循环只有一处驱动同一上下文。外部加载完成后用宿主现有机制回到 UI 线程，核验打开身份后才应用数据。引擎负责时钟、资源、原生对象寿命与最终写入，焦点交给引擎和项目。
 
 **交付证据。** 在纯 C#、Godot 4.7.2 .NET 和 Unity 基础包样例中，从手写定义打开详情、应用延迟数据并关闭。两端第一帧都不能显示旧数据。让引擎在准备中销毁对象，核对资源只归还一次、等待者有终态、停机不依赖下一次正常帧。基础样例须在没有生成器、MVVM 和织入工具时独立编译。
+
+### 阶段 2 纯 C# 验证
+
+[手写窗口定义](../src/UIFramework.Core/Windows.cs)按 Panel 和 View 类型区分单实例，同类型的不同定义共用当前打开。每个请求进入阶段 1 的 [UIKernel](../src/UIFramework.Core/UIKernel.cs)。Tab 与 Panel 共用队首调度、增量写入、回滚和等待者交付。宿主通过 `IUIFrameHost` 提供帧事件，并把异步完成和取消送回 UI 线程。窗口直接使用资源加载器，本阶段不做实例缓存和共享预加载。
+
+[回放](../tests/UIFramework.Tests/WindowKernelTests.cs)验证无参设置、详情 1001 → 1002、延迟挂接、立即和延迟数据、应用失败、取消后迟到回写、旧引用与重开、按钮和外部关闭合并。最后一个等待者退出后仍完成关闭并记录清理错误。另测 Tab 与 Panel 在同一次写入故障中回滚、销毁时终止准备、迟到资源仅释放一次。未引入动画、嵌套首显或 MVVM。
+
+以下 Release 定向测试通过 87 项。预热后原 Tab 用例仍为 4 次写入和 280 字节，未测 Panel 分配。已同步并核对 Unity Debug Core DLL 和便携 PDB 的 SHA-256。
+
+```sh
+DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filter 'FullyQualifiedName~Kernel|FullyQualifiedName~LifecycleTests|FullyQualifiedName~CoreTests|FullyQualifiedName~StackLifetimeReturnTests'
+```
 
 ## 阶段 3 容器、页面寿命与输入保护
 

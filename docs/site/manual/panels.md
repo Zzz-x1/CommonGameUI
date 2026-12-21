@@ -2,6 +2,43 @@
 
 用于独立打开、隐藏或关闭窗口：背包隐藏后保留筛选和滚动位置，或同时显示两张装备对比卡。打开一个窗口不会自动隐藏其他窗口，也不会建立返回历史。
 
+## 手写强类型窗口
+
+在实现了 `IUIFrameHost` 的宿主中，用普通 C# View 和资源路径定义单实例窗口。下面的 `windows` 是已挂接的 Panel。资源根提供显示控件，项目无需生成器或 MVVM。
+
+```csharp
+public sealed class SettingsView : WindowView { }
+
+public sealed class ItemView : WindowView<int>
+{
+    public int ItemId { get; private set; }
+
+    protected override void OnSetArgs(int id)
+    {
+        ItemId = id;
+    }
+}
+
+public static class Views
+{
+    public static readonly Window<SettingsView> Settings = new Window<SettingsView>("UI/Settings");
+    public static readonly Window<ItemView, int> Item = new Window<ItemView, int>("UI/Item");
+}
+```
+
+```csharp
+await windows.OpenAsync(Views.Settings);
+var item = await windows.OpenAsync(Views.Item, 1001);
+await windows.OpenAsync(Views.Item, 1002);
+await windows.CloseAsync(item);
+```
+
+首次打开依次执行 `OnCreate()`、写入 `Parameters`、`OnSetArgs` 和 `OnOpen()`。无参页跳过参数交付。两个同步回调都返回后，才应用 `Prepare(load, apply)` 的结果。需要显示成功后的状态时使用 `OnEntered`。
+
+同一 Panel 按 View 类型复用当前打开。第二次传参只触发 `OnSetArgs`，保留 `Self` 和 `OpenLifetime`。更新失败或取消会还原 `Parameters`，业务已写入的控件不会自动还原。可通过 `item.View` 访问打开的实例。真正关闭后引用失效，令牌取消，再执行一次 `OnClose()`。窗口内可在 `OnCreate` 中用 `BindClick(button, CloseSelfAsync)` 绑定 `IWindowButton`。已受理的定向关闭只执行一次，取消只结束各自的等待。
+
+以下注册式用法适用于原有节点 API。强类型窗口本阶段支持无动画打开、更新和定向关闭。
+
 ## 资源结构
 
 每个窗口使用独立 Prefab／PackedScene。Panel 挂载到项目提供的窗口区域，管理其下的实例：

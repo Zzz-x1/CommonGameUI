@@ -276,7 +276,7 @@ public abstract class ContainerNode : UINode
 }
 
 /// <summary>Independent windows with registration-defined instance identity and retained hiding.</summary>
-public class PanelContainerNode : ContainerNode
+public partial class PanelContainerNode : ContainerNode
 {
     private sealed class WindowRecord(PanelContainerNode container, UINode node) : PresentationSession(container, node)
     {

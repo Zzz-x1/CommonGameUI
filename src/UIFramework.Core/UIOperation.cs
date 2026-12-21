@@ -4,8 +4,12 @@ using System.Runtime.ExceptionServices;
 namespace UIFramework;
 
 // UI-thread only. This is the one record a caller can retain beyond slot reuse.
-internal sealed class UIOperation : INotifyCompletion
+public class UIOperation : INotifyCompletion
 {
+    internal UIOperation()
+    {
+    }
+
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private Action? _waiters;
     private ExceptionDispatchInfo? _failure;
@@ -19,7 +23,7 @@ internal sealed class UIOperation : INotifyCompletion
         }
     }
 
-    private void VerifyAccess()
+    internal void VerifyAccess()
     {
         if (Environment.CurrentManagedThreadId != _thread)
             throw new InvalidOperationException("UI operation accessed outside its UI thread.");
@@ -56,5 +60,26 @@ internal sealed class UIOperation : INotifyCompletion
         var waiters = _waiters;
         _waiters = null;
         waiters?.Invoke();
+    }
+}
+
+public sealed class UIOperation<T> : UIOperation
+{
+    internal UIOperation()
+    {
+    }
+
+    internal T Result = default!;
+
+    public new UIOperation<T> GetAwaiter()
+    {
+        VerifyAccess();
+        return this;
+    }
+
+    public new T GetResult()
+    {
+        base.GetResult();
+        return Result;
     }
 }
