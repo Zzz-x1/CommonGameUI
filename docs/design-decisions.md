@@ -3180,13 +3180,29 @@ private async Task ShowRewardAsync()
 
 **原实现对照。** [当前关闭逻辑](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L35)在受理时读取实例的打开记录，可以保护[重开前已排队的请求](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/OperationQueueTests.cs#L95)。旧引用在重开后才发起的请求此前依赖[业务自行校验](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L2208)。新版在取得打开结果时就确定目标，覆盖两种时序。
 
+#### Panel 带参替换单实例窗口
+
+**用同一个 `OpenAsync` 入口替换本次打开。** 例如玩家已经打开物品 1001（A），再次调用 `windows.OpenAsync(Views.Item, 1002)` 打开物品 1002（B）。成功后得到新的 `WindowRef<ItemView>`。旧引用不能读取或关闭 B。单实例约束只允许同一 Panel 内的同一注册类型有一次已提交的打开。
+
+**调用时序提案，待评审。** 保留 A 到 B 准备成功。以可见的 A 为例，所有 View 回调都在 UI 线程执行。
+
+| 阶段 | 回调与可见状态 |
+| --- | --- |
+| 受理 | 保护相关输入。A 仍显示，原引用和 `OpenLifetime` 仍有效。 |
+| 轮到执行 | 取另一个空闲实例或新建隐藏实例。仅新建时调用 `OnCreate()`。为 B 建立独立的 `Self` 和打开寿命，调用一次同步的 `OnOpen(1002)`，由它登记 `Prepare`。 |
+| 准备就绪 | 在 UI 线程复核 B 的身份，应用结果，完成首显准备。此时不向外暴露 B。 |
+| 提交 | 在首个可提交批次内一起移除 A、发布 B，原引用同时失效。期间没有空窗口状态。 |
+| 通知与交付 | 提交后先取消 A 的 `OpenLifetime`，再调用一次 A 的 `OnClose()`。必要清理完成后交付 B 的引用，可能跨帧。 |
+
+**成本与失败。** B 的 `OnOpen` 早于 A 的 `OnClose`，两个 View 实例会短暂共存。若直接在 A 上调用 `OnOpen(1002)`，框架无法恢复业务对控件的任意改写。准备失败或提交前取消时只清理 B，取消其已创建的令牌，不对 A 或 B 调用 `OnClose`。解除本次输入保护，A 继续可用，调用方收到原始异常或取消。提交后的通知异常沿用只记日志的规则。
+
 #### 重复打开下层单实例
 
 **Stack 自动返回，Modal 要求显式返回。** 未传创建参数的 `PushAsync` 命中栈中已有的下层单实例时，移除其上方的历史，返回原打开引用。未传创建参数的 `OpenAsync` 命中下层单实例弹窗时，请求报错，保留当前弹窗、输入归属和待答结果。确需关闭上层弹窗时，业务直接调用 `CloseToAsync(target)`。
 
 **两端场景。** [Godot 背包测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.FrameworkTests.cs#L22)中，玩家从详情再次进入背包，沿用原背包及选中分类。[Unity 旧测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Tests/ClientFlowTests.cs#L61)中，再打开设置会自动关闭画质弹窗。新版要改成显式返回，避免同一请求意外结束[恢复默认设置确认框](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/SettingsView.cs#L24)。
 
-**其他单实例规则提案。** 按所在容器和注册类型查找。使用 `OpenAsync` 或 `PushAsync` 无参重复打开当前单实例时返回原打开引用，不重复初始化或播放转场。Panel 内隐藏窗口按显示流程恢复。对仍打开的单实例重新传创建参数时，沿用[已有约定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerSingleTests.cs#L48)拒绝请求。多实例每次新建独立记录。结果弹窗按提问 API 区分拒绝重复和显式排队。
+**其他单实例规则提案。** 按所在容器和注册类型查找。无参定义重复打开当前单实例时返回原打开引用，不重复初始化或播放转场。Panel 内隐藏窗口按显示流程恢复。Stack 和 Modal 对仍打开的单实例重新传创建参数时，沿用[已有约定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerSingleTests.cs#L48)拒绝请求。多实例每次新建独立记录。结果弹窗按提问 API 区分拒绝重复和显式排队。
 
 **返回流程提案。** 轮到请求执行时读取已提交历史，解析为新建、沿用当前项、恢复已有项、返回指定位置或拒绝请求。Stack 自动返回与显式 `PopToAsync` 共用同一段准备和提交逻辑。直接记录目标打开身份与待移除范围，避免在同一队列内再次排入并等待 `PopToAsync`。提交前复核目标和参与项的有效性。
 
@@ -3194,7 +3210,7 @@ private async Task ShowRewardAsync()
 
 | 请求类型 | 受理时保留 | 轮到执行时的处理提案 |
 | --- | --- | --- |
-| 请求打开 `PushAsync`、`OpenAsync` | 注册类型、参数与受理顺序 | 根据此时已提交的历史选择创建、复用、返回或报错 |
+| 请求打开 `PushAsync`、`OpenAsync` | 注册类型、参数与受理顺序 | 根据此时已提交的历史选择创建、复用、替换、返回或报错 |
 | `CloseAsync(self)` 关闭自己 | 保存调用方显式传入的打开身份 | 只处理这个窗口。Modal 在执行时复核顶层，不能转而关闭覆盖它的弹窗 |
 | 指定 `WindowRef` 的 `PopToAsync`、`CloseToAsync` | 本次打开的身份 | 重新定位原目标，失效时明确报错，不能改用同类型的新实例 |
 | 无目标的 `PopAsync`、`CloseCurrentAsync` | 退一层的请求，以及对前一项未决操作的依赖 | 依赖成立后按当时的顶层退一步。前一项在提交前失败或取消时，这次返回也取消 |

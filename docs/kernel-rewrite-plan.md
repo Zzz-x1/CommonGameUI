@@ -170,6 +170,8 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 **页面自行关闭。** 在 `OnCreate` 中调用 `BindClick(closeButton, CloseSelfAsync)`。验证点击和外部 `windows.CloseAsync(window)` 指向同一次打开。两者同时请求时只关闭和清理一次，按钮回调等待关闭不会阻塞关闭本身。让旧业务回调保存 `Self` 后挂起，关闭并重开窗口，再用旧引用请求关闭，验证新窗口不受影响。新窗口自己的按钮仍可关闭它。
 
+**带参替换的验收提案，待评审。** 按[单实例替换时序](design-decisions.md#panel-带参替换单实例窗口)，打开物品 1001 后再次调用 `windows.OpenAsync(Views.Item, 1002)`。延迟 1002 的准备，核对 1001 仍显示且令牌有效。成功时只提交一次，核对回调顺序和旧引用失效。分别让准备失败和提交前取消，核对 1001 保持可用、两边都没有关闭回调、调用方收到原始失败或取消。
+
 **再验证一帧。** 核对 Unity 的 [FramePump](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/FramePump.cs)、[LifetimeRunner](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/LifetimeRunner.cs) 和 Godot 的 [场景树寿命管理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Lifetimes.cs)。每个宿主循环只有一处驱动同一上下文。外部加载完成后用宿主现有机制回到 UI 线程，核验打开身份后才应用数据。引擎负责时钟、资源、原生对象寿命与最终写入，焦点交给引擎和项目。
 
 **交付证据。** 在纯 C#、Godot 4.7.2 .NET 和 Unity 基础包样例中，从手写定义打开详情、应用延迟数据并关闭。两端第一帧都不能显示旧数据。让引擎在准备中销毁对象，核对资源只归还一次、等待者有终态、停机不依赖下一次正常帧。基础样例须在没有生成器、MVVM 和织入工具时独立编译。
