@@ -3294,7 +3294,30 @@ private async Task SaveAndCloseAsync()
 
 #### 公开 API · 强类型窗口定义
 
-**窗口操作采用强类型窗口定义。** 业务选定容器后，传入 `Views.Inventory`、`Views.ItemDetails` 或 `Views.Confirm` 这样的定义。容器方法保持固定，编译器从定义推断 View 类型、参数类型和弹窗结果类型。项目可以直接在 C# 中声明定义，无需生成器和 MVVM。
+**已确定使用显式强类型窗口定义。** 项目用普通 C# 声明 `Window<TView>` 或 `Window<TView, TArgs>`。调用方选择容器并传入定义，编译器据此推断 View 和参数类型。阶段 2 先用手写定义跑通 Panel。启用可选生成器后，调用方式保持一致。
+
+下例使用 Unity 示例的资源地址和整数物品 ID。构造函数写法为草案。`Views` 由项目组织，可以按功能拆分。
+
+```csharp
+public static class Views
+{
+    public static readonly Window<SettingsView> Settings =
+        new Window<SettingsView>("UI/Settings");
+
+    public static readonly Window<ItemView, int> Item =
+        new Window<ItemView, int>("UI/Item");
+}
+```
+
+```csharp
+await windows.OpenAsync(Views.Settings);
+var item = await windows.OpenAsync(Views.Item, 1001);
+await windows.CloseAsync(item);
+```
+
+**声明和调用分别检查。** 无参定义只适用于无参 View。带参定义必须与 View 接受的参数类型匹配。调用时不能漏传必传参数、传入不兼容的值或给无参窗口额外传入业务参数。资源地址是否有效、加载出的实例是否与声明一致仍由适配器在运行时检查。
+
+**类型约束提案。** 用独立的无参约束和不变的泛型参数约束区分两个重载。现有 [`IParameterizedNode<out TArgs>`](../src/UIFramework.Core/IUINode.cs#L39) 用于读取参数。若只用它约束定义，接受 `string` 的 View 也能被声明为接受 `object`，使错误输入通过编译。约束由基础 View 类型提供，业务页面无需额外声明接口。
 
 **窗口定义和打开引用各有用途。** `Views` 是示例项目的命名。定义供多次请求使用，不持有已打开的实例或指定容器。`bag` 是本次打开返回的 `WindowRef<InventoryView>`，可以作为返回目标。示例中的调用分别发生在不同的交互事件里。
 

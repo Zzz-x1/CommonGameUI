@@ -166,7 +166,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 **依赖 1。** 用 `UIContext.Root`、直接传入的容器引用、最小 Panel、`WindowRef<TView>` 和 `Self` 串起普通 View。落实 `OnCreate`、`OnOpen`、`Prepare`、`OnClose` 与每次打开独立的令牌。同步调用保持同步，`Prepare` 应用结果前验证本次打开仍有效。
 
-**先跑通普通 View。** 直接声明强类型窗口定义并传入容器引用。用普通 C# 方法打开详情、加载数据和关闭。生成器只为启用它的项目生成同一种定义。层级查找可由项目按需提供。
+**先跑通普通 View。** 使用已确认的[显式强类型窗口定义](design-decisions.md#4711-core-的公开-api)。在最小 Panel 中分别调用 `windows.OpenAsync(Views.Settings)` 和 `windows.OpenAsync(Views.Item, 1001)`。用返回的打开引用关闭相应窗口。再验证异步加载与初次显示。项目直接传入容器引用，基础样例不依赖层级查找或生成器。
 
 **再验证一帧。** 核对 Unity 的 [FramePump](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/FramePump.cs)、[LifetimeRunner](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/LifetimeRunner.cs) 和 Godot 的 [场景树寿命管理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Lifetimes.cs)。每个宿主循环只有一处驱动同一上下文。外部加载完成后用宿主现有机制回到 UI 线程，核验打开身份后才应用数据。引擎负责时钟、资源、原生对象寿命与最终写入，焦点交给引擎和项目。
 
@@ -496,7 +496,7 @@ private async Task OpenItemAsync(string itemId)
 
 ### 窗口定义与生命周期
 
-- **窗口调用。** 用两端详情页验证不同 ID 类型，用确认框验证文案输入和布尔结果。分别编译正确调用、缺少必传参数、参数类型错误和结果类型错误的用例。检查返回背包恢复原打开记录，带参调用无需业务转换类型。只使用 Core 时也能完成操作。
+- **窗口定义与调用。** 阶段 2 用手写定义验证无参设置页、Unity 整数物品 ID 和 Godot 字符串物品 ID。分别验证定义与 View 不匹配、把字符串参数放宽为 `object`、漏传参数、传错参数、额外传参和打开引用类型不匹配时无法编译。单独测试资源地址错误和资源根节点类型错误。后续加入 Stack 和 Modal 时，再验证返回背包保留原打开记录、确认框接收文案并返回布尔结果。
 - **可选窗口定义生成。** 分别用特性里的地址和编辑器关联的资源打开同一类窗口，验证两种配置能产生相同的强类型调用。覆盖跨命名空间同名页面、替换资源、缺失或重复配置，以及不安装 MVVM 的项目。
 - **容器引用。** 由项目传入当前页面栈与弹窗容器，验证打开详情、对比卡及重新登录。新页面使用新栈，旧引用不能操作新栈。若项目启用层级查找，再测最近父级、缺失与跨分支访问。
 - **生命周期入口。** 对照[缓存重开测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.Tests.cs#L159)，先打开 A、覆盖后返回、关闭后空闲复用打开 B。跟踪 `OnCreate()`、`OnOpen(A)`、`OnClose()` 和 `OnOpen(B)` 的顺序及次数。首次打开与重开各选择一次物品，重开首轮绑定和转场首帧均为 B。旧回调和旧结果不能影响新请求。
