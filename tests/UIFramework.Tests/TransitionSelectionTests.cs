@@ -47,7 +47,7 @@ public class TransitionSelectionTests
         stack.ChildTransition = Transitions.Select(c => { contexts.Add(c); return recipe; });
         Assert.Empty(contexts);
         var a = await stack.PushAsync<CounterView>(); var b = await stack.PushAsync<CounterView>();
-        await stack.PopAsync(); await stack.PopAsync();
+        await stack.PopAsync(playAnimation: true); await stack.PopAsync(playAnimation: true);
         Assert.Equal(new[] { TransitionPhase.PushEnter, TransitionPhase.PushExit, TransitionPhase.PushEnter,
             TransitionPhase.PopExit, TransitionPhase.PopEnter, TransitionPhase.PopExit }, contexts.Select(c => c.Phase));
         Assert.Null(contexts[0].Source); Assert.Same(a, contexts[0].Target);

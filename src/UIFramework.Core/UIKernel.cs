@@ -11,7 +11,7 @@ public interface IUIFrameHost
     CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake);
 }
 
-// Prepared Tab pages and typed Panel windows share a single commit and delivery boundary.
+// Embedded pages and typed windows share a single commit and delivery boundary.
 // The host owns frame advancement and hands off all external signals before calling Core.
 internal sealed class UIKernel(UIContext ui)
 {
@@ -50,10 +50,10 @@ internal sealed class UIKernel(UIContext ui)
         internal object Key = null!;
         internal WindowRequest? Window;
         internal TabContainerNode Tabs => (TabContainerNode)Key;
-        internal UINode? Current => Window == null ? Tabs.Current?.Node : Window.Channel.Current?.Instance;
+        internal UINode? Current => Window == null ? Tabs.Current?.Node : Window.Current;
         internal UINode Target = null!;
         internal UIOperation Result = null!;
-        internal Slot? Next;
+        internal Slot? Previous, Next;
         internal Wait Waiting;
         internal CancellationToken Token;
         internal CancellationTokenRegistration Registration;
@@ -67,7 +67,7 @@ internal sealed class UIKernel(UIContext ui)
             Window = null;
             Target = null!;
             Result = null!;
-            Next = null;
+            Previous = Next = null;
             Token = default;
             Registration = default;
             Cleanup = null;
@@ -89,12 +89,17 @@ internal sealed class UIKernel(UIContext ui)
         internal readonly LifecycleContext? Enter = next == null || reason == LifecycleReason.Show ? null : new(next, parent, reason, old, next);
     }
 
-    private readonly struct Write(IUIElement element, bool input, bool previous)
+    private readonly struct Write(IUIElement element, bool input, bool previous, object? order = null)
     {
         internal void Apply(bool restore)
         {
             var value = restore ? previous : !previous;
-            if (input) element.SetInteractive(value);
+            if (order != null)
+            {
+                if (restore) element.RestoreOrder(order);
+                else element.BringToFront();
+            }
+            else if (input) element.SetInteractive(value);
             else element.SetVisible(value);
         }
     }
@@ -159,8 +164,13 @@ internal sealed class UIKernel(UIContext ui)
         _accepting++;
         try
         {
-            var slot = Accept(request.Channel, request.Channel.Current?.Instance, result, token);
+            var slot = Accept(request.Key, request.Current, result, token);
             slot.Window = request;
+            if (slot.Previous != null && token.CanBeCanceled)
+            {
+                var cancel = new Receipt(this, slot.Index, slot.Order, Wait.Cancellation);
+                slot.Registration = ((IUIFrameHost)ui.Host).RegisterCancellation(token, cancel.Wake);
+            }
             Schedule(slot);
         }
         finally
@@ -224,6 +234,7 @@ internal sealed class UIKernel(UIContext ui)
         slot.Token = token;
         if (_queues.TryGetValue(key, out var queue))
         {
+            slot.Previous = queue.Tail;
             queue.Tail.Next = slot;
             _queues[key] = (queue.Head, slot);
             // An adapter may enqueue a successor while the new page is being enabled.
@@ -289,12 +300,12 @@ internal sealed class UIKernel(UIContext ui)
     internal void Invalidate(UINode node)
     {
         ui.Host.VerifyAccess();
-        if (node is WindowViewBase or PanelContainerNode)
+        if (node is WindowViewBase or ContainerNode)
         {
             foreach (var pair in _queues.Values)
             {
                 var head = pair.Head;
-                if (head.Window is { } request && (request.View == node || request.Channel.Panel == node) &&
+                if (head.Window is { } request && (request.View == node || request.Owner == node) &&
                     head.Waiting == Wait.Preparation)
                 {
                     head.Waiting = Wait.None;
@@ -391,8 +402,7 @@ internal sealed class UIKernel(UIContext ui)
     {
         ui.Host.VerifyAccess();
         var slot = _slots[index];
-        var expected = wait == Wait.Cancellation ? Wait.Preparation : wait;
-        if (slot.Order != generation || slot.Waiting != expected) return;
+        if (slot.Order != generation || (wait != Wait.Cancellation && slot.Waiting != wait)) return;
         _incoming.Add((index, generation, wait, error, null));
         if (_shutdown != null) DrainShutdown();
     }
@@ -411,7 +421,8 @@ internal sealed class UIKernel(UIContext ui)
             if (slot.Order != item.Order) continue;
             if (item.Wait == Wait.Cancellation)
             {
-                if (slot.Waiting == Wait.Preparation) Schedule(slot);
+                if (slot.Previous != null) CancelQueued(slot);
+                else if (slot.Waiting == Wait.Preparation) Schedule(slot);
                 continue;
             }
             if (slot.Waiting != item.Wait) continue;
@@ -421,6 +432,27 @@ internal sealed class UIKernel(UIContext ui)
             else Schedule(slot);
         }
         _collected.Clear();
+    }
+
+    // Unlink promptly even if the head is waiting indefinitely. A targetless return
+    // depends on the structural outcome immediately ahead of it, never on cleanup.
+    private void CancelQueued(Slot slot)
+    {
+        var previous = slot.Previous!;
+        var failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(slot.Token));
+        do
+        {
+            previous.Next = slot.Next;
+            slot.Next = slot.Previous = null;
+            slot.Registration.Dispose();
+            slot.Failure = failure;
+            _finished.Add(slot);
+            if (previous.Next?.Window is not { Returning: true }) break;
+            slot = previous.Next;
+        }
+        while (true);
+        if (previous.Next != null) previous.Next.Previous = previous;
+        else _queues[slot.Key] = (_queues[slot.Key].Head, previous);
     }
 
     private void PrepareHeads()
@@ -465,7 +497,7 @@ internal sealed class UIKernel(UIContext ui)
             if (slot.Failure != null) continue;
             if (slot.Window is { } request)
             {
-                if (!request.Valid) Fail(slot, new ObjectDisposedException("Window"));
+                if (!slot.Token.IsCancellationRequested && !request.Valid) Fail(slot, new ObjectDisposedException("Window"));
             }
             else if (slot.Current is not { } old || !Available(slot.Tabs, old, slot.Target))
                 Fail(slot, new ObjectDisposedException(slot.Target.Name));
@@ -479,13 +511,10 @@ internal sealed class UIKernel(UIContext ui)
                 slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(slot.Token));
             else if (slot.Window is { } request)
             {
-                slot.Target = request.View!;
-                if (request.Closing)
-                    _changes.Add(new Change(slot, request.Channel.Panel, request.View, null, LifecycleReason.Close));
-                else if (request.NewOpening)
-                    _changes.Add(new Change(slot, request.Channel.Panel, null, request.View, LifecycleReason.Open));
-                else
-                    _changes.Add(new Change(slot, request.Channel.Panel, null, request.View, LifecycleReason.Show));
+                slot.Target = request.Next!;
+                var old = slot.Current;
+                if (old == request.Next || old?.IsVisible != true) old = null;
+                _changes.Add(new Change(slot, request.Owner, old, request.Next, request.Reason));
             }
             else if (slot.Current != slot.Target)
                 _changes.Add(new Change(slot, slot.Tabs, slot.Current, slot.Target, LifecycleReason.Switch));
@@ -500,6 +529,13 @@ internal sealed class UIKernel(UIContext ui)
         write.Apply(false);
     }
 
+    private void Raise(IUIElement element)
+    {
+        var write = new Write(element, false, false, element.CaptureOrder());
+        _writes.Add(write);
+        write.Apply(false);
+    }
+
     private void Commit()
     {
         // Cancellation is closed for the entire validated batch.
@@ -510,6 +546,16 @@ internal sealed class UIKernel(UIContext ui)
                 var slot = change.Slot;
                 if (change.Old != null) WriteValue(change.Old, false, change.WasVisible, false);
                 if (change.Next == null) continue;
+                if (slot.Window is { NewOpening: true } request)
+                {
+                    // Resource completion order need not match acceptance order.
+                    Raise(slot.Target.Element!);
+                    if (request.Owner is PanelContainerNode)
+                    {
+                        foreach (var later in request.Owner.Openings)
+                            if (later.Order > slot.Order) Raise(later.Instance!.Element!);
+                    }
+                }
                 WriteValue(slot.Target, false, slot.Target.IsVisible, change.Visible);
                 slot.Enabled = slot.Next == null && change.Active && slot.Target.Parent!.IsInteractive && slot.Target.Element != null;
                 WriteValue(slot.Target, true, false, slot.Enabled);
@@ -538,7 +584,7 @@ internal sealed class UIKernel(UIContext ui)
             change.Next?.PublishPageState(true, change.Visible, change.Active);
             change.Next?.ProtectInput(slot.Next != null);
             slot.Published = true;
-            if (slot.Window != null) slot.Window.Publish();
+            if (slot.Window != null) slot.Window.Publish(slot.Order);
             else slot.Tabs.PublishSelection(slot.Target);
         }
     }
@@ -550,8 +596,10 @@ internal sealed class UIKernel(UIContext ui)
             slot.Enabled = false;
             slot.Registration.Dispose();
             var key = slot.Key;
+            if (slot.Failure != null && slot.Next?.Window is { Returning: true }) CancelQueued(slot.Next);
             if (slot.Next != null)
             {
+                slot.Next.Previous = null;
                 _queues[key] = (slot.Next, _queues[key].Tail);
                 Schedule(slot.Next);
                 slot.Next = null;
@@ -559,7 +607,6 @@ internal sealed class UIKernel(UIContext ui)
             else
             {
                 _queues.Remove(key);
-                if (key is WindowChannel { Current: null } channel) channel.Panel.Forget(channel);
                 if (!slot.Published &&
                     slot.Current is { State: NodeState.Ready } old)
                 {
@@ -588,6 +635,7 @@ internal sealed class UIKernel(UIContext ui)
             for (var slot = queue.Head; slot != null; slot = slot.Next)
             {
                 slot.Registration.Dispose();
+                slot.Previous = null;
                 slot.Runnable = false;
                 slot.Waiting = Wait.None;
                 slot.Failure ??= failure;
@@ -607,7 +655,7 @@ internal sealed class UIKernel(UIContext ui)
         foreach (var change in _changes)
         {
             change.Old?.DispatchPageExit(change.Exit!);
-            if (change.Slot.Window is { Closing: true } window) window.View!.End(true);
+            change.Slot.Window?.NotifyClose();
             if (change.Enter != null) change.Next!.DispatchPageEnter(change.Enter);
         }
         _changes.Clear();

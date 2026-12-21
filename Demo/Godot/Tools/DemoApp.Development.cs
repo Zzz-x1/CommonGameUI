@@ -91,7 +91,7 @@ public partial class DemoApp
         var fromShop = OpenAsync("Inventory");
         await CaptureDuringAsync("shop-to-inventory-mid", fromShop, .12);
         await fromShop;
-        var pop = Shell.Pages.PopAsync();
+        var pop = Shell.Pages.PopAsync(playAnimation: true);
         await CaptureDuringAsync("inventory-pop-to-shop-mid", pop, .12);
         await pop;
         await OpenAsync("Home");

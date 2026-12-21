@@ -156,12 +156,12 @@ public partial class DemoApp
         Pass(Floating.Children.Count == 2, "multi instance comparison");
         await BackAsync();
         Pass(Floating.Children.Count == 0, "comparison back priority");
-        await Shell.Pages.PopAsync();
+        await Shell.Pages.PopAsync(playAnimation: true);
         Pass(ReferenceEquals(Shell.Pages.Current, inventory), "original inventory returned");
         Pass(item.IsCached, "closed item leaves history and enters cache");
         var reusedItem = await Shell.Pages.PushAsync<ItemDetailsView>("eq1");
         Pass(ReferenceEquals(item, reusedItem) && reusedItem.GetViewModel<ClientItemVm>("Item").Name == Catalog.Item("eq1").Name, "cached item applies new parameters and refreshes VM");
-        await Shell.Pages.PopAsync();
+        await Shell.Pages.PopAsync(playAnimation: true);
         await OpenAsync("Shop");
         await ModalAsync(new ModalArgs("Shop", 0, 3));
         var detail = (ClientModalView)Modals.Current!;

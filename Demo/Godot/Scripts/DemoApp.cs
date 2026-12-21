@@ -182,7 +182,7 @@ public partial class DemoApp : Control
 
         if (Shell != null && Shell.Pages.Current != Shell.Home)
         {
-            await RunAsync(() => Shell.Pages.PopAsync());
+            await RunAsync(() => Shell.Pages.PopAsync(playAnimation: true));
             return;
         }
 

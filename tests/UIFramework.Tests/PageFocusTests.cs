@@ -26,7 +26,7 @@ public sealed class PageFocusTests
         var details = await pages.PushAsync<Page>();
         Assert.Null(ui.InputOwner);
         Assert.Same(details.PreferredFocus, host.Focus);
-        await pages.PopAsync();
+        await pages.PopAsync(playAnimation: true);
         Assert.Same(confirmation, ui.InputOwner);
         Assert.Same(confirmation.Element, host.Focus);
     }
@@ -70,7 +70,7 @@ public sealed class PageFocusTests
         host.Focus = oldRow;
         await panels.OpenAsync<CounterView>();
         Assert.Same(oldRow, host.Focus);
-        await pages.PopAsync();
+        await pages.PopAsync(playAnimation: true);
         Assert.Null(host.Focus);
         Assert.Same(page, await pages.PushAsync<Page>());
         Assert.Same(page.PreferredFocus, host.Focus);

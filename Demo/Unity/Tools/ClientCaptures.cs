@@ -29,7 +29,7 @@ public static class ClientCaptures
             if (Screen.width != width || Screen.height != height) throw new InvalidOperationException("Game View did not adopt the requested native resolution.");
             capture.Invoke(null,new object[] {width,height,null,"Temp/Captures/"+width+"/"+name+".png",false,0,"screen"});
         }
-        if (!(app.Pages.Current is LoginView)) { await app.Pages.PopAsync(); app.Navigation.SetActive(false); }
+        if (!(app.Pages.Current is LoginView)) { await app.Pages.PopAsync(playAnimation: true); app.Navigation.SetActive(false); }
         await Save("login");
         var entering = app.EnterAsync();
         while (!entering.IsCompleted && !app.Pages.Children.OfType<LobbyView>().Any(node => node.TransitionState?.Stage == TransitionStage.Playing && node.TransitionState.Progress >= .35))

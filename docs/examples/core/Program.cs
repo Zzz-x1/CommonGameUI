@@ -39,7 +39,7 @@ var lobby = await pages.PushAsync<LobbyView>();
 var backpack = await pages.PushAsync<InventoryView>();
 var details = await pages.PushAsync<ItemDetailsView>(new ItemArgs("sword"));
 Check(!backpack.IsVisible && details.Parameters.ItemId == "sword");
-await pages.PopAsync();
+await pages.PopAsync(playAnimation: true);
 Check(pages.Current == backpack && details.State == NodeState.Disposed);
 await pages.PushAsync<ItemDetailsView>(new ItemArgs("shield"));
 await pages.PopToAsync(lobby);

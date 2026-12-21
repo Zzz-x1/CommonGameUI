@@ -171,7 +171,7 @@ public class AnimationCapabilityTests
         } };
         stack.ChildTransition = recipe; var second = await stack.PushAsync<CounterView>();
         Assert.Equal(new[] { first.Element, second.Element }, loader.Siblings.Cast<IUIElement>());
-        await stack.PopAsync(); Assert.Single(loader.Siblings); Assert.Same(first.Element, loader.Siblings[0]);
+        await stack.PopAsync(playAnimation: true); Assert.Single(loader.Siblings); Assert.Same(first.Element, loader.Siblings[0]);
     }
 
     [Fact] public async Task InstantSwitchDoesNotCaptureOrChangeTemporaryDrawingOrder()

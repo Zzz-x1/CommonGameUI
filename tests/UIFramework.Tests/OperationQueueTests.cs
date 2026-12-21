@@ -60,7 +60,7 @@ public sealed class OperationQueueTests
         await using var ui = Create(); ui.Register(() => new CounterView(), "page", windowMode: WindowInstanceMode.Multiple);
         var stack = await Attach<StackContainerNode>(ui.Root); var first = await stack.PushAsync<CounterView>();
         var gate = new Gate(); first.Transition = gate;
-        var active = stack.PopAsync(); using var cancel = new CancellationTokenSource();
+        var active = stack.PopAsync(playAnimation: true); using var cancel = new CancellationTokenSource();
         var canceled = stack.PushAsync<CounterView>(cancellationToken: cancel.Token); var next = stack.PushAsync<CounterView>();
         cancel.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
         Assert.False(active.IsCompleted); gate.Finish.SetResult(true); await active; await next;
@@ -110,9 +110,9 @@ public sealed class OperationQueueTests
         var panels = await Attach<PanelContainerNode>(ui.Root); var window = await panels.OpenAsync<CounterView>();
         await panels.ShowAsync(window); await panels.HideAsync(window); await panels.HideAsync(window); await panels.ShowAsync(window);
         Assert.Equal(2, window.Entered); Assert.Equal(1, window.Exited);
-        var stack = await Attach<StackContainerNode>(ui.Root); await stack.PopAsync();
+        var stack = await Attach<StackContainerNode>(ui.Root); await stack.PopAsync(playAnimation: true);
         var page = await stack.PushAsync<CounterView>(); await stack.PopToAsync(page); Assert.Equal(1, page.Entered);
-        await Task.WhenAll(stack.PopAsync(), stack.PopAsync()); Assert.Empty(stack.History);
+        await Task.WhenAll(stack.PopAsync(playAnimation: true), stack.PopAsync(playAnimation: true)); Assert.Empty(stack.History);
         var tabs = await Attach<TabContainerNode>(ui.Root); var item = new CounterView(); await tabs.BindAsync("A", item);
         await tabs.SwitchAsync("A"); await tabs.SwitchAsync("A"); await tabs.HideAsync(); await tabs.HideAsync();
         Assert.Equal(1, item.Entered); Assert.Equal(1, item.Exited);
@@ -133,7 +133,7 @@ public sealed class OperationQueueTests
         view.Enter = async () =>
         {
             var child = await Attach<TabContainerNode>(view); await child.BindAsync("A", new UINode()); await child.SwitchAsync("A");
-            await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopAsync());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopAsync(playAnimation: true));
         };
         await stack.PushAsync<CallbackView>(); Assert.Same(view, stack.Current);
     }

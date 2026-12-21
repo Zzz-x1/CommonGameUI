@@ -42,7 +42,8 @@ public abstract class WindowViewBase : UINode
     protected UIOperation CloseSelfAsync()
     {
         var self = Self;
-        return self.Channel!.Panel.CloseAsync(self);
+        self.Channel!.Owner.VerifyOpening(self, closing: true);
+        return Context.Kernel.Close(self, default);
     }
 
     protected void BindClick(string path, Func<UIOperation> callback)
@@ -137,7 +138,7 @@ public abstract class WindowViewBase : UINode
         if (_self is { } opening)
         {
             var published = opening.Published;
-            if (published) opening.Channel!.Current = null;
+            if (published) opening.Channel!.Owner.RemoveOpening(opening);
             opening.Published = false;
             End(published);
             opening.Detach();

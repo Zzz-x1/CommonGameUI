@@ -1,17 +1,22 @@
 namespace UIFramework;
 
-/// <summary>One window per view type in each Panel.</summary>
-public sealed class Window<TView>(string resource, Func<TView>? factory = null)
+public sealed class Window<TView>(string resource, Func<TView>? factory = null,
+    WindowInstanceMode windowMode = WindowInstanceMode.Single, NodeCacheMode cacheMode = NodeCacheMode.None)
     where TView : WindowView, new()
 {
     public string Resource { get; } = resource;
+    public WindowInstanceMode WindowMode { get; } = windowMode;
+    public NodeCacheMode CacheMode { get; } = cacheMode;
     internal readonly Func<TView> Create = factory ?? (static () => new TView());
 }
 
-public sealed class Window<TView, TArgs>(string resource, Func<TView>? factory = null)
+public sealed class Window<TView, TArgs>(string resource, Func<TView>? factory = null,
+    WindowInstanceMode windowMode = WindowInstanceMode.Single, NodeCacheMode cacheMode = NodeCacheMode.None)
     where TView : WindowView<TArgs>, new()
 {
     public string Resource { get; } = resource;
+    public WindowInstanceMode WindowMode { get; } = windowMode;
+    public NodeCacheMode CacheMode { get; } = cacheMode;
     internal readonly Func<TView> Create = factory ?? (static () => new TView());
 }
 
@@ -23,6 +28,7 @@ public abstract class WindowRef
     internal WindowViewBase? Instance;
     internal UIOperation? Closing;
     internal bool Published;
+    internal long Order;
 
     internal WindowRef(WindowChannel channel, WindowViewBase view)
     {
@@ -62,23 +68,107 @@ public sealed class WindowRef<TView> : WindowRef where TView : WindowViewBase
     }
 }
 
-internal sealed class WindowChannel(PanelContainerNode panel, Type viewType)
+internal sealed class WindowChannel(ContainerNode owner, Type type, NodeCacheMode cache)
 {
-    internal readonly PanelContainerNode Panel = panel;
-    internal readonly Type ViewType = viewType;
+    internal readonly ContainerNode Owner = owner;
+    internal readonly Type ViewType = type;
+    internal readonly NodeCacheMode Cache = cache;
     internal WindowRef? Current;
+}
+
+public abstract partial class ContainerNode
+{
+    // Singles reserve their channel even while loading. Each multiple gets its own FIFO.
+    private readonly Dictionary<Type, (WindowInstanceMode Mode, WindowChannel? Single)> _definitions = new();
+    internal readonly List<WindowRef> Openings = new();
+    internal WindowRef? Top => Openings.Count == 0 ? null : Openings[Openings.Count - 1];
+
+    internal void VerifyWindowHost()
+    {
+        Context.VerifyStructure();
+        if (Context.Host is not IUIFrameHost) throw new InvalidOperationException("Window operations require a frame host.");
+        if (State != NodeState.Ready || IsCached) throw new InvalidOperationException("Unavailable window container.");
+    }
+
+    internal UIOperation<WindowRef<T>> OpenWindow<T>(string resource, Func<T> create, Action<T>? setArgs,
+        WindowInstanceMode mode, NodeCacheMode cache, CancellationToken token) where T : WindowViewBase
+    {
+        VerifyWindowHost();
+        if (string.IsNullOrWhiteSpace(resource)) throw new ArgumentException("A resource path is required.");
+        if (!_definitions.TryGetValue(typeof(T), out var definition))
+        {
+            definition = (mode, mode == WindowInstanceMode.Single ? new WindowChannel(this, typeof(T), cache) : null);
+            _definitions.Add(typeof(T), definition);
+        }
+        if (definition.Mode != mode || definition.Single != null && definition.Single.Cache != cache)
+            throw new InvalidOperationException("Use consistent instance and cache options for the same view type.");
+        var channel = definition.Single ?? new WindowChannel(this, typeof(T), cache);
+        var result = new UIOperation<WindowRef<T>>();
+        var request = new WindowRequest(channel, resource, view => new WindowRef<T>(channel, (T?)view ?? create()),
+            reference =>
+            {
+                result.Result = (WindowRef<T>)reference;
+                setArgs?.Invoke((T)reference.Instance!);
+            }, setArgs != null);
+        Context.Kernel.Enqueue(request, result, token);
+        return result;
+    }
+
+    internal void VerifyOpening(WindowRef window, bool closing = false)
+    {
+        VerifyWindowHost();
+        if (window == null) throw new ArgumentNullException(nameof(window));
+        window.VerifyAccess();
+        if (window.Channel?.Owner != this || !window.Published && !(closing && window.Closing != null))
+            throw new InvalidOperationException("Expected a live opening in this container.");
+    }
+
+    internal UIOperation Target(WindowRef window, WindowAction action, CancellationToken token)
+    {
+        VerifyOpening(window);
+        var result = new UIOperation();
+        Context.Kernel.Enqueue(new WindowRequest(window, action), result, token);
+        return result;
+    }
+
+    internal WindowViewBase? TakeWindow(WindowChannel channel)
+    {
+        if (channel.Cache == NodeCacheMode.None || !_cache.TryGetValue(channel.ViewType, out var node)) return null;
+        _cache.Remove(channel.ViewType);
+        var view = (WindowViewBase)node;
+        view.Cached = false;
+        view.CacheReuse = true;
+        return view;
+    }
+
+    internal ValueTask Retire(WindowRef opening)
+    {
+        var view = opening.Instance!;
+        if (opening.Channel!.Cache == NodeCacheMode.None || State != NodeState.Ready)
+            return view.DisposeAsync();
+        var type = opening.Channel.ViewType;
+        _cache.TryGetValue(type, out var previous);
+        view.Cached = true;
+        _cache[type] = view;
+        return previous?.DisposeAsync() ?? default;
+    }
+
+    internal void RemoveOpening(WindowRef opening)
+    {
+        Openings.Remove(opening);
+        opening.Channel!.Current = null;
+        opening.Published = false;
+    }
 }
 
 public partial class PanelContainerNode
 {
-    private readonly Dictionary<Type, WindowChannel> _definitions = new();
-
     public UIOperation<WindowRef<TView>> OpenAsync<TView>(Window<TView> window,
         CancellationToken cancellationToken = default) where TView : WindowView, new()
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return Open(window.Resource, window.Create, null, cancellationToken);
+        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken);
     }
 
     public UIOperation<WindowRef<TView>> OpenAsync<TView, TArgs>(Window<TView, TArgs> window, TArgs args,
@@ -86,43 +176,54 @@ public partial class PanelContainerNode
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return Open(window.Resource, window.Create, view => view.SetArgs(args), cancellationToken);
-    }
-
-    private UIOperation<WindowRef<T>> Open<T>(string resource, Func<T> create,
-        Action<T>? setArgs, CancellationToken token) where T : WindowViewBase
-    {
-        Context.VerifyStructure();
-        if (Context.Host is not IUIFrameHost) throw new InvalidOperationException("Window operations require a frame host.");
-        if (State != NodeState.Ready) throw new ObjectDisposedException(Name);
-        if (string.IsNullOrWhiteSpace(resource)) throw new ArgumentException("A resource path is required.");
-        if (!_definitions.TryGetValue(typeof(T), out var channel))
-            _definitions.Add(typeof(T), channel = new WindowChannel(this, typeof(T)));
-        var result = new UIOperation<WindowRef<T>>();
-        var request = new WindowRequest(channel, resource, () => new WindowRef<T>(channel, create()),
-            reference =>
-            {
-                result.Result = (WindowRef<T>)reference;
-                setArgs?.Invoke((T)reference.Instance!);
-            });
-        Context.Kernel.Enqueue(request, result, token);
-        return result;
+        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken);
     }
 
     public UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default)
     {
-        Context.VerifyStructure();
-        if (window == null) throw new ArgumentNullException(nameof(window));
-        window.VerifyAccess();
-        if (window.Channel is not { } channel || channel.Panel != this || State != NodeState.Ready)
-            throw new InvalidOperationException("This opening does not belong to the Panel.");
-        if (!window.Published && window.Closing == null)
-            throw new InvalidOperationException("Only a committed window can close.");
+        VerifyOpening(window, closing: true);
         return Context.Kernel.Close(window, cancellationToken);
     }
 
-    internal void Forget(WindowChannel channel)
+    public UIOperation HideAsync(WindowRef window, CancellationToken cancellationToken = default)
     {
-        _definitions.Remove(channel.ViewType);
+        return Target(window, WindowAction.Hide, cancellationToken);
+    }
+
+    public UIOperation ShowAsync(WindowRef window, CancellationToken cancellationToken = default)
+    {
+        return Target(window, WindowAction.Show, cancellationToken);
+    }
+}
+
+public partial class StackContainerNode
+{
+    public UIOperation<WindowRef<TView>> PushAsync<TView>(Window<TView> window,
+        CancellationToken cancellationToken = default) where TView : WindowView, new()
+    {
+        VerifyAccess();
+        if (window == null) throw new ArgumentNullException(nameof(window));
+        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken);
+    }
+
+    public UIOperation<WindowRef<TView>> PushAsync<TView, TArgs>(Window<TView, TArgs> window, TArgs args,
+        CancellationToken cancellationToken = default) where TView : WindowView<TArgs>, new()
+    {
+        VerifyAccess();
+        if (window == null) throw new ArgumentNullException(nameof(window));
+        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken);
+    }
+
+    public UIOperation PopAsync(CancellationToken cancellationToken = default)
+    {
+        VerifyWindowHost();
+        var result = new UIOperation();
+        Context.Kernel.Enqueue(new WindowRequest(this), result, cancellationToken);
+        return result;
+    }
+
+    public UIOperation PopToAsync(WindowRef window, CancellationToken cancellationToken = default)
+    {
+        return Target(window, WindowAction.PopTo, cancellationToken);
     }
 }

@@ -107,7 +107,7 @@ public sealed class StackLifetimeReturnTests
         var shop = await loading;
         Assert.Same(shop, pages.Current);
         Assert.False(lobby.IsVisible);
-        await pages.PopAsync();
+        await pages.PopAsync(playAnimation: true);
         Assert.True(lobby.IsInteractive);
     }
 
@@ -118,7 +118,7 @@ public sealed class StackLifetimeReturnTests
         var lobby = await pages.PushAsync<Lobby>();
         var details = await pages.PushAsync<Details>();
         lobby.WaitOnReturn = true;
-        var returning = pages.PopAsync();
+        var returning = pages.PopAsync(playAnimation: true);
         Assert.False(returning.IsCompleted);
         await details.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => returning);

@@ -135,7 +135,7 @@ public sealed class CacheTests
         await stack.PopToAsync(a); Assert.Same(a, Assert.Single(stack.History));
         Assert.True(b.IsCached); Assert.Equal(NodeState.Disposed, c.State);
         Assert.Same(b, await stack.PushAsync<Page>("D")); Assert.Equal("D", b.Parameters);
-        await stack.PopAsync(); await stack.PopAsync(); Assert.Empty(stack.History);
+        await stack.PopAsync(playAnimation: true); await stack.PopAsync(playAnimation: true); Assert.Empty(stack.History);
         Assert.True(a.IsCached); Assert.Equal(NodeState.Disposed, b.State);
     }
 

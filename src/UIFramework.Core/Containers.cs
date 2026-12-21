@@ -1,6 +1,6 @@
 namespace UIFramework;
 
-public abstract class ContainerNode : UINode
+public abstract partial class ContainerNode : UINode
 {
     private readonly Dictionary<Type, UINode> _cache = new();
     private protected object? FocusBeforeOperation { get; private set; }
@@ -387,12 +387,12 @@ public partial class PanelContainerNode : ContainerNode
     protected override void OnChildRemoved(UINode child) { RemoveWindow(child); base.OnChildRemoved(child); }
 }
 
-public class StackContainerNode : ContainerNode
+public partial class StackContainerNode : ContainerNode
 {
     private readonly List<PresentationSession> _history = new();
-    public IReadOnlyList<IUINode> History { get { VerifyAccess(); return _history.Select(entry => entry.Node.Owner).ToArray(); } }
+    public IReadOnlyList<IUINode> History { get { VerifyAccess(); return Openings.Count != 0 ? Openings.Select(entry => entry.Instance!.Owner).ToArray() : _history.Select(entry => entry.Node.Owner).ToArray(); } }
     public IUINode? Current { get { VerifyAccess(); return CurrentNode?.Owner; } }
-    private UINode? CurrentNode => _history.LastOrDefault()?.Node;
+    private UINode? CurrentNode => Top?.Instance ?? _history.LastOrDefault()?.Node;
     protected override bool IsPresented(UINode child) => ReferenceEquals(CurrentNode, child);
 
     public Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode =>
@@ -429,7 +429,7 @@ public class StackContainerNode : ContainerNode
             return (T)node.Owner;
         }, cancellationToken);
 
-    public Task PopAsync(bool playAnimation = true, CancellationToken cancellationToken = default) => OperateAsync("Pop", async ct =>
+    public Task PopAsync(bool playAnimation, CancellationToken cancellationToken = default) => OperateAsync("Pop", async ct =>
     {
         if (CurrentNode == null) return true;
         await ReturnCoreAsync(_history.Count - 2, playAnimation, ct);

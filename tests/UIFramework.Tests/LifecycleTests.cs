@@ -80,7 +80,7 @@ public class LifecycleTests
         var parent = await stack.PushAsync<CounterView>(); var tabs = new TabContainerNode(); await tabs.AttachAsync(parent, "Tabs");
         var b = new RecordingLifecycle(); var selected = new UINode(); selected.AddLifecycle(b);
         await tabs.BindAsync("Selected", selected); await tabs.BindAsync("Other", new UINode()); await tabs.SwitchAsync("Selected"); b.Events.Clear();
-        await stack.PushAsync<ArgumentView>("details"); await stack.PopAsync();
+        await stack.PushAsync<ArgumentView>("details"); await stack.PopAsync(playAnimation: true);
         Assert.Equal(new[] { "inactive", "visible:False", "visible:True", "active" }, b.Events);
         Assert.True(selected.IsActive); Assert.False(tabs.Items["Other"].IsActive);
     }
@@ -152,7 +152,7 @@ public class LifecycleTests
         var child = new UINode(); var cb = new RecordingLifecycle(); child.AddLifecycle(cb); await tabs.BindAsync("Child", child); await tabs.SwitchAsync("Child");
         pb.OnInactive = _ => order.Add("parent-"); cb.OnInactive = _ => order.Add("child-");
         pb.OnActive = _ => order.Add("parent+"); cb.OnActive = _ => order.Add("child+");
-        await stack.PushAsync<ArgumentView>("details"); await stack.PopAsync();
+        await stack.PushAsync<ArgumentView>("details"); await stack.PopAsync(playAnimation: true);
         Assert.Equal(new[] { "child-", "parent-", "parent+", "child+" }, order);
     }
     [Fact] public async Task FirstEnterIsDistinctFromTabReshowAndStackReturn()

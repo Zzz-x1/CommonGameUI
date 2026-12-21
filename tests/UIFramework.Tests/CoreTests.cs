@@ -151,10 +151,10 @@ public class CoreTests
         var (ui, _) = Create(); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple); var stack = await Attach<StackContainerNode>(ui);
         var first = await stack.PushAsync<CounterView>(); var second = await stack.PushAsync<CounterView>();
         Assert.False(first.IsVisible); Assert.True(second.IsVisible);
-        await stack.PopAsync(); Assert.Same(first, stack.Current); Assert.True(first.IsVisible);
+        await stack.PopAsync(playAnimation: true); Assert.Same(first, stack.Current); Assert.True(first.IsVisible);
         Assert.Equal(NodeState.Disposed, second.State); Assert.Equal(1, first.Initialized);
-        await stack.PopAsync(); Assert.Empty(stack.History);
-        await stack.PopAsync(); await ui.DisposeAsync();
+        await stack.PopAsync(playAnimation: true); Assert.Empty(stack.History);
+        await stack.PopAsync(playAnimation: true); await ui.DisposeAsync();
     }
 
     [Fact] public async Task IndependentCloseTargetsExactInstance()

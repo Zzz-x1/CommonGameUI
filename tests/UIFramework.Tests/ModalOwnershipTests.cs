@@ -93,7 +93,7 @@ public class ModalOwnershipTests
         await tabs.SwitchAsync("Offers"); Assert.Same(confirm, ui.InputOwner);
         var details = await pages.PushAsync<Window>();
         Assert.Null(ui.InputOwner); Assert.True(details.IsInteractive);
-        await pages.PopAsync(); Assert.Same(confirm, ui.InputOwner);
+        await pages.PopAsync(playAnimation: true); Assert.Same(confirm, ui.InputOwner);
         await tabs.HideAsync(); Assert.Null(ui.InputOwner);
     }
 

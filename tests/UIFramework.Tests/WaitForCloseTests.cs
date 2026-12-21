@@ -65,7 +65,7 @@ public class WaitForCloseTests
         var closing = kind switch
         {
             0 => ((PanelContainerNode)container).CloseAsync(window),
-            1 => ((StackContainerNode)container).PopAsync(),
+            1 => ((StackContainerNode)container).PopAsync(playAnimation: true),
             _ => ((ModalContainerNode)container).CloseAsync(window)
         };
         await window.Started.Task;
@@ -89,7 +89,7 @@ public class WaitForCloseTests
         var page = await pages.PushAsync<CounterView>(); var covered = page.WaitForCloseAsync();
         await pages.PushAsync<ArgumentView>("details"); Assert.False(covered.IsCompleted);
         await pages.PopToAsync(page); Assert.False(covered.IsCompleted);
-        await pages.PopAsync(); await covered;
+        await pages.PopAsync(playAnimation: true); await covered;
     }
 
     [Fact]

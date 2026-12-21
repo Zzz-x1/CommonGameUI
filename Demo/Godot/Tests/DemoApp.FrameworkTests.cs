@@ -78,7 +78,7 @@ public partial class DemoApp
         }
 
         retained.TransitionChanged += CancelReturn;
-        await ExpectCancellationAsync(stack.PopAsync(cancellationToken: cancelReturn.Token));
+        await ExpectCancellationAsync(stack.PopAsync(playAnimation: true, cancellationToken: cancelReturn.Token));
         retained.TransitionChanged -= CancelReturn;
         pass(stack.Current == retained && retained.GetRoot().Modulate.A == 1 && retained.GetControl<TextureRect>("Icon").SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner return cancellation restores detail");
         await stack.PopAsync(playAnimation: false);

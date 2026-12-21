@@ -147,9 +147,9 @@ namespace StarCourt.UnityDemo
             if (Modals.Current != null) { await Modals.RequestDismissAsync(); return; }
             if (Windows.Children.Count > 0)
             { await Task.WhenAll(Windows.Children.Reverse().Select(window => Windows.CloseAsync(window))); ((ItemView)Pages.Current).RefreshComparison(); return; }
-            if (!ReferenceEquals(Pages.Current, Home) && !(Pages.Current is LoginView)) { await Pages.PopAsync(); return; }
+            if (!ReferenceEquals(Pages.Current, Home) && !(Pages.Current is LoginView)) { await Pages.PopAsync(playAnimation: true); return; }
             if (ReferenceEquals(Pages.Current, Home) && await AskAsync("返回标题？本地档案已保存。"))
-            { await Pages.PopAsync(); Navigation.SetActive(false); }
+            { await Pages.PopAsync(playAnimation: true); Navigation.SetActive(false); }
         });
         private sealed class WalletNode : UINode { protected override bool InitiallyVisible => true; }
         public async Task ShutdownAsync()

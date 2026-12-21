@@ -210,9 +210,9 @@ public class WindowStackTests
         await stack.PopToAsync(b);
         await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopToAsync(foreign));
         await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopToAsync(new UINode()));
-        await Assert.ThrowsAsync<ArgumentNullException>(() => stack.PopToAsync(null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => stack.PopToAsync((IUINode)null!));
         await a.DisposeAsync(); await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopToAsync(a));
-        Assert.Same(b, stack.Current); await stack.PopAsync();
+        Assert.Same(b, stack.Current); await stack.PopAsync(playAnimation: true);
         await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopToAsync(b));
     }
 
@@ -226,7 +226,7 @@ public class WindowStackTests
         Assert.False(a.IsVisible); Assert.Equal(1, a.Entered); Assert.Equal(NodeState.Ready, a.State);
         Assert.True(b.IsActive); Assert.Equal(2, b.Entered);
         Assert.All(new[] { c, d }, n => Assert.Equal(NodeState.Disposed, n.State));
-        await stack.PopAsync(); Assert.Same(a, stack.Current); Assert.True(a.IsActive);
+        await stack.PopAsync(playAnimation: true); Assert.Same(a, stack.Current); Assert.True(a.IsActive);
     }
 
     [Fact] public async Task FailedPopToPreparationRestoresEntireHistoryWithoutIntermediateCleanup()

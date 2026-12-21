@@ -1,16 +1,26 @@
 namespace UIFramework;
 
+internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo }
+
 // One record per request, including parameter updates that reuse the opening.
 // A loader has no right to apply data just because its opening is still current.
 internal sealed class WindowRequest
 {
-    internal readonly WindowChannel Channel;
-    internal readonly bool Closing;
+    internal readonly ContainerNode Owner;
+    internal readonly WindowAction Action;
+    private readonly WindowChannel? _channel;
+    private readonly bool _withArgs;
+    private List<WindowRef>? _removed;
+    internal object Key => Owner is StackContainerNode ? Owner : _channel!;
+    internal UINode? Current => Owner is StackContainerNode ? Owner.Top?.Instance : _channel!.Current?.Instance;
+    internal WindowViewBase? Next;
+    internal LifecycleReason Reason;
+    internal bool Returning => Action == WindowAction.Pop;
     internal WindowRef? Opening;
     internal WindowViewBase? View;
     internal bool NewOpening;
     private readonly string? _path;
-    private readonly Func<WindowRef>? _factory;
+    private readonly Func<WindowViewBase?, WindowRef>? _factory;
     private readonly Action<WindowRef>? _configure;
     private CancellationTokenSource? _preparation;
     private List<Action>? _apply;
@@ -20,23 +30,32 @@ internal sealed class WindowRequest
     private UIKernel.Receipt _wake;
     private Exception? _failure;
 
-    internal WindowRequest(WindowChannel channel, string resource, Func<WindowRef> factory, Action<WindowRef> configure)
+    internal WindowRequest(WindowChannel channel, string resource, Func<WindowViewBase?, WindowRef> factory, Action<WindowRef> configure, bool withArgs)
     {
-        Channel = channel;
+        _channel = channel;
+        Owner = channel.Owner;
+        _withArgs = withArgs;
         _path = resource;
         _factory = factory;
         _configure = configure;
     }
 
-    internal WindowRequest(WindowRef window)
+    internal WindowRequest(WindowRef window, WindowAction action = WindowAction.Close)
     {
-        Channel = window.Channel!;
+        _channel = window.Channel!;
+        Owner = _channel.Owner;
+        Action = action;
         Opening = window;
         View = window.Instance;
-        Closing = true;
     }
 
-    private UIContext Context => Channel.Panel.Context;
+    internal WindowRequest(StackContainerNode stack)
+    {
+        Owner = stack;
+        Action = WindowAction.Pop;
+    }
+
+    private UIContext Context => Owner.Context;
     private CancellationToken LoadToken => (_preparation ??= new CancellationTokenSource()).Token;
 
     internal void Register<T>(Func<CancellationToken, Task<T>> load, Action<T> apply)
@@ -94,49 +113,95 @@ internal sealed class WindowRequest
         if (!Valid) throw new ObjectDisposedException("Window");
     }
 
-    internal bool Valid => Context.Root.State == NodeState.Ready && Channel.Panel.State == NodeState.Ready &&
-        (Opening == null || View is { State: NodeState.Ready } && Opening.Instance == View &&
-        (NewOpening ? Channel.Current == null : Channel.Current == Opening));
+    internal bool Valid
+    {
+        get
+        {
+            if (Context.Root.State != NodeState.Ready || Owner.State != NodeState.Ready || Owner.IsCached) return false;
+            if (Opening != null && (View is not { State: NodeState.Ready } || Opening.Instance != View ||
+                (NewOpening ? _channel!.Current != null : _channel!.Current != Opening))) return false;
+            if (Next != null && Next.State != NodeState.Ready) return false;
+            if (_removed != null)
+            {
+                for (int i = 0; i < _removed.Count; i++)
+                    if (!_removed[i].Published || _removed[i].Instance?.State != NodeState.Ready) return false;
+            }
+            return true;
+        }
+    }
+
+    private void ResolveReturn(WindowRef? target)
+    {
+        var history = Owner.Openings;
+        int keep = target == null ? Math.Max(0, history.Count - 1) : history.IndexOf(target) + 1;
+        if (target != null && keep == 0) throw new InvalidOperationException("Opening is no longer in this stack.");
+        Next = keep == 0 ? null : history[keep - 1].Instance;
+        Reason = Next == Current ? LifecycleReason.Show : LifecycleReason.Return;
+        for (int i = history.Count - 1; i >= keep; i--)
+            (_removed ??= new()).Add(history[i]);
+    }
 
     internal bool Advance(UIKernel.Receipt wake, CancellationToken token)
     {
         _wake = wake;
-        if (Closing)
+        Check(token);
+        if (Action != WindowAction.Open)
         {
-            Check(token);
+            if (Owner is StackContainerNode)
+            {
+                if (Action == WindowAction.Close && Opening != Owner.Top)
+                    throw new InvalidOperationException("Only the top opening can close itself.");
+                ResolveReturn(Action == WindowAction.PopTo ? Opening : null);
+            }
+            else if (Action == WindowAction.Close)
+            {
+                _removed = new() { Opening! };
+                Reason = LifecycleReason.Close;
+            }
+            else if (Action == WindowAction.Hide) Reason = LifecycleReason.Hide;
+            else
+            {
+                Next = View;
+                Reason = View!.IsVisible ? LifecycleReason.Show : LifecycleReason.Open;
+            }
             return true;
         }
         if (Opening == null)
         {
-            Check(token);
-            if (Channel.Current is { } current)
+            if (_channel!.Current is { } current)
             {
+                if (Owner is StackContainerNode && _withArgs)
+                    throw new InvalidOperationException("Cannot replace arguments of an existing stack entry.");
                 Opening = current;
                 View = current.Instance;
             }
             else
             {
-                if (_resource == null)
+                var cached = _resource == null ? Owner.TakeWindow(_channel) : null;
+                if (cached == null && _resource == null)
                 {
                     Observe(Context.Loader.LoadAsync(_path!, LoadToken), resource: true);
                     Check(token);
                     if (_pending != 0) return false;
                 }
-                Opening = _factory!();
+                Opening = _factory!(cached);
                 var view = Opening.Instance ?? throw new InvalidOperationException("Factory returned no view.");
-                if (view.State != NodeState.Detached) throw new InvalidOperationException("Expected a fresh view.");
+                if (cached == null && view.State != NodeState.Detached) throw new InvalidOperationException("Expected a fresh view.");
                 View = view;
                 NewOpening = true;
-                var element = _resource!.Instantiate(Channel.Panel.Element);
-                view.ResourceLease = new UIResourceLease(Context, _resource, _resource.Dispose);
-                _resource = null;
-                Observe(view.AttachAsync(Channel.Panel, _path!, element, LoadToken, initiallyVisible: false));
-                if (_pending != 0) return false;
-                Check(token);
-
+                if (cached == null)
+                {
+                    var element = _resource!.Instantiate(Owner.Element);
+                    view.RegisteredType = _channel.ViewType;
+                    view.CacheMode = _channel.Cache;
+                    view.ResourceLease = new UIResourceLease(Context, _resource, _resource.Dispose);
+                    _resource = null;
+                    Observe(view.AttachAsync(Owner, _path!, element, LoadToken, initiallyVisible: false));
+                    if (_pending != 0) return false;
+                    Check(token);
+                }
             }
         }
-        Check(token);
         if (!_configured)
         {
             if (NewOpening) View!.Begin(Opening);
@@ -159,22 +224,56 @@ internal sealed class WindowRequest
                 apply();
             }
         }
+        Next = View;
+        if (Owner is StackContainerNode)
+        {
+            if (NewOpening) Reason = LifecycleReason.Push;
+            else ResolveReturn(Opening);
+        }
+        else Reason = NewOpening || !View!.IsVisible ? LifecycleReason.Open : LifecycleReason.Show;
         return true;
     }
 
-    internal void Publish()
+    internal void Publish(long order)
     {
-        if (Closing)
+        if (_removed != null)
         {
-            Channel.Current = null;
-            Opening!.Published = false;
+            foreach (var entry in _removed)
+                Owner.RemoveOpening(entry);
         }
-        else
+        if (NewOpening)
         {
-            Channel.Current = Opening;
+            _channel!.Current = Opening;
             Opening!.Published = true;
-            View!.FinishArgs(true);
+            Opening.Order = order;
+            var index = Owner.Openings.Count;
+            while (index != 0 && Owner.Openings[index - 1].Order > order) index--;
+            Owner.Openings.Insert(index, Opening);
         }
+        if (_configured) View!.FinishArgs(true);
+    }
+
+    internal void NotifyClose()
+    {
+        if (_removed == null) return;
+        foreach (var entry in _removed)
+            entry.Instance!.End(true);
+    }
+
+    private async ValueTask ReleaseRemoved()
+    {
+        Exception? failure = null;
+        foreach (var entry in _removed!)
+        {
+            try { await Owner.Retire(entry); }
+            catch (Exception error)
+            {
+                if (failure == null) failure = error;
+                else UIFailure.AddSecondary(failure, error);
+            }
+            if (entry != Opening || Action != WindowAction.Close) entry.Detach();
+        }
+        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     internal ValueTask Cleanup(bool published)
@@ -195,7 +294,9 @@ internal sealed class WindowRequest
             _preparation.Dispose();
         }
         _resource?.Dispose();
-        return (Closing ? published : !published && NewOpening) && View!.State != NodeState.Detached
+        if (published && _removed != null) return ReleaseRemoved();
+        if (published && NewOpening) View!.CacheReuse = false;
+        return !published && NewOpening && View!.State != NodeState.Detached
             ? View.DisposeAsync() : default;
     }
 }
