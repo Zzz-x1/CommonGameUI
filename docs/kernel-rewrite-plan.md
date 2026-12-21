@@ -164,13 +164,15 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 ## 阶段 2 让两端只装 Core 就能打开页面
 
-**依赖 1。** 用 `UIContext.Root`、直接传入的容器引用、最小 Panel、`WindowRef<TView>` 和 `Self` 串起普通 View。落实 `OnCreate`、`OnOpen`、`Prepare`、`OnClose` 与每次打开独立的令牌。同步调用保持同步，`Prepare` 应用结果前验证本次打开仍有效。
+**依赖 1。** 用 `UIContext.Root`、直接传入的容器引用、最小 Panel、`WindowRef<TView>` 和 `Self` 串起普通 View。落实 `OnCreate`、`OnSetArgs`、`OnOpen`、`Prepare`、`OnClose` 与每次打开独立的令牌。同步调用保持同步，`Prepare` 应用结果前验证本次打开仍有效。
 
 **先跑通普通 View。** 使用已确认的[显式强类型窗口定义](design-decisions.md#4711-core-的公开-api)。在最小 Panel 中分别调用 `windows.OpenAsync(Views.Settings)` 和 `windows.OpenAsync(Views.Item, 1001)`。用返回的打开引用关闭相应窗口。再验证异步加载与初次显示。项目直接传入容器引用，基础样例不依赖层级查找或生成器。
 
 **页面自行关闭。** 在 `OnCreate` 中调用 `BindClick(closeButton, CloseSelfAsync)`。验证点击和外部 `windows.CloseAsync(window)` 指向同一次打开。两者同时请求时只关闭和清理一次，按钮回调等待关闭不会阻塞关闭本身。让旧业务回调保存 `Self` 后挂起，关闭并重开窗口，再用旧引用请求关闭，验证新窗口不受影响。新窗口自己的按钮仍可关闭它。
 
-**单实例参数更新。** 按[原位更新提案](design-decisions.md#panel-原位更新单实例窗口参数)，依次用 1001 和 1002 调用 `windows.OpenAsync(Views.Item, itemId)`。核对原实例、`Self` 和 `OpenLifetime` 保持不变，更新只交付一次新参数。让一次更新加载失败，再取消另一次更新，并让已取消的数据在后续更新成功后才返回。验证窗口仍可用、错误或取消可观察、迟到数据未应用。最后用第一次取得的引用关闭，核对仅在此时取消窗口令牌并调用一次 `OnClose()`。
+**参数交付时序提案。** 按[调用顺序](design-decisions.md#panel-原位更新单实例窗口参数)首次打开物品 1001。验证 `OnSetArgs(1001)` 和 `OnOpen()` 依次读取到 `Parameters == 1001`、同一个 `Self` 和有效的 `OpenLifetime`。分别用即时和延迟加载验证 `OnOpen()` 能读到同步赋值，准备结果在它返回后才应用。无参设置页跳过 `OnSetArgs`。
+
+**单实例参数更新。** 再调用 `windows.OpenAsync(Views.Item, 1002)`。核对原实例、`Self` 和 `OpenLifetime` 保持不变，只调用一次 `OnSetArgs(1002)`，不再调用 `OnOpen()`。让一次更新加载失败，再取消另一次更新，并让已取消的数据在后续更新成功后才返回。验证窗口仍可用、失败或取消后 `Parameters` 恢复到上次成功的值、错误或取消可观察、迟到数据未应用。最后用第一次取得的引用关闭，核对仅在此时取消窗口令牌并调用一次 `OnClose()`。
 
 **再验证一帧。** 核对 Unity 的 [FramePump](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/FramePump.cs)、[LifetimeRunner](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/LifetimeRunner.cs) 和 Godot 的 [场景树寿命管理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Lifetimes.cs)。每个宿主循环只有一处驱动同一上下文。外部加载完成后用宿主现有机制回到 UI 线程，核验打开身份后才应用数据。引擎负责时钟、资源、原生对象寿命与最终写入，焦点交给引擎和项目。
 
@@ -387,13 +389,13 @@ dotnet test tests/UIFramework.Mvvm.Generators.Tests/UIFramework.Mvvm.Generators.
 | 玩家操作或数据变化 | 界面和业务结果 | 框架负责的工作 |
 | --- | --- | --- |
 | 大厅进入商店 | 列表中展示古木手杖和单价 | Stack 打开商店，等待实际创建的首批内容。共用物品行绑定 `Item.Select` |
-| 点击商品 | Modal 显示购买页，初始数量为 1 | 将商品 ID 交给 `OnOpen`。创建新实例时只执行一次 `OnCreate` |
+| 点击商品 | Modal 显示购买页，初始数量为 1 | 将商品 ID 交给 `OnSetArgs`。创建新实例时只执行一次 `OnCreate` |
 | 数量改为 2，余额降到 359 | 购买按钮立即禁用，报价在绘制前显示总价 360、还差 1 | 同步写回数量，重新判断可用性，普通展示合并刷新 |
 | 恢复余额，立即点击购买 | 确认文案使用 2 件、360 金币 | 读取当前订单。确认框接管输入，重复点击不排队 |
 | 首次选择取消 | 金币和库存不变，数量仍为 2 | 关闭确认框，交付 `false`，保留购买页的打开身份 |
 | 再次购买并确认 | 交易成功一次，余额 11,640，库存 4，显示入包结果 | 负责确认结果、输入保护、奖励窗和数据刷新。项目负责校验和扣款入包 |
 | 关闭奖励再退出购买页 | 先回原购买页，数量仍为 2。再回原商店列表 | 按 Modal 顺序恢复交互，恢复时不重跑 `OnOpen` |
-| 点击另一件商品 | 新订单数量为 1 | 新打开执行 `OnOpen`。复用时不重复注册按钮和绑定 |
+| 点击另一件商品 | 新订单数量为 1 | 新打开执行 `OnSetArgs` 和 `OnOpen`。复用时不重复注册按钮和绑定 |
 
 #### 编写页面和绑定
 
@@ -421,7 +423,7 @@ protected override void OnCreate()
     Bind.Click(buyButton, BuyAsync, Sources.Order.CanBuy, protect: this);
 }
 
-protected override void OnOpen(int itemId)
+protected override void OnSetArgs(int itemId)
 {
     Order.Player = Player;
     Order.SelectItem(itemId);
@@ -449,7 +451,7 @@ private async Task BuyAsync()
 }
 ```
 
-**确认框与结果展示。** 普通确认框在 `OnCreate` 绑定 `Complete(true)` 和 `Complete(false)`，用 `OnOpen` 接收本次文案。玩家提交答案时确定结果，关闭和必要清理完成再交付。奖励窗只报告已经完成的交易，关闭或展示失败都不能再次发奖。`OpenAsync` 只等窗口打开，玩家后续关闭窗口是另一项操作。
+**确认框与结果展示。** 普通确认框在 `OnCreate` 绑定 `Complete(true)` 和 `Complete(false)`，用 `OnSetArgs` 接收本次文案。玩家提交答案时确定结果，关闭和必要清理完成再交付。奖励窗只报告已经完成的交易，关闭或展示失败都不能再次发奖。`OpenAsync` 只等窗口打开，玩家后续关闭窗口是另一项操作。
 
 #### 走查中发现的时序和接口问题
 
@@ -481,7 +483,7 @@ BindClick(saveButton, saves.SaveAsync);
 | 打开详情 | 传入物品 ID，需要关联动画时显式传入来源 | 保护关联区域，内容和布局就绪后启动转场 |
 | 在详情中取消收藏 | 业务修改收藏状态 | 已完全隐藏的列表只记录变化，重新显示前再同步 |
 | 返回原列表 | 保留分类与筛选条件 | 按最新顺序核对物品身份并恢复滚动位置 |
-| 打开另一件物品 | `OnOpen` 选择新物品 | 空闲时复用缓存详情，旧实例忙时新建，首次可见内容必须属于新物品 |
+| 打开另一件物品 | `OnSetArgs` 选择新物品 | 空闲时复用缓存详情，旧实例忙时新建，首次可见内容必须属于新物品 |
 
 **仅在点击时打开详情。** 项目提供页面栈和物品列表。关联动画的来源由调用方显式指定。若需等待服务校验，先保存来源，在 UI 线程恢复后核对物品和绑定。省略来源时播放普通转场。
 
@@ -503,9 +505,9 @@ private async Task OpenItemAsync(string itemId)
 - **窗口定义与调用。** 阶段 2 用手写定义验证无参设置页、Unity 整数物品 ID 和 Godot 字符串物品 ID。分别验证定义与 View 不匹配、把字符串参数放宽为 `object`、漏传参数、传错参数、额外传参和打开引用类型不匹配时无法编译。单独测试资源地址错误和资源根节点类型错误。后续加入 Stack 和 Modal 时，再验证返回背包保留原打开记录、确认框接收文案并返回布尔结果。
 - **可选窗口定义生成。** 分别用特性里的地址和编辑器关联的资源打开同一类窗口，验证两种配置能产生相同的强类型调用。覆盖跨命名空间同名页面、替换资源、缺失或重复配置，以及不安装 MVVM 的项目。
 - **容器引用。** 由项目传入当前页面栈与弹窗容器，验证打开详情、对比卡及重新登录。新页面使用新栈，旧引用不能操作新栈。若项目启用层级查找，再测最近父级、缺失与跨分支访问。
-- **生命周期入口。** 对照[缓存重开测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.Tests.cs#L159)，先打开 A、覆盖后返回、关闭后空闲复用打开 B。跟踪 `OnCreate()`、`OnOpen(A)`、`OnClose()` 和 `OnOpen(B)` 的顺序及次数。首次打开与重开各选择一次物品，重开首轮绑定和转场首帧均为 B。旧回调和旧结果不能影响新请求。
+- **生命周期入口。** 对照[缓存重开测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.Tests.cs#L159)，先打开 A、覆盖后返回、关闭后空闲复用打开 B。核对 `OnCreate()` → `OnSetArgs(A)` → `OnOpen()` → `OnClose()` → `OnSetArgs(B)` → `OnOpen()`，两次 `OnOpen()` 分别读到 A 和 B。首次打开与重开各选择一次物品，重开首轮绑定和转场首帧均为 B。旧回调和旧结果不能影响新请求。
 - **本次打开的取消。** 分别验证关闭已隐藏的 Panel、跨多层返回、退出准备失败、缓存重开、[打开准备失败](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/CacheTests.cs#L196)和提前销毁。旧令牌不能取消新任务。未读取令牌的打开不创建取消源。让同步关闭通知抛错，核对记录原始异常后继续清理，关闭结果不受影响。另测必要清理失败，调用方收到原始错误。关窗前启动的预览响应取消，关窗后奖励流程仍能继续。
-- **异步准备。** 验证 `OnOpen` 同步返回后，`Prepare` 的任务仍阻止首显，应用结果在 UI 线程执行。覆盖多项加载倒序完成、加载后才创建首批条目、应用失败和加载失败。用忽略取消的加载器模拟 A 取消后 B 已打开，A 的数据最后才返回。确认 A 的应用函数未调用，B 的数据和事件不受影响，资源按所有权释放，原始错误可观察。
+- **异步准备。** 验证 `OnSetArgs` 和 `OnOpen` 同步返回后，未完成的 `Prepare` 仍阻止首显，应用结果在 UI 线程执行。覆盖多项加载倒序完成、加载后才创建首批条目、应用失败和加载失败。用忽略取消的加载器模拟 A 取消后 B 已打开，A 的数据最后才返回。确认 A 的应用函数未调用，B 的数据和事件不受影响，资源按所有权释放，原始错误可观察。
 
 ### 绑定、来源与静态预览
 

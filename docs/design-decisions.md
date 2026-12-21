@@ -3184,15 +3184,17 @@ private async Task ShowRewardAsync()
 
 **复用当前 View。** 物品详情仍打开时，从物品 1001 切换到 1002，沿用同一实例、同一次打开和同一份 `OpenLifetime`。两次 `OpenAsync` 成功后返回的 `WindowRef<ItemView>` 指向同一个 `Self`，任一引用都能关闭当前详情。更新内容无需创建第二个 View、重播入场或调用 `OnClose()`。
 
-**回调及时序提案，待评审。** 保持现有调用方式。首次打开和后续更新可以在 View 内调用同一个业务方法，例如 `LoadItem(itemId)`。
+**参数交付与打开分开。** 带参 View 在首次打开和后续更新时都通过 `OnSetArgs(TArgs args)` 处理参数。`OnOpen()` 只在每次新打开时执行一次。业务只需要根据参数显示内容时，可以只实现 `OnSetArgs`。
+
+**调用顺序提案，待评审。** 沿用 [Core](../src/UIFramework.Core/IUINode.cs#L39)、[Unity](../src/UIFramework.Unity/Runtime/UINode.cs#L112) 和 [Godot](../src/UIFramework.Godot/UINode.cs#L109) 已有的只读属性 `TArgs Parameters`。框架先写入本次参数，再调用 `OnSetArgs`。新打开时紧接着调用 `OnOpen()`。它可以直接读取 `Parameters` 和 `OnSetArgs` 已同步设置的状态。
 
 | 玩家操作 | UI 线程上的调用顺序 |
 | --- | --- |
-| 首次调用 `windows.OpenAsync(Views.Item, 1001)` | 新实例执行 `OnCreate()`，建立打开身份后调用 `OnOpen(1001)`。完成准备并提交首显。 |
-| 详情仍显示时调用 `windows.OpenAsync(Views.Item, 1002)` | 轮到请求执行时，在原实例上只调用 `OnArgsChanged(1002)`。完成这次 `Prepare` 和结果应用后交付原打开引用。 |
+| 首次调用 `windows.OpenAsync(Views.Item, 1001)` | 新实例执行 `OnCreate()`。建立打开身份，写入 `Parameters = 1001`，依次调用 `OnSetArgs(1001)`、`OnOpen()`。完成准备后提交首显。 |
+| 详情仍显示时调用 `windows.OpenAsync(Views.Item, 1002)` | 轮到请求执行时，在原实例上写入 `Parameters = 1002`，只调用 `OnSetArgs(1002)`。完成这次准备和结果应用后交付原打开引用。 |
 | 通过按钮或外部引用关闭 | 关闭提交后取消 `OpenLifetime`，再调用一次 `OnClose()`。 |
 
-**更新失败与迟到数据。** 同一个窗口的请求按受理顺序处理。更新可以登记 `Prepare`。应用前同时核对打开身份和本次准备请求仍然有效，已取消的加载即便在同一个 `Self` 下迟到也不能覆盖新内容。更新失败或取消只结束这次请求，向调用方交付原始异常或取消，窗口仍打开。业务可把控件写入集中到加载成功后的应用函数，框架无法撤销业务已经执行的写入。
+**更新失败与迟到数据。** 同一个窗口的请求按受理顺序处理。更新可以登记 `Prepare`。应用前同时核对打开身份和本次准备请求仍然有效，已取消的加载即便在同一个 `Self` 下迟到也不能覆盖新内容。建议更新失败或取消时恢复上次成功的 `Parameters`，不重复派发回调。只结束这次请求，向调用方交付原始异常或取消，窗口仍打开。业务可把控件写入集中到加载成功后的应用函数，框架无法撤销业务已经执行的写入。
 
 #### 重复打开下层单实例
 
@@ -3421,7 +3423,7 @@ await comparisons.OpenAsync(Views.Compare, args);
 
 **详情页首次打开与缓存重开。** [Unity 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ItemView.cs#L22)和 [Godot 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemDetailsView.cs#L18)都在初始化时调用 VM 的 `Initialize`，进入时再次调用 `SelectItem`。[Unity VM](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L12)和 [Godot VM](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L14)的 `Initialize` 已经选过物品，首次进入会重复准备。新 API 应让业务只写一处物品选择逻辑，缓存重开时也能更新到新物品。
 
-**分离 `OnCreate` 和 `OnOpen`。** 每个实例只执行一次 `OnCreate`，用来声明固定事件和绑定。每次新打开都执行 `OnOpen`，接收本次参数并准备数据。两个回调都可按需实现。以[确认框](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ConfirmView.cs#L24)为例，按钮绑定一次，每次打开都设置新文案。示例中的事件和答复方法名暂定。
+**按需实现三个回调。** 每个实例只执行一次 `OnCreate()`，用来声明固定事件和绑定。带参 View 在 `OnSetArgs(TArgs args)` 中按参数更新内容。每次新打开需要做的一次性工作放在 `OnOpen()` 中。无参 View 跳过参数交付。以[确认框](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ConfirmView.cs#L24)为例，按钮绑定一次，每次打开都设置新文案。示例中的事件和答复方法名暂定。
 
 ```csharp
 protected override void OnCreate()
@@ -3430,7 +3432,7 @@ protected override void OnCreate()
     BindClick(noButton, () => Complete(false));
 }
 
-protected override void OnOpen(string message)
+protected override void OnSetArgs(string message)
 {
     messageLabel.Text = message;
 }
@@ -3442,12 +3444,12 @@ protected override void OnOpen(string message)
 
 | 物品详情页的情形 | 基础生命周期 | 业务效果 |
 | --- | --- | --- |
-| 首次打开 A | `OnCreate()` → `OnOpen(A)` | 绑定一次，选择 A 一次 |
-| Panel 仍打开时从 A 切到 B | [原位更新提案](#panel-原位更新单实例窗口参数)中的 `OnArgsChanged(B)` | 只更新内容，保留打开引用和令牌 |
+| 首次打开 A | `OnCreate()` → `OnSetArgs(A)` → `OnOpen()` | 绑定一次，选择 A 一次 |
+| Panel 仍打开时从 A 切到 B | 只执行 [`OnSetArgs(B)`](#panel-原位更新单实例窗口参数) | 只更新内容，保留打开引用和令牌 |
 | 完全隐藏后恢复 | 不触发 `OnClose()`，不重新打开 | 保留本次令牌，显示前增量同步 |
 | 关闭 A 并保留缓存 | 关闭提交后通知 `OnClose()` 一次 | 本次打开的令牌取消，实例仍然存活 |
-| 空闲实例重新打开 B | 只执行 `OnOpen(B)` | 沿用固定绑定，取得本次独立的令牌 |
-| 旧实例仍忙，另建实例打开 B | 新实例执行 `OnCreate()` → `OnOpen(B)` | 新旧实例的事件和数据互不影响 |
+| 空闲实例重新打开 B | `OnSetArgs(B)` → `OnOpen()` | 沿用固定绑定，取得本次独立的令牌 |
+| 旧实例仍忙，另建实例打开 B | 新实例执行 `OnCreate()` → `OnSetArgs(B)` → `OnOpen()` | 新旧实例的事件和数据互不影响 |
 
 **绑定时序提案。** 框架先建立本次打开身份和参数。代码和可视化绑定可以提前声明，待本次业务数据准备好后才首次读取或恢复同步。首显所需内容就绪后开始入场，避免重开时先显示 A 再变成 B。关闭后休眠的实例不响应输入。
 
@@ -3477,18 +3479,18 @@ protected override void OnClose()
 | 缓存重开为 B | 按需创建 B 的独立令牌，A 的令牌保持取消 | 只在 B 后续真正关闭时调用 |
 | 打开尚未提交便失败或取消（提案） | 取消已创建的令牌，清理本次未完成的准备 | 不发布成功打开后的关闭通知 |
 
-**实现与时序提案。** 在 `OnOpen` 前建立打开记录，仅在首次读取时创建取消源。关闭提交时先结束原打开身份并停用旧输入与绑定。发布完成后，先发出该次取消信号，再调用 `OnClose()`。提交后的同步用户通知（包括 `OnClose()`）抛错时，将原始异常交给宿主记录，继续其余通知和清理。必要清理失败仍由关闭操作传播。取消不等于任务已停止。旧回调继续使用先前取得的令牌，框架不得把它连接到新打开。打开准备失败或实例意外销毁也要终止对应的令牌。首显 `Prepare` 仍使用内核提供的取消令牌。
+**实现与时序提案。** 在首次交付参数和调用 `OnOpen()` 前建立打开记录，确保两个回调都可读取 `Self` 和 `OpenLifetime`。仅在首次读取令牌时创建取消源。关闭提交时先结束原打开身份并停用旧输入与绑定。发布完成后，先发出该次取消信号，再调用 `OnClose()`。提交后的同步用户通知（包括 `OnClose()`）抛错时，将原始异常交给宿主记录，继续其余通知和清理。必要清理失败仍由关闭操作传播。取消不等于任务已停止。旧回调继续使用先前取得的令牌，框架不得把它连接到新打开。打开准备失败或实例意外销毁也要终止对应的令牌。首显 `Prepare` 仍使用内核提供的取消令牌。
 
 #### 公开 API · 用 Prepare 等待业务数据
 
 **框架自动等待的内容。** [Unity 背包](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/InventoryView.cs#L23)和 [Godot 页面](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L25)目前手动等待容器和内嵌 Tab 的准备。新版按初选声明和首批列表规则自动跟踪，普通页面可以只用同步回调。两端 Demo 暂未发现首显必须等待网络数据的业务页面。
 
-**业务自己加载的内容。** [Godot 物品详情](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L16)目前同步读取物品和图标。若改用异步加载，且入场第一帧必须有完整详情，页面就在 `OnOpen` 中登记这次加载。
+**业务自己加载的内容。** [Godot 物品详情](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L16)目前同步读取物品和图标。若改用异步加载，且入场第一帧必须有完整详情，页面就在 `OnSetArgs` 中登记这次加载。
 
-**由 `View` 提供 `Prepare` 方法，内核统一托管。** 页面在同步的 `OnOpen` 中调用 `Prepare`，提供加载函数和应用结果的函数。`OnOpen` 返回后，内核继续等待本次打开登记的准备工作。全部必需内容就绪后，页面才能开始入场。普通同步页面无需创建或返回任务。已打开的 Panel 更新参数时，按[原位更新提案](#panel-原位更新单实例窗口参数)沿用同一套准备流程，跳过入场。
+**由 `View` 提供 `Prepare` 方法，内核统一托管。** 同步的 `OnSetArgs` 和 `OnOpen` 都可以通过 `Prepare` 登记加载函数和应用函数。按[调用顺序提案](#panel-原位更新单实例窗口参数)，两者之间不等待加载。等本次同步回调全部返回后再应用准备结果，即使加载同步完成也遵守相同次序。依赖数据的控件更新写在应用函数中。全部必需内容就绪后，页面才能开始入场。普通同步页面无需创建或返回任务。原位更新时只执行 `OnSetArgs` 和本次准备，跳过入场。
 
 ```csharp
-protected override void OnOpen(string itemId)
+protected override void OnSetArgs(int itemId)
 {
     Prepare(ct => catalog.LoadAsync(itemId, ct), itemVm.SetItem);
 }
@@ -3570,7 +3572,7 @@ protected override void OnCreate()
     SetOwnedViewModel("Order", _order);
 }
 
-protected override void OnOpen(OrderArgs args)
+protected override void OnSetArgs(OrderArgs args)
 {
     _order.Quantity = args.Quantity;
 }
@@ -3582,7 +3584,7 @@ protected override void OnOpen(OrderArgs args)
 
 **一个购买页有两种寿命的数据。** [Godot 商品详情](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L103)创建局部 `Order` 记录购买数量，借用 `Player` 读取余额。[Unity 商店](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ShopView.cs#L16)也使用共享玩家数据。关闭一个购买页不应影响其他页面显示的余额。
 
-**先完成准备，再允许首次读取。** [旧实现](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L134)创建来源后立即通知。[确认购买](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L40)随后才用 `Initialize` 传入商店和订单。此时若已有即时绑定，[购买资格](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L32)可能被提前读取。这是源码时序上的风险，尚未在 Demo 中复现。建议无论来源如何创建，都待本次 `OnOpen` 和必需的 `Prepare` 完成后再首次读取或恢复绑定。
+**先完成准备，再允许首次读取。** [旧实现](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L134)创建来源后立即通知。[确认购买](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L40)随后才用 `Initialize` 传入商店和订单。此时若已有即时绑定，[购买资格](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L32)可能被提前读取。这是源码时序上的风险，尚未在 Demo 中复现。建议无论来源如何创建，都待本次参数交付、`OnOpen` 和必需的 `Prepare` 完成后再首次读取或恢复绑定。
 
 **设置来源时显式选择释放责任。** `SetOwnedViewModel` 将实例交给登记它的 View 或 UIContext 管理，`SetOutterViewModel` 让提供实例的外部持有者继续负责清理。购买页可以独立创建 `Order`，并从 UIContext 读取共享的 `Player`。以下示例使用按需读取的 getter。
 
@@ -3596,7 +3598,7 @@ protected override void OnCreate()
     Bind.Text(walletText, Sources.Player.Wallet);
 }
 
-protected override void OnOpen(OrderArgs args)
+protected override void OnSetArgs(OrderArgs args)
 {
     Order.Quantity = args.Quantity;
 }
