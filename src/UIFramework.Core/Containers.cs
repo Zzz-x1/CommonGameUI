@@ -503,6 +503,16 @@ public class TabContainerNode : ContainerNode
     private UINode? CurrentNode => CurrentName == null ? null : _items[CurrentName];
     protected override bool IsPresented(UINode child) => ReferenceEquals(CurrentNode, child);
 
+    internal UINode PreparedPage(string name)
+    {
+        return _items[name];
+    }
+
+    internal void PublishSelection(UINode target)
+    {
+        CurrentName = target.Name;
+    }
+
     public Task BindAsync(string name, IUINode owner, IUIElement? embeddedElement = null,
         CancellationToken cancellationToken = default) => OperateAsync("BindTab", async ct =>
     {

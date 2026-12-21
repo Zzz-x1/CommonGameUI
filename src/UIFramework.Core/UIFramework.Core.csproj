@@ -4,6 +4,7 @@
     <Description>Renderer-independent hierarchical UI management.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="UIFramework.Tests" />
     <InternalsVisibleTo Include="UIFramework.Mvvm" />
   </ItemGroup>
 </Project>

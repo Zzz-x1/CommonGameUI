@@ -102,6 +102,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal void Verify(bool allowCached = false)
     {
         owner.Context.Host.VerifyAccess(); owner.Context.VerifyMutation();
+        owner.Context.VerifyStructure();
         if (_failure != null) ExceptionDispatchInfo.Capture(_failure).Throw();
         for (UINode? node = owner; node != null; node = node.Parent)
             if (node.State is NodeState.Disposing or NodeState.Disposed)

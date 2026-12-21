@@ -45,6 +45,20 @@ public sealed class UIContext : IAsyncDisposable
         foreach (var extension in _contextExtensions) extension.Initialize(this);
     }
 
+    private TabKernel? _kernel;
+    internal TabKernel Kernel => _kernel ??= new TabKernel(this);
+
+    internal void InvalidateTab(UINode node)
+    {
+        _kernel?.Invalidate(node);
+    }
+
+    internal void VerifyStructure()
+    {
+        if (_kernel?.Stopped == true)
+            throw new InvalidOperationException("Structural changes stopped after failed restoration.");
+    }
+
     public UINode Root { get; }
     public IUIHost Host { get; }
     public IUIResourceLoader Loader { get; }
@@ -81,7 +95,7 @@ public sealed class UIContext : IAsyncDisposable
     private int _notificationDepth;
     internal void VerifyMutation()
     {
-        if (_notificationDepth != 0) throw new InvalidOperationException("Read-only callbacks allow queries, not framework mutations.");
+        if (_notificationDepth != 0 || _kernel?.Publishing == true) throw new InvalidOperationException("Read-only callbacks allow queries, not framework mutations.");
     }
     internal T Query<T>(Func<T> query, string stage)
     {
