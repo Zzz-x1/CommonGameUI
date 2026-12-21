@@ -2,9 +2,10 @@ using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
 
-public sealed partial class CollectionItemTests
+public sealed partial class CollectionItemTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
+    [Trait("Scenario", "KernelBaseline")]
     public async Task SnapshotReversesOneHundredRowsWithoutRebuildingDisplays()
     {
         await using var ui = new UIContext(new Host(), new Loader());
@@ -21,9 +22,22 @@ public sealed partial class CollectionItemTests
         Apply(ids);
         await ui.WhenMvvmIdleAsync();
         var original = target.Ordered.ToArray();
-        Apply(ids.Reverse().ToArray());
-        await ui.WhenMvvmIdleAsync();
-        Assert.Equal(original.Reverse(), target.Ordered);
+        var reversed = ids.Reverse().ToArray();
+        for (int frame = 1; frame <= 3; frame++)
+        {
+            int placements = target.Placements;
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            Apply(frame == 2 ? ids : reversed);
+            var idle = ui.WhenMvvmIdleAsync();
+            bool inline = idle.IsCompleted;
+            await idle;
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - bytes;
+            string allocation = inline ? allocated.ToString() : "async";
+            output.WriteLine($"frame={frame} placements={target.Placements - placements} bytes={allocation} us={elapsed.TotalMicroseconds:F1}");
+            Assert.Equal(frame == 2 ? original : original.Reverse(), target.Ordered);
+        }
         Assert.Equal(100, target.Contexts.Count);
         Assert.All(target.Contexts, item => Assert.Equal(0, item.Display.Releases));
         Assert.All(vm.Items, row => Assert.Equal(row.Id * 2, row.Received));

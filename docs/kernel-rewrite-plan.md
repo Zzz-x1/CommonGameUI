@@ -2,7 +2,7 @@
 
 重写 CommonGameUI 的运行时内核与更新机制，优先提高可靠性，让执行顺序可预测、可测试，并减少复杂界面中的无效工作。游戏开发者专注内容、交互和业务规则，框架承担调度、同步与清理。
 
-规划于 2026-12-16，基于 [`1c08d22`](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77)。架构与 API 见[设计决策第 47 节](design-decisions.md#47-内核与更新机制重写)。本文列出实施建议和验收条件，尚未开始重写。
+规划于 2026-12-16，基于 [`1c08d22`](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77)。架构与 API 见[设计决策第 47 节](design-decisions.md#47-内核与更新机制重写)。阶段 0 已完成纯 C# 基线回放。下一步是阶段 1 的无动画 Tab 按帧提交。
 
 **先用一个页面切换证明内核时序。** 在纯 C# 测试中发起一次无动画 `SwitchAsync`，从受理一直追踪到绘制前。先验证页面状态、输入归属与 `await` 恢复顺序，再接入 Unity、Godot 和可选 MVVM。这样可以分清问题出在容器规则、原生写入，还是控件绑定。
 
@@ -53,6 +53,35 @@
 **第一批用例。** 给 [Core 测试](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests)增加可手动推进的帧、可控完成顺序的资源与转场、记录原生写入的适配器。用现有无动画 Tab、详情返回、确认购买、关闭再重开、背包排序五个场景记下旧版结果和成本。测试时钟和调用计数只进测试工程。
 
 **交付证据。** 保留旧版提交号、引擎与构建配置、数据规模、输入序列、帧号、写入和分配记录。将旧测试按保留、改写、删除分类。例如 [共享弹窗答案](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerSingleTests.cs#L94)与自动恢复焦点要改写，不能用旧断言决定新版行为。旧版没有的能力标明无可比基线。
+
+### 阶段 0 实测记录
+
+在 `c30b7de` 上添加测试。该提交相对 `1c08d22` 只改动设计与计划，运行时代码相同。macOS arm64，.NET SDK 11.0.100，Release，测试目标 net10.0，本机通过 `DOTNET_ROLL_FORWARD=Major` 使用 .NET 11.0.0。Godot Demo 引用源码项目，Unity 引用包内 Core DLL。本阶段未改产品程序集，未运行引擎。
+
+| 输入序列 | 测试帧 | 适配器调用 / 值变化 | 同步分配（字节） | 单次耗时（微秒） |
+| --- | --- | --- | ---: | ---: |
+| 两个已绑定 Tab，装备 → 材料 | 1 | 20 / 4 | 8480 | 6.3 |
+| 背包压入盾牌详情后返回 | 1 | 20 / 4 | 10352 | 12.0 |
+| 弹出购买确认 | 1 | 16 / 2 | 11040 | 36.2 |
+| 选择确认，等到弹窗关闭 | 2 | 18 / 2 | 异步，未计 | 61.9 |
+| 关闭盾牌窗口进入缓存 | 1 | 12 / 2 | 6600 | 12.2 |
+| 同一实例打开药水 | 2 | 10 / 2 | 6448 | 8.1 |
+| 背包 100 行按 ID 逆序、还原、再逆序 | 3 | 99 次 Place，零重建 | 20672 | 120.5 |
+
+Core 先执行一次，再用全新上下文重复，表取第二次。每个场景从帧 0 完成准备，测试显式推进输入帧。计数只覆盖页面根的显隐与交互写入。旧版切换在调用返回时已完成，依次关闭装备输入、显示材料、隐藏装备、启用材料输入。MVVM 每次快照后等待空闲，三次均有 99 次定位，表取最后一次。计时含测试适配器，分配取同步区间的当前线程差值。单次样本只用于复现量级，不代表稳定峰值或引擎耗时。旧版没有按帧统一提交、绘制前交付或虚拟列表预算的可比数据。
+
+[Core 回放](../tests/UIFramework.Tests/KernelBaselineTests.cs)还分别控制两个容器的加载与播放。第 1、2 帧放行加载，第 3、4 帧倒序结束播放，两种加载顺序均验证输入只在各自完成时恢复。另测切换被取消后重试，旧播放迟到没有追加写入；目标显示写入抛错时保留旧页和原始异常。[列表回放](../tests/UIFramework.Mvvm.Tests/CollectionItemTests.Snapshot.cs)检查每次排序后的显示实例顺序与释放次数。
+
+- 保留页面身份、参数更新、实际输入归属、正常关闭释放和失败时的原始异常。
+- 改写旧版即时完成断言、`ConcurrentSingleDialogsShareTheExistingResultSession` 的共享答案和 `PageFocusTests` 的自动焦点预期，分别按阶段 1、4 和引擎焦点契约验收。
+- 迁移后删除仅验证旧队列内部时序或自动选择焦点的断言。保留取消与清理场景，旧调用次数只作对照，不设为通过门槛。
+
+在仓库根目录执行以下命令可查看每次回放的输出。本轮 Core 8 项、MVVM 1 项通过。
+
+```sh
+dotnet test tests/UIFramework.Tests -c Release --filter FullyQualifiedName~KernelBaseline --logger "console;verbosity=detailed"
+dotnet test tests/UIFramework.Mvvm.Tests -c Release --filter Scenario=KernelBaseline --logger "console;verbosity=detailed"
+```
 
 ## 阶段 1 先让无动画 Tab 按帧提交
 
@@ -168,7 +197,7 @@
 
 ### 无动画 Tab 切换的重复工作
 
-**现有源码的正常路径。** 两个内嵌页已就绪，从装备切到材料，无动画、无额外回调修改、无模态变化。沿 [SwitchCoreAsync](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L522) 静态计数，进出两页各自的根节点都执行 5 次 `ApplyState()`。这是调用路径分析，实际耗时、分配及原生属性变化次数尚未测量。
+**现有源码的正常路径。** 两个内嵌页已就绪，从装备切到材料，无动画、无额外回调修改、无模态变化。沿 [SwitchCoreAsync](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L522) 静态计数，进出两页各自的根节点都执行 5 次 `ApplyState()`。阶段 0 实测这两个根节点合计 20 次适配器写入，4 次改变值。引擎原生开销仍待测。
 
 | 调用位置 | 装备页根节点 | 材料页根节点 |
 | --- | --- | --- |
@@ -495,4 +524,4 @@ private UIOperation<WindowRef<ItemDetailsView>> OpenItem(string itemId)
 ## 待确认事项与验证状态
 
 - **范围与设计。** 当前没有阻止制定实施顺序的未决需求。本文标注为提案的内部数据布局、命名、辅助 API 和调度细节可由实现验证后调整。会改变已确认的可见行为时需重新讨论。
-- **验证状态。** 本轮完成源码、项目引用、测试与交付脚本的静态核对。尚未修改产品代码，未执行新版构建、引擎测试或性能测量。先在阶段 0 建立对照，再逐步验证可控帧时序、两端实际渲染顺序、生成器与织入兼容性和性能目标。
+- **验证状态。** 阶段 0 的旧版回放见[实测记录](#阶段-0-实测记录)。阶段 1 尚未更换运行时驱动，后续需验证新内核时序、峰值开销、两端渲染顺序和生成器与织入兼容性。
