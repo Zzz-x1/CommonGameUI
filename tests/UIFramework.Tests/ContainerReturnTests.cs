@@ -18,7 +18,7 @@ public class ContainerReturnTests
         Assert.Equal(NodeState.Disposed, second.State);
         await modals.CloseCurrentAsync(playAnimation: false);
         Assert.Null(modals.Current);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => modals.CloseCurrentAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => modals.CloseCurrentAsync(playAnimation: true));
     }
 
     private static (UIContext UI, TestHost Host) Create()
@@ -147,7 +147,7 @@ public class ContainerReturnTests
         var (ui, _) = Create(); await using var scope = ui;
         var modals = await Attach<ModalContainerNode>(ui); var other = await Attach<ModalContainerNode>(ui);
         var target = await modals.OpenAsync<CounterView>(); var top = await modals.OpenAsync<CounterView>();
-        await Assert.ThrowsAsync<ArgumentNullException>(() => modals.CloseToAsync(null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => modals.CloseToAsync((IUINode)null!));
         await modals.CloseToAsync(top);
         await Assert.ThrowsAsync<InvalidOperationException>(() => modals.CloseToAsync(other));
         await Assert.ThrowsAsync<InvalidOperationException>(() => other.CloseToAsync(target));

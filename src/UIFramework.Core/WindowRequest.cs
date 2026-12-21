@@ -1,6 +1,6 @@
 namespace UIFramework;
 
-internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo, Restore }
+internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo, Restore, Expire }
 
 // One record per request, including parameter updates that reuse the opening.
 // A loader has no right to apply data just because its opening is still current.
@@ -15,11 +15,11 @@ internal sealed partial class WindowRequest
     private readonly WindowChannel? _channel;
     private readonly bool _withArgs;
     private List<WindowRef>? _removed;
-    internal object Key => Warm ? _page! : Owner is StackContainerNode or EmbeddedTabs ? Owner : _channel!;
+    internal object Key => Warm ? _page! : Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : _channel!;
     internal UINode? Current => Owner switch
     {
         EmbeddedTabs group => Warm ? null : group.Selected?.View,
-        StackContainerNode => Owner.Top?.Instance,
+        StackContainerNode or ModalContainerNode => Owner.Top?.Instance,
         _ => _channel!.Current?.Instance
     };
     internal PageView? Next;
@@ -58,7 +58,7 @@ internal sealed partial class WindowRequest
         View = window.Instance;
     }
 
-    internal WindowRequest(StackContainerNode stack, WindowAction action = WindowAction.Pop)
+    internal WindowRequest(ContainerNode stack, WindowAction action = WindowAction.Pop)
     {
         Owner = stack;
         Action = action;
@@ -110,7 +110,19 @@ internal sealed partial class WindowRequest
     {
         try
         {
-            if (!resource) task.GetAwaiter().GetResult();
+            if (task == _backdrop)
+            {
+                var mask = _backdrop.GetAwaiter().GetResult() ?? throw new InvalidOperationException("Missing backdrop.");
+                if (!_ended)
+                {
+                    Opening!.Backdrop = mask;
+                    return;
+                }
+                var release = mask.DisposeAsync().AsTask();
+                if (release.IsCompleted) release.GetAwaiter().GetResult();
+                else ((IUIFrameHost)Context.Host).Observe(release, () => Read(release, false));
+            }
+            else if (!resource) task.GetAwaiter().GetResult();
             else
             {
                 var loaded = ((Task<IUIResource>)task).GetAwaiter().GetResult()
@@ -185,10 +197,13 @@ internal sealed partial class WindowRequest
         }
         if (Action != WindowAction.Open)
         {
-            if (Owner is StackContainerNode)
+            if (Action == WindowAction.Expire) return true;
+            if (Owner is StackContainerNode or ModalContainerNode)
             {
                 if (Action == WindowAction.Close && Opening != Owner.Top)
                     throw new InvalidOperationException("Only the top opening can close itself.");
+                if (Owner is ModalContainerNode && Owner.Top == null)
+                    throw new InvalidOperationException("Cannot close an empty modal container.");
                 ResolveReturn(Action == WindowAction.PopTo ? Opening : null);
             }
             else if (Action == WindowAction.Close)
@@ -208,6 +223,8 @@ internal sealed partial class WindowRequest
         {
             if (_channel!.Current is { } current)
             {
+                if (Owner is ModalContainerNode && (_withArgs || Owner.Top != current))
+                    throw new InvalidOperationException("A modal already owns this opening. Use CloseToAsync for a covered modal.");
                 if (Owner is StackContainerNode && _withArgs)
                     throw new InvalidOperationException("Cannot replace arguments of an existing stack entry.");
                 Opening = current;
@@ -242,7 +259,16 @@ internal sealed partial class WindowRequest
         }
         if (!_configured)
         {
-            if (NewOpening) View!.Begin(Opening);
+            if (NewOpening)
+            {
+                if (Owner is ModalContainerNode modal)
+                {
+                    Opening.Dialog = Dialog;
+                    if (Dialog != null) Dialog.Opening = Opening;
+                    if (!PrepareBackdrop(modal, token)) return false;
+                }
+                View!.Begin(Opening);
+            }
             _configured = true;
             View!.Preparing = this;
             try
@@ -281,7 +307,10 @@ internal sealed partial class WindowRequest
         if (_removed != null)
         {
             foreach (var entry in _removed)
+            {
+                if (Owner is ModalContainerNode) TransferFocus(entry);
                 Owner.RemoveOpening(entry);
+            }
         }
         if (NewOpening)
         {
@@ -312,6 +341,15 @@ internal sealed partial class WindowRequest
             {
                 if (failure == null) failure = error;
                 else UIFailure.AddSecondary(failure, error);
+            }
+            if (entry.Backdrop != null)
+            {
+                try { await ReleaseBackdrop(entry); }
+                catch (Exception error)
+                {
+                    if (failure == null) failure = error;
+                    else UIFailure.AddSecondary(failure, error);
+                }
             }
             if (entry != Opening || Action != WindowAction.Close) entry.Detach();
         }
@@ -347,6 +385,15 @@ internal sealed partial class WindowRequest
         _resource?.Dispose();
         if (published && _removed != null) return ReleaseRemoved();
         if (published && NewOpening) View!.CacheReuse = false;
+        if (!published && NewOpening && _backdrop != null && Opening!.Backdrop != null) return AbortModal();
+        if (!published && Action == WindowAction.Close && Opening is { Published: true, Dialog.Settled: true })
+        {
+            // A committed answer cannot be retried. Retire the unresponsive native
+            // window after rollback and report the original write failure at delivery.
+            Dialog = Opening.Dialog;
+            Opening.Dialog = null;
+            return View!.DisposeAsync();
+        }
         return !published && NewOpening && View!.State != NodeState.Detached
             ? View.DisposeAsync() : default;
     }

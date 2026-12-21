@@ -102,8 +102,9 @@ internal sealed partial class WindowRequest
     internal void RevokeChildren()
     {
         if (Owner is EmbeddedTabs || Action is WindowAction.Show or WindowAction.Restore) return;
-        if (Owner is StackContainerNode && Owner.Top is { } top)
+        if (Owner is StackContainerNode or ModalContainerNode && Owner.Top is { } top)
         {
+            if (Owner is ModalContainerNode && Action is WindowAction.Open or WindowAction.Expire) return;
             if (Action == WindowAction.Close && Opening != top) return;
             var target = Action == WindowAction.PopTo ? Opening : Action == WindowAction.Open ? _channel!.Current : null;
             if (Action == WindowAction.Open && target == null)

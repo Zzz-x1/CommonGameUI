@@ -97,7 +97,8 @@ public sealed class UIContext : IAsyncDisposable
     public IUIResourceLoader Loader { get { Host.VerifyAccess(); return field; } }
     public IUILog Log { get { Host.VerifyAccess(); return field; } }
     public IUINode? InputOwner { get { Host.VerifyAccess(); return InputOwnerNode?.Owner; } }
-    internal UINode? InputOwnerNode { get; private set; }
+    internal UINode? InputOwnerNode { get; set; }
+    internal ModalContainerNode? PendingModal;
     private IUITransition _defaultTransition = new InstantTransition();
     public IUITransition DefaultTransition
     {
@@ -198,9 +199,16 @@ public sealed class UIContext : IAsyncDisposable
 
     internal bool AllowsInput(UINode node)
     {
-        if (InputOwnerNode == null) return true;
-        for (var n = node; n != null; n = n.Parent) if (ReferenceEquals(n, InputOwnerNode)) return true;
-        for (var n = InputOwnerNode; n != null; n = n.Parent) if (ReferenceEquals(n, node)) return true;
+        return AllowsInput(node, InputOwnerNode);
+    }
+
+    internal static bool AllowsInput(UINode node, UINode? owner)
+    {
+        if (owner == null) return true;
+        for (var n = node; n != null; n = n.Parent)
+            if (ReferenceEquals(n, owner)) return true;
+        for (var n = owner; n != null; n = n.Parent)
+            if (ReferenceEquals(n, node)) return true;
         return false;
     }
 
@@ -221,12 +229,18 @@ public sealed class UIContext : IAsyncDisposable
         if (ReferenceEquals(previous, current)) return false;
         InputOwnerNode = current;
         Root.ApplyState();
+        RestoreModalFocus(previous, current, closing, restoreFocus);
+        return true;
+    }
+
+    internal void RestoreModalFocus(UINode? previous, UINode? current, ModalContainerNode? closing, object? restoreFocus)
+    {
         if (current != null)
         {
             var history = current.Parent == closing ? restoreFocus : current.LastFocus;
             if (history is FocusBookmark saved)
             {
-                if (saved.TryRestore(this, current)) return true;
+                if (saved.TryRestore(this, current)) return;
                 history = null;
             }
             if (!FocusPage(current, history)) Host.ClearFocus();
@@ -239,7 +253,6 @@ public sealed class UIContext : IAsyncDisposable
                 : background != null && Host.TryFocus(null, background);
             if (!restored) ClearDepartingFocus(previous);
         }
-        return true;
     }
 
     private sealed class FocusBookmark

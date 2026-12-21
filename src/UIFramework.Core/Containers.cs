@@ -576,7 +576,7 @@ public class TabContainerNode : ContainerNode
 }
 
 /// <summary>Topmost modal owns input; this container owns its configured backdrop displays.</summary>
-public class ModalContainerNode : ContainerNode
+public partial class ModalContainerNode : ContainerNode
 {
     // The opening that owned the control can end while a newer dialog is still open or loading.
     private readonly struct ReturnFocus(object? target, ModalRecord? source)
@@ -603,21 +603,26 @@ public class ModalContainerNode : ContainerNode
     private bool _dismissPending;
     private bool _ownsInputBlock;
     public ModalBackdropMode BackdropMode { get { VerifyAccess(); return field; } private set; } = ModalBackdropMode.Shared;
-    public IUIBackdrop? CurrentBackdrop { get { VerifyAccess(); return _modals.LastOrDefault()?.Backdrop; } }
-    public IUINode? Current { get { VerifyAccess(); return CurrentNode?.Owner; } }
+    public IUIBackdrop? CurrentBackdrop { get { VerifyAccess(); return Top?.Backdrop ?? _modals.LastOrDefault()?.Backdrop; } }
+    public IUINode? Current { get { VerifyAccess(); return Top?.Instance ?? CurrentNode?.Owner; } }
     private UINode? CurrentNode => _modals.LastOrDefault()?.Node;
     internal UINode? VisibleTop
     {
         get
         {
             if (!CommittedVisible) return null;
+            if (Top != null)
+            {
+                for (int i = Openings.Count - 1; i >= 0; i--)
+                    if (Openings[i].Instance is { State: NodeState.Ready, CommittedVisible: true } view) return view;
+            }
             for (var i = _modals.Count - 1; i >= 0; i--)
                 if (_modals[i].Node is { State: NodeState.Ready, CommittedVisible: true } top) return top;
             return null;
         }
     }
-    internal object? FocusBefore(UINode modal) => ((ModalRecord)modal.Presentation!).Focus.Target;
-    internal object? BackgroundFocus => _modals.FirstOrDefault()?.Focus.Target;
+    internal object? FocusBefore(UINode modal) => modal is WindowViewBase ? Top?.PriorFocus : ((ModalRecord)modal.Presentation!).Focus.Target;
+    internal object? BackgroundFocus => Top != null ? Openings[0].PriorFocus : _modals.FirstOrDefault()?.Focus.Target;
 
     public void ConfigureBackdrop(IUIBackdropFactory factory, ModalBackdropMode mode = ModalBackdropMode.Shared)
     {
@@ -636,7 +641,7 @@ public class ModalContainerNode : ContainerNode
         {
             if (!Enum.IsDefined(typeof(ModalBackdropMode), mode)) throw new ArgumentOutOfRangeException(nameof(mode));
             if (State != NodeState.Detached) { Context.Host.VerifyAccess(); Context.VerifyMutation(); }
-            if (_modals.Count != 0 || HasPendingOperations || _backdropLocked || State is NodeState.Disposing or NodeState.Disposed)
+            if (Top != null || Outstanding != 0 || _modals.Count != 0 || HasPendingOperations || _backdropLocked || State is NodeState.Disposing or NodeState.Disposed)
                 throw new InvalidOperationException("Configure backdrops before opening modals.");
             _backdropFactory = factory; _backdropDisabled = disabled; BackdropMode = mode;
         }
@@ -671,6 +676,18 @@ public class ModalContainerNode : ContainerNode
     }
     private void UpdateBackdropInput()
     {
+        if (Top != null)
+        {
+            var current = VisibleTop;
+            foreach (var entry in Openings)
+            {
+                if (entry.Backdrop == null) continue;
+                if (BackdropMode == ModalBackdropMode.Shared && entry.Instance != current) continue;
+                entry.Backdrop.SetVisible(entry.Instance!.IsVisible);
+                entry.Backdrop.SetInteractive(entry.Instance == current && IsInteractive);
+            }
+            return;
+        }
         if (_sharedBackdrop != null)
         {
             _sharedBackdrop.SetVisible(IsVisible && _modals.Any(entry => entry.Node.IsVisible));
@@ -781,7 +798,7 @@ public class ModalContainerNode : ContainerNode
             return (T)node.Owner;
         }, cancellationToken, () =>
         {
-            if (Context.IsModalInputBlocked || (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this))
+            if (Outstanding != 0 || Top != null || Context.PendingModal != null || Context.IsModalInputBlocked || (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this))
                 throw new InvalidOperationException("Another modal container owns input or is preparing a modal operation.");
             var source = Context.InputOwnerNode?.Presentation as ModalRecord;
             if (FocusBeforeOperation != null && (source?.Node.Element is not { } scope || !Context.Host.ContainsFocus(scope, FocusBeforeOperation)))
@@ -798,7 +815,7 @@ public class ModalContainerNode : ContainerNode
         }, cancellationToken);
 
     /// <summary>Close and dispose the top modal, restoring the preceding modal if present.</summary>
-    public Task CloseCurrentAsync(bool playAnimation = true, CancellationToken cancellationToken = default) =>
+    public Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken = default) =>
         OperateAsync("CloseModal", async ct =>
         {
             if (CurrentNode == null) throw new InvalidOperationException("Cannot close an empty modal container.");

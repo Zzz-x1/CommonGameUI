@@ -27,6 +27,9 @@ public abstract class WindowRef
     internal WindowChannel? Channel;
     internal WindowViewBase? Instance;
     internal UIOperation? Closing;
+    internal DialogSession? Dialog;
+    internal IUIBackdrop? Backdrop;
+    internal object? PriorFocus;
     internal bool Published;
     internal long Order;
 
@@ -92,7 +95,7 @@ public abstract partial class ContainerNode
     }
 
     internal UIOperation<WindowRef<T>> OpenWindow<T>(string resource, Func<T> create, Action<T>? setArgs,
-        WindowInstanceMode mode, NodeCacheMode cache, CancellationToken token) where T : WindowViewBase
+        WindowInstanceMode mode, NodeCacheMode cache, CancellationToken token, DialogSession? dialog = null) where T : WindowViewBase
     {
         VerifyWindowHost();
         if (string.IsNullOrWhiteSpace(resource)) throw new ArgumentException("A resource path is required.");
@@ -111,7 +114,7 @@ public abstract partial class ContainerNode
             {
                 result.Result = (WindowRef<T>)reference;
                 setArgs?.Invoke((T)reference.Instance!);
-            }, setArgs != null);
+            }, setArgs != null) { Dialog = dialog };
         Context.Kernel.Enqueue(request, result, token);
         return result;
     }

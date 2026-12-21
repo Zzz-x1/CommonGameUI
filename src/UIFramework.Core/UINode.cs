@@ -65,7 +65,9 @@ public class UINode : IUINode
     internal bool CommittedVisible => _committedVisible && (Parent?.CommittedVisible ?? true);
     public bool IsActive { get { VerifyAccess(); return CommittedVisible && _interactive && Context.AllowsInput(this) && (Parent?.IsActive ?? true); } }
     internal int ButtonLocks;
-    public bool IsInteractive => IsVisible && IsActive && ButtonLocks == 0 && !_inputLocked && (Parent?.IsInteractive ?? true);
+    internal bool CanActivate => _interactive && CommittedVisible;
+    internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked;
+    public bool IsInteractive => IsVisible && IsActive && InputUnlocked && Context.PendingModal == null && (Parent?.IsInteractive ?? true);
     public CancellationToken Lifetime { get { VerifyAccess(); return _lifetime.Token; } }
     private int _transitionOrder;
     /// <summary>Higher values draw on top during paired transitions; equal values use the container's default.</summary>
@@ -454,9 +456,17 @@ public class UINode : IUINode
                 return Task.CompletedTask;
             });
             if (formerParent != null) await Attempt(() => formerParent.OnChildRemovedAsync(this));
+            if (this is WindowViewBase { LostModal: { } lost } && lost.Backdrop != null)
+                await Attempt(() => WindowRequest.ReleaseBackdrop(lost).AsTask());
             Cached = CacheReuse = false;
             State = NodeState.Disposed;
             _lifetime.Dispose();
+            if (this is WindowViewBase { LostModal: { } removed } view)
+            {
+                view.LostModal = null;
+                removed.Dialog?.Finish(first == null ? null : ExceptionDispatchInfo.Capture(first), null);
+                ((ModalContainerNode)formerParent!).CheckQueue();
+            }
             if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
         finally { disposalFrame.Active = false; Executing.Value = previous; }

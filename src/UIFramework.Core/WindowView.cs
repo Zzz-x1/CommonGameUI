@@ -18,7 +18,24 @@ public interface IWindowButtonGate : IWindowButton
     void Protect(bool blocked);
 }
 
-public abstract partial class PageView : UINode
+public enum DismissSource { Escape, Backdrop }
+
+public interface IInputProtection { }
+
+/// <summary>Mutual exclusion for bindings on a single page, including synchronous reentry.</summary>
+public sealed class InputGroup : IInputProtection
+{
+    internal readonly PageView Owner;
+    internal readonly List<IWindowButtonGate> Buttons = new();
+    internal bool Busy;
+
+    internal InputGroup(PageView owner)
+    {
+        Owner = owner;
+    }
+}
+
+public abstract partial class PageView : UINode, IInputProtection
 {
     private List<Action>? _unbind;
     internal WindowRequest? Preparing;
@@ -31,89 +48,115 @@ public abstract partial class PageView : UINode
         return display.GetButton(path);
     }
 
-    protected void BindClick(string path, Action callback)
+    protected InputGroup CreateInputGroup()
     {
-        BindClick(Button(path), callback);
+        if (State != NodeState.Initializing) throw new InvalidOperationException("Create input groups in OnCreate.");
+        return new InputGroup(this);
     }
 
-    protected void BindClick(string path, Func<UIOperation> callback, PageView? protect = null)
-    {
-        BindClick(Button(path), callback, protect);
-    }
-
-    protected void BindClick(string path, Func<Task> callback, PageView? protect = null)
+    protected void BindClick(string path, Action callback, IInputProtection? protect = null)
     {
         BindClick(Button(path), callback, protect);
     }
 
-    protected void BindClick(IWindowButton button, Action callback)
+    protected void BindClick(string path, Func<UIOperation> callback, IInputProtection? protect = null)
     {
-        Bind(button, callback, null, null, null);
+        BindClick(Button(path), callback, protect);
     }
 
-    protected void BindClick(IWindowButton button, Func<UIOperation> callback, PageView? protect = null)
+    protected void BindClick(string path, Func<Task> callback, IInputProtection? protect = null)
+    {
+        BindClick(Button(path), callback, protect);
+    }
+
+    protected void BindClick(IWindowButton button, Action callback, IInputProtection? protect = null)
+    {
+        Bind(button, _ => callback(), null, null, protect);
+    }
+
+    protected void BindClick(IWindowButton button, Func<UIOperation> callback, IInputProtection? protect = null)
     {
         Bind(button, null, callback, null, protect);
     }
 
-    protected void BindClick(IWindowButton button, Func<Task> callback, PageView? protect = null)
+    protected void BindClick(IWindowButton button, Func<Task> callback, IInputProtection? protect = null)
     {
-        Bind(button, null, null, callback, protect);
+        Bind(button, null, null, _ => callback(), protect);
     }
 
-    private void Bind(IWindowButton button, Action? sync, Func<UIOperation>? operation, Func<Task>? task, PageView? protect)
+    private protected void Bind(IWindowButton? button, Action<DismissSource>? sync, Func<UIOperation>? operation,
+        Func<DismissSource, Task>? task, IInputProtection? protect)
     {
-        if (State != NodeState.Initializing) throw new InvalidOperationException("Bind buttons in OnCreate.");
-        if (protect != null && protect != this) throw new ArgumentException("Protect the current page.", nameof(protect));
+        if (State != NodeState.Initializing) throw new InvalidOperationException("Bind inputs in OnCreate.");
+        var group = protect as InputGroup;
+        if (protect != null && protect != this && group?.Owner != this)
+            throw new ArgumentException("Protection must belong to this page.", nameof(protect));
+        if (button is IWindowButtonGate gate) group?.Buttons.Add(gate);
         bool pending = false;
-        void Gate(bool busy)
+
+        void Protect(IWindowButtonGate target, bool busy)
         {
-            if (protect == null)
-            {
-                if (State == NodeState.Ready) (button as IWindowButtonGate)?.Protect(busy);
-                return;
-            }
-            ButtonLocks += busy ? 1 : -1;
-            if (State == NodeState.Ready && (busy || IsInteractive)) Element?.SetInteractive(!busy);
+            try { target.Protect(busy); }
+            catch (Exception error) { Context.Report(error, "Button protection"); }
         }
 
-        void Finish(Action read)
+        void Gate(bool busy)
+        {
+            if (group != null)
+            {
+                if (State == NodeState.Ready)
+                {
+                    foreach (var target in group.Buttons)
+                        Protect(target, busy);
+                }
+            }
+            else if (protect == this)
+            {
+                ButtonLocks += busy ? 1 : -1;
+                if (State == NodeState.Ready && (busy || IsInteractive)) Element?.SetInteractive(!busy);
+            }
+            else if (button is IWindowButtonGate target && State == NodeState.Ready) Protect(target, busy);
+        }
+
+        void Finish(Action? read = null)
         {
             VerifyAccess();
-            try { read(); }
+            try { read?.Invoke(); }
             catch (OperationCanceledException) { }
-            catch (Exception error) { Context.Report(error, "Page button"); }
+            catch (Exception error) { Context.Report(error, "Page input"); }
             finally
             {
-                pending = false;
                 try { Gate(false); }
-                catch (Exception error) { Context.Report(error, "Button protection"); }
+                catch (Exception error) { Context.Report(error, "Input protection"); }
+                pending = false;
+                if (group != null) group.Busy = false;
                 Window.ReleaseCallback();
             }
         }
 
-        void Click()
+        void Invoke(DismissSource source)
         {
             VerifyAccess();
-            if (pending || State != NodeState.Ready || !IsInteractive) return;
+            if (pending || group?.Busy == true || State != NodeState.Ready || !IsInteractive) return;
+            pending = true;
+            if (group != null) group.Busy = true;
+            Window.Callbacks++;
             try
             {
+                Gate(true);
                 if (sync != null)
                 {
-                    sync();
-                    return;
+                    sync(source);
+                    Finish();
                 }
-                pending = true;
-                Window.Callbacks++;
-                Gate(true);
-                if (operation != null)
+                else if (operation != null)
                 {
                     var result = operation();
                     result.OnCompleted(() => Finish(result.GetResult));
                 }
                 else
                 {
-                    var result = task!();
+                    var result = task!(source);
                     void Done()
                     {
                         Finish(result.GetAwaiter().GetResult);
@@ -124,9 +167,20 @@ public abstract partial class PageView : UINode
             }
             catch (Exception error)
             {
-                if (pending) Finish(() => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw());
-                else Context.Report(error, "Page button");
+                if (error is not OperationCanceledException) Context.Report(error, "Page input");
+                if (pending) Finish();
             }
+        }
+
+        if (button == null)
+        {
+            if (Window.Dismiss != null) throw new InvalidOperationException("Only one dismiss binding is allowed.");
+            Window.Dismiss = Invoke;
+            return;
+        }
+        void Click()
+        {
+            Invoke(default);
         }
         button.Clicked += Click;
         (_unbind ??= new()).Add(() => button.Clicked -= Click);
@@ -191,7 +245,20 @@ public abstract partial class PageView : UINode
 public abstract class WindowViewBase : PageView
 {
     internal override WindowViewBase Window => this;
+    internal WindowRef? LostModal;
     internal int Callbacks;
+    internal Action<DismissSource>? Dismiss;
+
+    protected void BindDismiss(Action<DismissSource> callback, IInputProtection? protect = null)
+    {
+        Bind(null, callback, null, null, protect);
+    }
+
+    protected void BindDismiss(Func<DismissSource, Task> callback, IInputProtection? protect = null)
+    {
+        Bind(null, null, null, callback, protect);
+    }
+
     private bool _retired;
 
     internal ValueTask Evict()
@@ -276,7 +343,12 @@ public abstract class WindowViewBase : PageView
             {
                 var owner = opening.Channel!.Owner;
                 var wasTop = owner.Top == opening;
-                owner.RemoveOpening(opening);
+                if (owner is ModalContainerNode modal)
+                {
+                    LostModal = opening;
+                    modal.Lost(opening);
+                }
+                else owner.RemoveOpening(opening);
                 // An ordinary return already removed its entries during publication.
                 // Native loss instead needs a frame to reveal the surviving top.
                 if (wasTop && owner is StackContainerNode stack && stack.Top != null &&
@@ -294,7 +366,11 @@ public abstract class WindowView : WindowViewBase
 {
 }
 
-public abstract class WindowView<TArgs> : WindowViewBase, IParameterizedNode<TArgs>
+public abstract class WindowView<TArgs> : ParameterizedWindow<TArgs>
+{
+}
+
+public abstract class ParameterizedWindow<TArgs> : WindowViewBase, IParameterizedNode<TArgs>
 {
     private TArgs _previous = default!;
     public TArgs Parameters { get { VerifyAccess(); return field; } private set; } = default!;
