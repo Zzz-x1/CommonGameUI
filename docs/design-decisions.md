@@ -3372,6 +3372,66 @@ bool confirmed = await modals.ShowDialogAsync(Views.Confirm, message);
 
 **实现提案。** 定义使用只读的 Core 类型。通过 C# 类型约束分别处理无参、必传参数和带结果弹窗。容器直接返回 `UIOperation` 或 `UIOperation<T>`，保留当帧恢复语义。项目可以按模块组织定义，如 `Lobby.Views.Settings` 和 `Battle.Views.Settings`。同名页面可参考[现有测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/GeneratorTests.cs#L98)。
 
+#### 阶段 3 评审稿 · 背包、详情与装备对比
+
+**玩家流程。** 在背包切到材料，进入物品详情，再返回时仍停在材料。对比两件装备时可以单独隐藏、显示或关闭其中一张卡。阶段 2 已提供手写定义、单实例 Panel 的带参更新、打开引用和按钮自关。下列强类型 Stack、按引用显隐、定义选项及嵌入式 Tab 绑定是设计草案，待评审后实施。
+
+**把实例和缓存选项放在定义上。** 沿用 `Window<TView>` 和 `Window<TView, TArgs>`，在已有的资源和可选工厂参数后追加 `windowMode` 和 `cacheMode`，默认值为 `WindowInstanceMode.Single` 与 `NodeCacheMode.None`。同一容器的同一 View 类型应使用一致的实例策略。示例按 Unity 资源路径书写，Godot 项目使用自己的场景地址。
+
+```csharp
+public static class Views
+{
+    public static readonly Window<InventoryView> Inventory =
+        new("UI/Inventory", cacheMode: NodeCacheMode.KeepAlive);
+
+    public static readonly Window<ItemView, int> Item =
+        new("UI/Item");
+
+    public static readonly Window<CompareView, int> Compare =
+        new("UI/Compare", windowMode: WindowInstanceMode.Multiple);
+}
+```
+
+**项目持有并直接使用容器。** 以下各段分别由不同的用户动作触发。挂载点来自场景，Unity 使用 `RectTransform`，Godot 使用 `Control`。打开成功交付 `WindowRef<TView>`，其他切换操作交付 `UIOperation` 的完成结果。
+
+```csharp
+var pages = await ui.Root.CreateContainerAsync<StackContainerNode>("Pages", pageMount);
+var cards = await ui.Root.CreateContainerAsync<PanelContainerNode>("Cards", cardMount);
+
+var bag = await pages.PushAsync(Views.Inventory);
+await pages.PushAsync(Views.Item, 1001);
+await pages.PopToAsync(bag);
+
+var left = await cards.OpenAsync(Views.Compare, 1001);
+var right = await cards.OpenAsync(Views.Compare, 1002);
+await cards.HideAsync(left);
+await cards.ShowAsync(left);
+await cards.CloseAsync(right);
+```
+
+**返回与关闭。** 全局返回调用 `pages.PopAsync()`。已打开详情的返回按钮可直接绑定 `CloseSelfAsync`，它只在该次打开仍为栈顶时关闭。指定的 `PopToAsync(bag)` 保留背包并退出其上所有页面。若详情在提交前失败，依赖这次进入的无目标返回随之取消，避免误关背包。无参再次进入栈内已有的单实例背包，返回原引用。带参原位更新只用于 Panel，Stack 不默默改写已有历史。
+
+**嵌入式分类页。** 提议在 `OnCreate()` 里用 `BindTabs` 同步登记。示例的 `Body` 只放分类页，直接子节点名作为唯一键，选择按钮置于外面。重复名称、初选名不存在或缺失挂载点都立即报错。框架复用资源里的控件，普通分类页无需额外的 View 类。
+
+```csharp
+public sealed class InventoryView : WindowView
+{
+    protected override void OnCreate()
+    {
+        var tabs = BindTabs("Body", initial: "Equipment");
+        BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
+        BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
+        BindClick("Back", CloseSelfAsync);
+    }
+}
+```
+
+**初选与切换。** 初选随背包一起准备和提交，父页无需等待子页的正式切换操作。其他子页默认首次选择时准备。运行期调用 `SwitchAsync(name)`，通过 `CurrentName` 读取已提交的选中项，`HideAsync()` 收起内容。嵌套初选只等待实际选中的子树。选填的提前初始化放到父页显示之后，其配置写法待单独评审。
+
+**显示、关闭与缓存。** 返回背包或重新显示对比卡保留原引用和令牌，显示前补齐必要更新。返回保留分类与是否缓存无关。关闭结束本次打开，默认销毁。`KeepAlive` 只允许复用已关闭且空闲的实例，重开会获得新的引用和令牌，旧回调仍占用实例时另建。清理空闲缓存沿用容器的 `ClearCacheAsync<TView>()`。
+
+**按钮保护。** 沿用 `BindClick`，接受同步动作、`Func<UIOperation>` 和 `Func<Task>`。普通异步动作默认防止同一按钮重复触发，建议用 `BindClick("Equip", EquipAsync, protect: this)` 扩展到当前页。操作只保护相关区域，独立窗口不受牵连。允许业务回调等待自己关闭，旧回调结束不能解除新绑定的保护。
+
 #### 可选工具 · 从 View 生成窗口定义
 
 **两端的工作流。** [Unity 启动代码](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L58)集中注册页面类型、资源路径和实例策略。[Godot 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemDetailsView.cs#L12)把资源声明写在 View 上，由[生成器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Generators/UIResourceGenerator.cs#L14)收集。[Godot 启动代码](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L56)仍单独注册确认框。新版希望省去重复的类型和资源配置。
