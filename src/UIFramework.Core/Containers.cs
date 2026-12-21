@@ -5,7 +5,7 @@ public abstract class ContainerNode : UINode
     private readonly Dictionary<Type, UINode> _cache = new();
     private protected object? FocusBeforeOperation { get; private set; }
     private ContainerOperations? _operations;
-    private ContainerOperations Operations => _operations ??= new ContainerOperations(this);
+    private ContainerOperations Operations { get { VerifyAccess(); return _operations ??= new ContainerOperations(this); } }
     internal bool HasPendingOperations => _operations?.IsBusy == true;
     internal void BlockOperations(Exception failure) => Operations.Block(failure);
     internal override Task WaitForOperationsAsync() => _operations?.WhenIdle ?? Task.CompletedTask;
@@ -162,7 +162,7 @@ public abstract class ContainerNode : UINode
     private IUITransition? _childTransition;
     public IUITransition? ChildTransition
     {
-        get => _childTransition;
+        get { VerifyAccess(); return _childTransition; }
         set { try { if (State != NodeState.Detached) { Context.Host.VerifyAccess(); Context.VerifyMutation(); if (HasPendingOperations) throw new InvalidOperationException("Cannot configure a busy container."); } _childTransition = value; }
             catch (Exception ex) { ReportFailure(ex, "Configure child transition"); throw; } }
     }
@@ -390,8 +390,8 @@ public class PanelContainerNode : ContainerNode
 public class StackContainerNode : ContainerNode
 {
     private readonly List<PresentationSession> _history = new();
-    public IReadOnlyList<IUINode> History => _history.Select(entry => entry.Node.Owner).ToArray();
-    public IUINode? Current => CurrentNode?.Owner;
+    public IReadOnlyList<IUINode> History { get { VerifyAccess(); return _history.Select(entry => entry.Node.Owner).ToArray(); } }
+    public IUINode? Current { get { VerifyAccess(); return CurrentNode?.Owner; } }
     private UINode? CurrentNode => _history.LastOrDefault()?.Node;
     protected override bool IsPresented(UINode child) => ReferenceEquals(CurrentNode, child);
 
@@ -497,14 +497,15 @@ public class StackContainerNode : ContainerNode
 public class TabContainerNode : ContainerNode
 {
     private readonly Dictionary<string, UINode> _items = new(StringComparer.Ordinal);
-    public IReadOnlyDictionary<string, IUINode> Items => _items.ToDictionary(p => p.Key, p => p.Value.Owner, StringComparer.Ordinal);
-    public string? CurrentName { get; private set; }
-    public IUINode? Current => CurrentNode?.Owner;
+    public IReadOnlyDictionary<string, IUINode> Items { get { VerifyAccess(); return _items.ToDictionary(p => p.Key, p => p.Value.Owner, StringComparer.Ordinal); } }
+    public string? CurrentName { get { VerifyAccess(); return field; } private set; }
+    public IUINode? Current { get { VerifyAccess(); return CurrentNode?.Owner; } }
     private UINode? CurrentNode => CurrentName == null ? null : _items[CurrentName];
     protected override bool IsPresented(UINode child) => ReferenceEquals(CurrentNode, child);
 
     internal UINode PreparedPage(string name)
     {
+        VerifyAccess();
         return _items[name];
     }
 
@@ -597,9 +598,9 @@ public class ModalContainerNode : ContainerNode
     private bool _backdropLocked;
     private bool _dismissPending;
     private bool _ownsInputBlock;
-    public ModalBackdropMode BackdropMode { get; private set; } = ModalBackdropMode.Shared;
-    public IUIBackdrop? CurrentBackdrop => _modals.LastOrDefault()?.Backdrop;
-    public IUINode? Current => CurrentNode?.Owner;
+    public ModalBackdropMode BackdropMode { get { VerifyAccess(); return field; } private set; } = ModalBackdropMode.Shared;
+    public IUIBackdrop? CurrentBackdrop { get { VerifyAccess(); return _modals.LastOrDefault()?.Backdrop; } }
+    public IUINode? Current { get { VerifyAccess(); return CurrentNode?.Owner; } }
     private UINode? CurrentNode => _modals.LastOrDefault()?.Node;
     internal UINode? VisibleTop
     {

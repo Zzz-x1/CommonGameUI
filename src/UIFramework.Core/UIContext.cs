@@ -46,7 +46,20 @@ public sealed class UIContext : IAsyncDisposable
     }
 
     private TabKernel? _kernel;
-    internal TabKernel Kernel => _kernel ??= new TabKernel(this);
+    internal TabKernel Kernel
+    {
+        get
+        {
+            Host.VerifyAccess();
+            return _kernel ??= new TabKernel(this);
+        }
+    }
+
+    internal Task ShutdownKernelAsync()
+    {
+        Host.VerifyAccess();
+        return _kernel?.ShutdownAsync() ?? Task.CompletedTask;
+    }
 
     internal void InvalidateTab(UINode node)
     {
@@ -55,20 +68,21 @@ public sealed class UIContext : IAsyncDisposable
 
     internal void VerifyStructure()
     {
+        if (Root.State != NodeState.Ready) throw new ObjectDisposedException(nameof(UIContext));
         if (_kernel?.Stopped == true)
             throw new InvalidOperationException("Structural changes stopped after failed restoration.");
     }
 
-    public UINode Root { get; }
+    public UINode Root { get { Host.VerifyAccess(); return field; } }
     public IUIHost Host { get; }
-    public IUIResourceLoader Loader { get; }
-    public IUILog Log { get; }
-    public IUINode? InputOwner => InputOwnerNode?.Owner;
+    public IUIResourceLoader Loader { get { Host.VerifyAccess(); return field; } }
+    public IUILog Log { get { Host.VerifyAccess(); return field; } }
+    public IUINode? InputOwner { get { Host.VerifyAccess(); return InputOwnerNode?.Owner; } }
     internal UINode? InputOwnerNode { get; private set; }
     private IUITransition _defaultTransition = new InstantTransition();
     public IUITransition DefaultTransition
     {
-        get => _defaultTransition;
+        get { Host.VerifyAccess(); return _defaultTransition; }
         set
         {
             try { Host.VerifyAccess(); VerifyMutation(); _defaultTransition = value ?? throw new ArgumentNullException(nameof(value)); }
@@ -79,7 +93,7 @@ public sealed class UIContext : IAsyncDisposable
     private IUIBackdropFactory? _defaultBackdropFactory;
     public IUIBackdropFactory? DefaultBackdropFactory
     {
-        get => _defaultBackdropFactory;
+        get { Host.VerifyAccess(); return _defaultBackdropFactory; }
         set
         {
             try
@@ -456,6 +470,7 @@ public sealed class UIContext : IAsyncDisposable
 
     internal void Report(Exception exception, string context)
     {
+        Host.VerifyAccess();
         const string key = "UIFramework.Logged";
         if (exception.Data.Contains(key)) return;
         exception.Data[key] = true;
@@ -465,6 +480,7 @@ public sealed class UIContext : IAsyncDisposable
 
     internal async Task CleanupAsync(Exception primary, Func<Task> cleanup)
     {
+        Host.VerifyAccess();
         try { await cleanup(); }
         catch (Exception secondary) { Report(secondary, "Cleanup after failure"); UIFailure.AddSecondary(primary, secondary); }
     }

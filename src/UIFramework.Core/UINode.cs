@@ -35,56 +35,66 @@ public class UINode : IUINode
 
     public UINode() { Owner = this; }
     protected UINode(IUINode owner) { Owner = owner ?? throw new ArgumentNullException(nameof(owner)); }
-    public IUINode Owner { get; }
-    UINode IUINode.Node => this;
+    internal void VerifyAccess()
+    {
+        _context?.Host.VerifyAccess();
+    }
+
+    public IUINode Owner { get { VerifyAccess(); return field; } }
+    UINode IUINode.Node { get { VerifyAccess(); return this; } }
     IUINode? IUINode.Parent => Parent?.Owner;
     internal IReadOnlyList<UINode> ChildrenCore => _children;
 
-    public bool HasEntered { get; internal set; }
+    public bool HasEntered { get { VerifyAccess(); return field; } internal set; }
     internal Type? RegisteredType;
     internal NodeCacheMode CacheMode;
     internal bool Cached, CacheReuse;
     internal PresentationSession? Presentation;
     internal object? LastFocus;
-    public bool IsCached => Cached || (Parent?.IsCached ?? false);
-    public Guid Id { get; } = Guid.NewGuid();
-    public string Name { get; private set; } = "";
-    public UINode? Parent { get; private set; }
-    public IReadOnlyList<IUINode> Children => _children.Select(n => n.Owner).ToArray();
+    public bool IsCached { get { VerifyAccess(); return Cached || (Parent?.IsCached ?? false); } }
+    public Guid Id { get { VerifyAccess(); return field; } } = Guid.NewGuid();
+    public string Name { get { VerifyAccess(); return field; } private set; } = "";
+    public UINode? Parent { get { VerifyAccess(); return field; } private set; }
+    public IReadOnlyList<IUINode> Children { get { VerifyAccess(); return _children.Select(n => n.Owner).ToArray(); } }
     /// <summary>Available from attach onward, including while the node is still initializing. Null while detached.</summary>
-    public UIContext Context => _context ?? throw new InvalidOperationException("Node is not attached to a UI context.");
-    public IUIElement? Element { get; private set; }
+    public UIContext Context { get { VerifyAccess(); return _context ?? throw new InvalidOperationException("Node is not attached to a UI context."); } }
+    public IUIElement? Element { get { VerifyAccess(); return field; } private set; }
     internal UIResourceLease? ResourceLease { get; set; }
-    public NodeState State { get; private set; }
-    public bool IsVisible => _visible && (Parent?.IsVisible ?? true);
+    public NodeState State { get { VerifyAccess(); return field; } private set; }
+    public bool IsVisible { get { VerifyAccess(); return _visible && (Parent?.IsVisible ?? true); } }
     internal bool CommittedVisible => _committedVisible && (Parent?.CommittedVisible ?? true);
-    public bool IsActive => CommittedVisible && _interactive && Context.AllowsInput(this) && (Parent?.IsActive ?? true);
+    public bool IsActive { get { VerifyAccess(); return CommittedVisible && _interactive && Context.AllowsInput(this) && (Parent?.IsActive ?? true); } }
     public bool IsInteractive => IsVisible && IsActive && !_inputLocked && (Parent?.IsInteractive ?? true);
-    public CancellationToken Lifetime => _lifetime.Token;
+    public CancellationToken Lifetime { get { VerifyAccess(); return _lifetime.Token; } }
     private int _transitionOrder;
     /// <summary>Higher values draw on top during paired transitions; equal values use the container's default.</summary>
     public int TransitionOrder
     {
-        get => _transitionOrder;
+        get { VerifyAccess(); return _transitionOrder; }
         set { try { VerifyConfiguration(); _transitionOrder = value; }
             catch (Exception ex) { ReportFailure(ex, "Configure transition order"); throw; } }
     }
-    public TransitionState? TransitionState { get; private set; }
+    public TransitionState? TransitionState { get { VerifyAccess(); return field; } private set; }
     public bool IsTransitioning => TransitionState?.IsRunning == true;
     public TransitionPhase? CurrentTransitionPhase => IsTransitioning ? TransitionState!.Context.Phase : null;
     public float TransitionProgress => TransitionState?.Progress ?? 0;
-    public event Action<TransitionState>? TransitionChanged;
+    private Action<TransitionState>? _transitionChanged;
+    public event Action<TransitionState>? TransitionChanged
+    {
+        add { VerifyAccess(); _transitionChanged += value; }
+        remove { VerifyAccess(); _transitionChanged -= value; }
+    }
     internal void PublishTransition(TransitionContext context, TransitionStage stage, float progress)
     {
         var state = new TransitionState(context, stage, progress);
         TransitionState = state;
-        Context.Notify(() => TransitionChanged?.Invoke(state), $"Transition {Name} ({Id}) {stage}");
+        Context.Notify(() => _transitionChanged?.Invoke(state), $"Transition {Name} ({Id}) {stage}");
     }
     private IUITransition? _transition;
     /// <summary>Null explicitly inherits the managing container/context configuration.</summary>
     public IUITransition? Transition
     {
-        get => _transition;
+        get { VerifyAccess(); return _transition; }
         set { try { VerifyConfiguration(); _transition = value; }
             catch (Exception ex) { ReportFailure(ex, "Configure transition"); throw; } }
     }
@@ -94,7 +104,11 @@ public class UINode : IUINode
         if (this is ContainerNode { HasPendingOperations: true })
             throw new InvalidOperationException("Cannot configure a busy container.");
     }
-    public Func<CancellationToken, Task>? DismissRequested { get; set; }
+    public Func<CancellationToken, Task>? DismissRequested
+    {
+        get { VerifyAccess(); return field; }
+        set { VerifyAccess(); field = value; }
+    }
 
     protected virtual bool InitiallyVisible => false;
     protected virtual Task OnInitializeAsync(CancellationToken token) => Task.CompletedTask;
@@ -407,6 +421,7 @@ public class UINode : IUINode
             }
             await Attempt(() => { if (this is IDialogResult dialog) dialog.EndSession(); _lifetime.Cancel(); return Task.CompletedTask; });
             if (_busy != 0 && _idle != null) await _idle.Task;
+            if (this == Context.Root) await Attempt(Context.ShutdownKernelAsync);
             await Attempt(WaitForOperationsAsync);
             if (_transitionParticipants != 0) await _transitionsIdle!.Task;
             await Attempt(() =>
@@ -455,7 +470,7 @@ public class UINode : IUINode
 
 public class UINode<TArgs> : UINode, IParameterizedNode<TArgs>
 {
-    public TArgs Parameters { get; private set; } = default!;
+    public TArgs Parameters { get { VerifyAccess(); return field; } private set; } = default!;
     protected override void OnSetParameters(object? args)
     {
         if (!(args is TArgs typed)) throw new ArgumentException($"Expected parameters of type {typeof(TArgs).FullName}.", nameof(args));

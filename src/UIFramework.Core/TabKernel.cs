@@ -2,8 +2,15 @@ using System.Runtime.ExceptionServices;
 
 namespace UIFramework;
 
+// Only the adapter registers callbacks on tokens that may be cancelled by workers.
+// The supplied wake action must run on the UI thread.
+internal interface ITabCancellationHost
+{
+    CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake);
+}
+
 // Only prepared, independent embedded leaf pages participate in this first driver.
-// The host owns frame advancement. Only receipt posting crosses threads.
+// The host owns frame advancement and hands off all external signals before calling Core.
 internal sealed class TabKernel(UIContext ui)
 {
     internal enum Wait { None, Preparation, Cleanup, Cancellation }
@@ -12,8 +19,12 @@ internal sealed class TabKernel(UIContext ui)
     {
         internal void Complete(Exception? error = null)
         {
-            lock (kernel._gate)
-                kernel._incoming.Add((index, generation, wait, error));
+            kernel.Receive(index, generation, wait, error);
+        }
+
+        internal void Wake()
+        {
+            Complete();
         }
     }
 
@@ -70,7 +81,6 @@ internal sealed class TabKernel(UIContext ui)
         }
     }
 
-    private readonly object _gate = new();
     private List<(int Index, long Order, Wait Wait, Exception? Error)> _incoming = new(), _collected = new();
     private readonly List<Slot> _slots = new();
     private readonly Stack<Slot> _free = new();
@@ -83,15 +93,25 @@ internal sealed class TabKernel(UIContext ui)
     private long _order;
     private bool _running;
     private int _accepting;
-    internal bool Publishing { get; private set; }
+    private TaskCompletionSource<bool>? _shutdown;
+    internal bool Publishing { get { ui.Host.VerifyAccess(); return field; } private set; }
     private ExceptionDispatchInfo? _stop;
-    internal bool Stopped => _stop != null;
+    internal bool Stopped
+    {
+        get
+        {
+            ui.Host.VerifyAccess();
+            return _stop != null;
+        }
+    }
 
     internal UIOperation SwitchAsync(TabContainerNode tabs, string name, CancellationToken token = default,
         Action<Receipt>? prepare = null, Action<Receipt>? cleanup = null)
     {
         ui.Host.VerifyAccess();
         ui.VerifyStructure();
+        if (prepare != null && token.CanBeCanceled && ui.Host is not ITabCancellationHost)
+            throw new InvalidOperationException("Suspended cancellation requires a UI host handoff.");
         var target = tabs.PreparedPage(name);
         if (tabs.Context != ui || tabs.HasPendingOperations || tabs.Current?.Node is not { } old ||
             !Available(tabs, old, target))
@@ -99,7 +119,11 @@ internal sealed class TabKernel(UIContext ui)
 
         _accepting++;
         try { return Accept(tabs, old, target, token, prepare, cleanup); }
-        finally { _accepting--; }
+        finally
+        {
+            _accepting--;
+            if (_shutdown != null) DrainShutdown();
+        }
     }
 
     private UIOperation Accept(TabContainerNode tabs, UINode old, UINode target, CancellationToken token,
@@ -136,9 +160,6 @@ internal sealed class TabKernel(UIContext ui)
             }
         }
 
-        if (token.CanBeCanceled)
-            slot.Registration = token.Register(static state => ((Receipt)state!).Complete(),
-                new Receipt(this, slot.Index, slot.Order, Wait.Cancellation));
         if (prepare != null && slot.Failure == null && !token.IsCancellationRequested)
             BeginWait(slot, Wait.Preparation, prepare);
         Schedule(slot);
@@ -157,7 +178,15 @@ internal sealed class TabKernel(UIContext ui)
     private void BeginWait(Slot slot, Wait wait, Action<Receipt> start)
     {
         slot.Waiting = wait;
-        try { start(new Receipt(this, slot.Index, slot.Order, wait)); }
+        try
+        {
+            if (wait == Wait.Preparation && slot.Token.CanBeCanceled)
+            {
+                var wake = new Receipt(this, slot.Index, slot.Order, Wait.Cancellation);
+                slot.Registration = ((ITabCancellationHost)ui.Host).RegisterCancellation(slot.Token, wake.Wake);
+            }
+            start(new Receipt(this, slot.Index, slot.Order, wait));
+        }
         catch (Exception error)
         {
             slot.Waiting = Wait.None;
@@ -176,6 +205,7 @@ internal sealed class TabKernel(UIContext ui)
 
     internal void Invalidate(UINode node)
     {
+        ui.Host.VerifyAccess();
         if (node.Parent is TabContainerNode tabs && _queues.TryGetValue(tabs, out var queue) &&
             (queue.Head.Target == node || tabs.Current?.Node == node) && queue.Head.Waiting == Wait.Preparation)
         {
@@ -187,11 +217,13 @@ internal sealed class TabKernel(UIContext ui)
     internal void Advance(Action? refresh = null)
     {
         ui.Host.VerifyAccess();
+        if (ui.Root.State != NodeState.Ready) return;
         if (_running || _accepting != 0) throw new InvalidOperationException("Recursive frame advancement.");
         _running = true;
         try
         {
             Collect();
+            if (_shutdown != null) return;
             (_ready, _batch) = (_batch, _ready);
             if (_batch.Count != 0)
             {
@@ -204,26 +236,74 @@ internal sealed class TabKernel(UIContext ui)
                 Cleanup();
             }
             Deliver();
-            refresh?.Invoke();
+            if (ui.Root.State == NodeState.Ready) refresh?.Invoke();
         }
         finally
         {
             Publishing = false;
             _running = false;
+            if (_shutdown != null) DrainShutdown();
         }
+    }
+
+    internal Task ShutdownAsync()
+    {
+        ui.Host.VerifyAccess();
+        if (_slots.Count == _free.Count)
+        {
+            _incoming.Clear();
+            return Task.CompletedTask;
+        }
+        _shutdown ??= new TaskCompletionSource<bool>();
+        DrainShutdown();
+        return _shutdown.Task;
+    }
+
+    private void DrainShutdown()
+    {
+        if (_running || _accepting != 0) return;
+        _running = true;
+        try
+        {
+            if (_queues.Count != 0)
+            {
+                DrainQueues(ExceptionDispatchInfo.Capture(new ObjectDisposedException(nameof(UIContext))));
+                Cleanup();
+            }
+
+            // The frame pump may already have stopped. Only cleanup can still complete.
+            // A synchronous cleanup or resumed waiter can finish another pending cleanup.
+            do
+            {
+                if (_incoming.Count != 0) Collect();
+                Deliver();
+            }
+            while (_incoming.Count != 0);
+        }
+        finally { _running = false; }
+        if (_slots.Count == _free.Count) _shutdown!.TrySetResult(true);
+    }
+
+    private void Receive(int index, long generation, Wait wait, Exception? error)
+    {
+        ui.Host.VerifyAccess();
+        var slot = _slots[index];
+        var expected = wait == Wait.Cancellation ? Wait.Preparation : wait;
+        if (slot.Order != generation || slot.Waiting != expected) return;
+        _incoming.Add((index, generation, wait, error));
+        if (_shutdown != null) DrainShutdown();
     }
 
     private void Collect()
     {
-        lock (_gate)
-            (_incoming, _collected) = (_collected, _incoming);
+        (_incoming, _collected) = (_collected, _incoming);
         foreach (var item in _collected)
         {
             var slot = _slots[item.Index];
             if (slot.Order != item.Order) continue;
             if (item.Wait == Wait.Cancellation)
             {
-                if (slot.Waiting != Wait.Cleanup) Schedule(slot);
+                if (slot.Waiting == Wait.Preparation) Schedule(slot);
                 continue;
             }
             if (slot.Waiting != item.Wait) continue;
@@ -342,8 +422,11 @@ internal sealed class TabKernel(UIContext ui)
                 }
             }
         }
-        if (!Stopped) return;
+        if (_stop != null) DrainQueues(_stop);
+    }
 
+    private void DrainQueues(ExceptionDispatchInfo failure)
+    {
         // No later structural frame is needed to drain even unready queues.
         _ready.Clear();
         foreach (var queue in _queues.Values)
@@ -353,7 +436,7 @@ internal sealed class TabKernel(UIContext ui)
                 slot.Registration.Dispose();
                 slot.Runnable = false;
                 slot.Waiting = Wait.None;
-                slot.Failure ??= _stop;
+                slot.Failure ??= failure;
                 _batch.Add(slot);
             }
         }

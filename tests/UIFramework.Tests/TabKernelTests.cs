@@ -100,11 +100,81 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         internal readonly Display A = new(), B = new();
     }
 
-    private readonly TestHost host = new();
+    private sealed class ManualHost : IUIHost, ITabCancellationHost, IUILog
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _signals = new();
+        internal readonly int ThreadId = Environment.CurrentManagedThreadId;
+
+        internal readonly List<Exception> Errors = new();
+        internal Action? Reported;
+
+        public void Exception(Exception error, string context)
+        {
+            VerifyAccess();
+            Errors.Add(error);
+            Reported?.Invoke();
+        }
+
+        public void Error(string message)
+        {
+            VerifyAccess();
+            throw new InvalidOperationException(message);
+        }
+
+        public void VerifyAccess()
+        {
+            if (Environment.CurrentManagedThreadId != ThreadId)
+                throw new InvalidOperationException("Outside the host UI thread.");
+        }
+
+        public CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake)
+        {
+            VerifyAccess();
+            return token.Register(() => Post(wake));
+        }
+
+        internal void Post(Action signal)
+        {
+            _signals.Enqueue(signal);
+        }
+
+        internal int Pump()
+        {
+            VerifyAccess();
+            int count = 0;
+            while (_signals.TryDequeue(out var signal))
+            {
+                signal();
+                count++;
+            }
+            return count;
+        }
+
+        public object? CaptureFocus()
+        {
+            return null;
+        }
+
+        public bool ContainsFocus(IUIElement scope, object target)
+        {
+            return false;
+        }
+
+        public bool TryFocus(IUIElement? scope, object? target)
+        {
+            return false;
+        }
+
+        public void ClearFocus()
+        {
+        }
+    }
+
+    private readonly ManualHost adapter = new();
 
     private UIContext Create()
     {
-        return new UIContext(host, host, host);
+        return new UIContext(adapter, new TestHost(), adapter);
     }
 
     private static async Task<Pair> Bind(UIContext ui, string first = "Equipment", string next = "Materials",
@@ -167,7 +237,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         k.Advance(() => trace.Add("refresh"));
         Assert.Equal(new[] { "write Equipment Audio True", "active", "exit Materials Graphics True", "enter", "handler",
             "exit audio", "enter Graphics False", "resume True True", "resume True True", "refresh" }, trace);
-        Assert.Equal(new[] { viewError, handlerError }, host.Errors);
+        Assert.Equal(new[] { viewError, handlerError }, adapter.Errors);
         Assert.False(follow!.IsCompleted);
         k.Advance();
         Assert.Same(b.Old, b.Tabs.Current);
@@ -234,7 +304,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         Assert.Same(error, await two);
         Assert.Same(error, await Assert.ThrowsAsync<Exception>(async () => await left));
         Assert.Equal(new[] { 10, -10, -11, 12, -12 }, frames);
-        Assert.Equal(new[] { error, secondary }, host.Errors);
+        Assert.Equal(new[] { error, secondary }, adapter.Errors);
         Assert.Same(secondary, Assert.Single(UIFailure.GetSecondaryExceptions(error)));
     }
 
@@ -285,6 +355,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var cancelled = k.SwitchAsync(a.Tabs, "Materials", before.Token, r => stale = r);
         var independent = k.SwitchAsync(b.Tabs, "Graphics");
         before.Cancel();
+        Assert.Equal(1, adapter.Pump());
         k.Advance();
         await Assert.ThrowsAsync<OperationCanceledException>(async () => await cancelled);
         await independent;
@@ -310,7 +381,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         cleanup.Complete();
         k.Advance();
         await waiting;
-        Assert.Empty(host.Errors);
+        Assert.Empty(adapter.Errors);
     }
 
     [Fact]
@@ -391,7 +462,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var first = k.SwitchAsync(a.Tabs, "Materials", cleanup: _ => throw error);
         k.Advance();
         Assert.Same(error, await Assert.ThrowsAsync<Exception>(async () => await first));
-        Assert.Same(error, Assert.Single(host.Errors));
+        Assert.Same(error, Assert.Single(adapter.Errors));
         Assert.Same(a.Target, a.Tabs.Current);
         Assert.False(a.B.Input || a.Target.IsInteractive || follow!.IsCompleted);
         k.Advance();
@@ -414,7 +485,315 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         await good;
         Assert.True(a.A.Input && b.B.Input);
         Assert.Equal(0, a.B.Calls);
-        Assert.Same(error, Assert.Single(host.Errors));
+        Assert.Same(error, Assert.Single(adapter.Errors));
+    }
+
+    private static void Worker(Action action)
+    {
+        Exception? failure = null;
+        var worker = new Thread(() => failure = Record.Exception(action));
+        worker.Start();
+        worker.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public async Task WrongThreadFailsBeforeAccessEvenAfterDelivery()
+    {
+        await using var ui = Create();
+        var pair = await Bind(ui);
+        var k = ui.Kernel;
+        var tabs = pair.Tabs;
+        int calls = 0;
+        void Touch()
+        {
+            calls++;
+        }
+
+        Worker(() =>
+        {
+            Assert.Throws<InvalidOperationException>(() => { _ = ui.Kernel; });
+            Assert.Throws<InvalidOperationException>(() => { _ = ui.Root; });
+            Assert.Throws<InvalidOperationException>(() => { _ = ui.InputOwner; });
+            Assert.Throws<InvalidOperationException>(() => { _ = tabs.CurrentName; });
+            Assert.Throws<InvalidOperationException>(() => { _ = tabs.Current; });
+            Assert.Throws<InvalidOperationException>(() => { _ = tabs.Items; });
+            Assert.Throws<InvalidOperationException>(() => { _ = pair.Old.IsInteractive; });
+            Assert.Throws<InvalidOperationException>(() => { _ = pair.Target.State; });
+            Assert.Throws<InvalidOperationException>(() => { _ = pair.Target.IsVisible; });
+            Assert.Throws<InvalidOperationException>(() => { _ = tabs.SwitchAsync("Materials"); });
+            Assert.Throws<InvalidOperationException>(() => { _ = k.SwitchAsync(tabs, "Materials", prepare: _ => Touch()); });
+            Assert.Throws<InvalidOperationException>(() => { _ = tabs.DisposeAsync(); });
+            Assert.Throws<InvalidOperationException>(() => { _ = ui.DisposeAsync(); });
+        });
+        Assert.True(pair.A.Input);
+        Assert.Equal(0, pair.A.Calls + pair.B.Calls);
+        TabKernel.Receipt prepare = default, cleanup = default;
+        var op = k.SwitchAsync(tabs, "Materials", prepare: r => prepare = r, cleanup: r => cleanup = r);
+        void CheckAwaiter()
+        {
+            Assert.Throws<InvalidOperationException>(() => { _ = op.GetAwaiter(); });
+            Assert.Throws<InvalidOperationException>(() => { _ = op.IsCompleted; });
+            Assert.Throws<InvalidOperationException>(() => op.OnCompleted(Touch));
+            Assert.Contains("thread", Assert.Throws<InvalidOperationException>(op.GetResult).Message);
+            Assert.Throws<InvalidOperationException>(() => op.Finish(null));
+            Assert.Throws<InvalidOperationException>(op.Resume);
+        }
+        Worker(() =>
+        {
+            CheckAwaiter();
+            Assert.Throws<InvalidOperationException>(() => prepare.Complete());
+            Assert.Throws<InvalidOperationException>(() => k.Advance(Touch));
+        });
+        k.Advance();
+        Assert.False(op.IsCompleted);
+        Assert.Same(pair.Old, tabs.Current);
+        prepare.Complete();
+        k.Advance();
+        Worker(() => Assert.Throws<InvalidOperationException>(() => cleanup.Complete()));
+        k.Advance();
+        Assert.False(op.IsCompleted);
+        cleanup.Complete();
+        k.Advance();
+        Assert.True(op.IsCompleted);
+        Worker(CheckAwaiter);
+        await op;
+        Assert.Equal(0, calls);
+        Assert.Empty(adapter.Errors);
+    }
+
+    [Fact]
+    public async Task HostWakesSuspendedPreparationWithoutLoaderOrSynchronizationContext()
+    {
+        await using var ui = Create();
+        var pair = await Bind(ui);
+        var k = ui.Kernel;
+        using var source = new CancellationTokenSource();
+        TabKernel.Receipt loader = default;
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            int worker = 0, delivered = 0, cleanupThread = 0, resumed = 0;
+            var op = k.SwitchAsync(pair.Tabs, "Materials", source.Token, r => loader = r,
+                r =>
+                {
+                    cleanupThread = Environment.CurrentManagedThreadId;
+                    r.Complete();
+                });
+            op.OnCompleted(() =>
+            {
+                delivered = Environment.CurrentManagedThreadId;
+                resumed++;
+            });
+            k.Advance();
+            Worker(() =>
+            {
+                worker = Environment.CurrentManagedThreadId;
+                source.Cancel();
+            });
+            k.Advance();
+            Assert.False(pair.A.Input || op.IsCompleted);
+            Assert.Equal(0, cleanupThread);
+            Assert.Equal(1, adapter.Pump());
+            Assert.False(pair.A.Input);
+            k.Advance();
+            Assert.True(pair.A.Input);
+            Assert.False(op.IsCompleted);
+            k.Advance();
+            Assert.True(op.IsCompleted);
+            var cancelled = Assert.Throws<OperationCanceledException>(op.GetResult);
+            Assert.Equal(source.Token, cancelled.CancellationToken);
+            Assert.NotEqual(worker, adapter.ThreadId);
+            Assert.Equal(adapter.ThreadId, delivered);
+            Assert.Equal(adapter.ThreadId, cleanupThread);
+            output.WriteLine($"ui={adapter.ThreadId} worker={worker} cleanup={cleanupThread} delivery={delivered}");
+
+            TabKernel.Receipt retry = default;
+            var next = k.SwitchAsync(pair.Tabs, "Materials", prepare: r => retry = r);
+            Worker(() => adapter.Post(() => loader.Complete()));
+            Assert.Equal(1, adapter.Pump());
+            k.Advance();
+            Assert.False(next.IsCompleted);
+            retry.Complete();
+            k.Advance();
+            await next;
+            Assert.True(pair.B.Input);
+            var calls = pair.A.Calls + pair.B.Calls;
+            loader.Complete();
+            k.Advance();
+            Assert.Equal(calls, pair.A.Calls + pair.B.Calls);
+            Assert.Equal(1, resumed);
+            Assert.Empty(adapter.Errors);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    [Fact]
+    public async Task LastValidationReadsCancellationEvenWhenWakeIsStillAtHost()
+    {
+        await using var ui = Create();
+        var a = await Bind(ui);
+        var b = await Bind(ui, "Audio", "Graphics");
+        using var source = new CancellationTokenSource();
+        var error = new Exception();
+        var left = ui.Kernel.SwitchAsync(a.Tabs, "Materials", source.Token, r => r.Complete());
+        var right = ui.Kernel.SwitchAsync(b.Tabs, "Graphics", prepare: r => Worker(() => adapter.Post(() => r.Complete(error))));
+        Worker(source.Cancel);
+        ui.Kernel.Advance();
+        Assert.Throws<OperationCanceledException>(left.GetResult);
+        Assert.True(a.A.Input);
+        Assert.False(right.IsCompleted);
+        var next = ui.Kernel.SwitchAsync(a.Tabs, "Materials");
+        Assert.Equal(2, adapter.Pump());
+        ui.Kernel.Advance();
+        Assert.Same(error, Assert.Throws<Exception>(right.GetResult));
+        Assert.Same(error, Assert.Single(adapter.Errors));
+        await next;
+        Assert.True(a.B.Input && b.A.Input);
+    }
+
+    [Fact]
+    public async Task CancellationDuringValidationStillRemovesAnEarlierCandidate()
+    {
+        await using var ui = Create();
+        var a = await Bind(ui);
+        var b = await Bind(ui, "Audio", "Graphics");
+        using var source = new CancellationTokenSource();
+        var first = ui.Kernel.SwitchAsync(a.Tabs, "Materials", source.Token);
+        var second = ui.Kernel.SwitchAsync(b.Tabs, "Graphics");
+        await b.Target.DisposeAsync();
+        // Reporting the invalid second candidate occurs after collection and before cutoff.
+        adapter.Reported = source.Cancel;
+        ui.Kernel.Advance();
+        adapter.Reported = null;
+        Assert.Throws<OperationCanceledException>(first.GetResult);
+        Assert.Throws<ObjectDisposedException>(second.GetResult);
+        Assert.True(a.A.Input && b.A.Input);
+        Assert.Equal(0, a.B.Calls);
+    }
+
+    [Fact]
+    public async Task DisposalDrainsSuspendedAndQueuedWorkBeforeLateHostSignals()
+    {
+        var ui = Create();
+        var pair = await Bind(ui);
+        var k = ui.Kernel;
+        using var source = new CancellationTokenSource();
+        TabKernel.Receipt loader = default, cleanup = default;
+        int cleaned = 0;
+        var first = k.SwitchAsync(pair.Tabs, "Materials", source.Token, r => loader = r, r =>
+        {
+            cleaned++;
+            cleanup = r;
+        });
+        var second = k.SwitchAsync(pair.Tabs, "Equipment");
+        Worker(source.Cancel);
+        var disposal = ui.DisposeAsync();
+        Assert.False(disposal.IsCompleted);
+        Assert.Equal(1, cleaned);
+        Assert.Throws<ObjectDisposedException>(second.GetResult);
+        Assert.False(first.IsCompleted);
+        Assert.Throws<ObjectDisposedException>(() => { _ = k.SwitchAsync(pair.Tabs, "Materials"); });
+        cleanup.Complete();
+        Assert.True(disposal.IsCompletedSuccessfully);
+        await disposal;
+        Assert.Throws<ObjectDisposedException>(first.GetResult);
+        var calls = pair.A.Calls + pair.B.Calls;
+        Worker(() =>
+        {
+            adapter.Post(() => loader.Complete());
+            adapter.Post(() => cleanup.Complete());
+        });
+        Assert.Equal(3, adapter.Pump());
+        k.Advance();
+        Assert.Equal(1, cleaned);
+        Assert.Equal(calls, pair.A.Calls + pair.B.Calls);
+        Assert.Empty(adapter.Errors);
+    }
+
+    [Fact]
+    public async Task SynchronousShutdownCleanupSettlesWithoutAnotherFrame()
+    {
+        var ui = Create();
+        var pair = await Bind(ui);
+        int cleanups = 0, deliveries = 0;
+        var op = ui.Kernel.SwitchAsync(pair.Tabs, "Materials", prepare: _ => { }, cleanup: r =>
+        {
+            cleanups++;
+            r.Complete();
+        });
+        op.OnCompleted(() => deliveries++);
+        var disposal = ui.DisposeAsync();
+        Assert.True(disposal.IsCompletedSuccessfully);
+        Assert.Equal(1, cleanups);
+        Assert.Equal(1, deliveries);
+        Assert.Throws<ObjectDisposedException>(op.GetResult);
+        await disposal;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishedSwitchFinishesCleanupDuringShutdown(bool alreadyPosted)
+    {
+        var ui = Create();
+        var pair = await Bind(ui);
+        TabKernel.Receipt cleanup = default;
+        int delivered = 0;
+        var op = ui.Kernel.SwitchAsync(pair.Tabs, "Materials", cleanup: r => cleanup = r);
+        op.OnCompleted(() => delivered++);
+        ui.Kernel.Advance();
+        Assert.Same(pair.Target, pair.Tabs.Current);
+        if (alreadyPosted) cleanup.Complete();
+        Assert.False(op.IsCompleted);
+        var disposal = ui.DisposeAsync();
+        if (!alreadyPosted)
+        {
+            Assert.False(disposal.IsCompleted);
+            Assert.Throws<ObjectDisposedException>(() => { _ = ui.Kernel.SwitchAsync(pair.Tabs, "Equipment"); });
+            Worker(() => adapter.Post(() => cleanup.Complete()));
+            Assert.False(disposal.IsCompleted);
+            Assert.Equal(1, adapter.Pump());
+        }
+        Assert.True(disposal.IsCompletedSuccessfully);
+        Assert.Equal(1, delivered);
+        op.GetResult();
+        await disposal;
+        Assert.Empty(adapter.Errors);
+    }
+
+    [Fact]
+    public void MeasureHostHandoffSeparately()
+    {
+        int received = 0;
+        long posted = 0;
+        Action signal = () => received++;
+        Worker(() =>
+        {
+            adapter.Post(signal);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            adapter.Post(signal);
+            posted = GC.GetAllocatedBytesForCurrentThread() - start;
+        });
+        Assert.Equal(2, adapter.Pump());
+        using var source = new CancellationTokenSource();
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        using var registration = adapter.RegisterCancellation(source.Token, signal);
+        long registered = GC.GetAllocatedBytesForCurrentThread() - start;
+        long cancelled = 0;
+        Worker(() =>
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            source.Cancel();
+            cancelled = GC.GetAllocatedBytesForCurrentThread() - before;
+        });
+        start = GC.GetAllocatedBytesForCurrentThread();
+        var count = adapter.Pump();
+        long pumped = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(1, count);
+        Assert.Equal(3, received);
+        output.WriteLine($"host bytes post={posted} register={registered} cancel+post={cancelled} pump={pumped}");
     }
 
     [Theory]

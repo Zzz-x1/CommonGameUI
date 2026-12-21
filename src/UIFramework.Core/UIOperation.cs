@@ -6,12 +6,28 @@ namespace UIFramework;
 // UI-thread only. This is the one record a caller can retain beyond slot reuse.
 internal sealed class UIOperation : INotifyCompletion
 {
+    private readonly int _thread = Environment.CurrentManagedThreadId;
     private Action? _waiters;
     private ExceptionDispatchInfo? _failure;
-    public bool IsCompleted { get; private set; }
+    private bool _completed;
+    public bool IsCompleted
+    {
+        get
+        {
+            VerifyAccess();
+            return _completed;
+        }
+    }
+
+    private void VerifyAccess()
+    {
+        if (Environment.CurrentManagedThreadId != _thread)
+            throw new InvalidOperationException("UI operation accessed outside its UI thread.");
+    }
 
     public UIOperation GetAwaiter()
     {
+        VerifyAccess();
         return this;
     }
 
@@ -29,12 +45,14 @@ internal sealed class UIOperation : INotifyCompletion
 
     internal void Finish(ExceptionDispatchInfo? failure)
     {
+        VerifyAccess();
         _failure = failure;
-        IsCompleted = true;
+        _completed = true;
     }
 
     internal void Resume()
     {
+        VerifyAccess();
         var waiters = _waiters;
         _waiters = null;
         waiters?.Invoke();
