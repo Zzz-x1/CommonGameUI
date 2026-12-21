@@ -6,6 +6,8 @@ Use it to open, hide or close independent windows: retain inventory filters and 
 
 On a host that implements `IUIFrameHost`, define each single-instance window with a plain C# View and a resource path. Here `windows` is an attached Panel. The resource supplies the controls. No generator or MVVM package is required.
 
+The Unity and Godot adapters drive window operations automatically when you use `UI.Create`. Use a Resources prefab path on Unity or a scene path such as `res://Item.tscn` on Godot. In `OnCreate()`, call `BindClick("Close", CloseSelfAsync)` to bind a child button named Close. The root needs a Unity RectTransform or a Godot Control. No business script is required on the root.
+
 ```csharp
 public sealed class SettingsView : WindowView { }
 

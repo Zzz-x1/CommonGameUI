@@ -1,5 +1,12 @@
 namespace UIFramework;
 
+/// <summary>Native window roots observe destruction before preparing content.</summary>
+public interface IWindowElement : IUIElement
+{
+    void BindWindowLifetime(WindowViewBase view);
+    IWindowButton GetButton(string path);
+}
+
 public interface IWindowButton
 {
     event Action Clicked;
@@ -36,6 +43,12 @@ public abstract class WindowViewBase : UINode
     {
         var self = Self;
         return self.Channel!.Panel.CloseAsync(self);
+    }
+
+    protected void BindClick(string path, Func<UIOperation> callback)
+    {
+        if (Element is not IWindowElement display) throw new InvalidOperationException("Expected a native window root.");
+        BindClick(display.GetButton(path), callback);
     }
 
     protected void BindClick(IWindowButton button, Func<UIOperation> callback)
@@ -83,6 +96,7 @@ public abstract class WindowViewBase : UINode
 
     protected sealed override Task OnInitializeAsync(CancellationToken token)
     {
+        if (Element is IWindowElement display) display.BindWindowLifetime(this);
         OnCreate();
         return Task.CompletedTask;
     }

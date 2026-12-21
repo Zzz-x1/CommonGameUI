@@ -7,7 +7,7 @@ using UnityEngine.UI;
 
 namespace UIFramework.Unity
 {
-    public sealed class UIHost : IUIHost, IUILog
+    public sealed class UIHost : IUIHost, IUILog, IUIFrameHost
     {
         private readonly int _thread = Thread.CurrentThread.ManagedThreadId;
         private readonly EventSystem _events;
@@ -27,6 +27,24 @@ namespace UIFramework.Unity
                 throw new InvalidOperationException("UI access must run on Unity's main thread.");
         }
         public Task NextFrameAsync() { VerifyAccess(); return _frames.NextFrameAsync(); }
+        public event Action Frame
+        {
+            add { VerifyAccess(); _frames.Frame += value; }
+            remove { VerifyAccess(); _frames.Frame -= value; }
+        }
+
+        public void Observe(Task task, Action completed)
+        {
+            VerifyAccess();
+            task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() => _frames.Post(completed));
+        }
+
+        public CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake)
+        {
+            VerifyAccess();
+            return token.Register(() => _frames.Post(wake));
+        }
+
         public object CaptureFocus()
         {
             VerifyAccess();

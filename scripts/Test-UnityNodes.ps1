@@ -1,9 +1,14 @@
 param([string]$UnityPath = 'C:/Program Files/Unity/Hub/Editor/6000.3.24f1/Editor/Unity.exe')
 $ErrorActionPreference = 'Stop'
 $taskWorkspace = Split-Path -Parent $PSScriptRoot
-& dotnet build (Join-Path $taskWorkspace 'src/UIFramework.Core') -c Release --nologo -v quiet
+& dotnet build (Join-Path $taskWorkspace 'src/UIFramework.Core') -c Debug --nologo -v quiet
 if ($LASTEXITCODE -ne 0) { throw 'Core build failed.' }
-Copy-Item -LiteralPath (Join-Path $taskWorkspace 'src/UIFramework.Core/bin/Release/netstandard2.1/UIFramework.Core.dll') -Destination (Join-Path $taskWorkspace 'src/UIFramework.Unity/Runtime/Plugins/UIFramework.Core.dll')
+foreach ($taskFile in 'UIFramework.Core.dll', 'UIFramework.Core.pdb') {
+    $taskBuilt = Join-Path $taskWorkspace "src/UIFramework.Core/bin/Debug/netstandard2.1/$taskFile"
+    $taskPlugin = Join-Path $taskWorkspace "src/UIFramework.Unity/Runtime/Plugins/$taskFile"
+    Copy-Item -LiteralPath $taskBuilt -Destination $taskPlugin
+    if ((Get-FileHash $taskBuilt).Hash -ne (Get-FileHash $taskPlugin).Hash) { throw "Plugin mismatch: $taskFile" }
+}
 $taskProject = Join-Path $taskWorkspace 'artifacts/unity-native-tests'
 $taskTests = Join-Path $taskProject 'Assets/Tests'
 $taskPackages = Join-Path $taskProject 'Packages'
@@ -21,4 +26,4 @@ $taskResults = Join-Path $taskWorkspace 'artifacts/unity-native-results.xml'
 if ($LASTEXITCODE -ne 0) { throw "Native node tests failed; see $taskResults" }
 [xml]$taskReport = Get-Content -LiteralPath $taskResults
 $taskReport.'test-run' | Select-Object result, total, passed, failed
-if ($taskReport.'test-run'.result -ne 'Passed' -or [int]$taskReport.'test-run'.total -ne 7) { throw "Unexpected native test result; see $taskResults" }
+if ($taskReport.'test-run'.result -ne 'Passed' -or [int]$taskReport.'test-run'.total -ne 9) { throw "Unexpected native test result; see $taskResults" }

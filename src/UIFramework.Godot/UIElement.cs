@@ -4,8 +4,20 @@ using System.Runtime.CompilerServices;
 namespace UIFramework.Godot;
 
 /// <summary>Owned scene root or borrowed embedded Control. All access belongs to the scene thread.</summary>
-public sealed class UIElement : IUIElement, IUIResourceNodeProvider
+public sealed class UIElement : IWindowElement, IUIResourceNodeProvider
 {
+    private sealed class WindowButton(BaseButton button) : IWindowButton
+    {
+        public event Action Clicked
+        {
+            add { button.Pressed += value; }
+            remove
+            {
+                if (GodotObject.IsInstanceValid(button)) button.Pressed -= value;
+            }
+        }
+    }
+
     private sealed record ControlState(Control Control, Control.MouseFilterEnum Mouse, Control.FocusModeEnum Focus);
     private static readonly ConditionalWeakTable<Control, ControlState> Defaults = new();
     private readonly bool _owned;
@@ -28,6 +40,19 @@ public sealed class UIElement : IUIElement, IUIResourceNodeProvider
             Defaults.GetValue(child, c => new ControlState(c, c.MouseFilter, c.FocusMode));
     }
 
+
+    public void BindWindowLifetime(WindowViewBase view)
+    {
+        VerifyAlive();
+        LifetimeRunner.Get(Control.GetTree()).BindIntrinsic(view, Control);
+    }
+
+    public IWindowButton GetButton(string path)
+    {
+        VerifyAlive();
+        return new WindowButton(Control.GetNode<BaseButton>(path)
+            ?? throw new KeyNotFoundException($"Missing window button '{path}'."));
+    }
 
     public IUINode GetNode(Type businessType)
     {

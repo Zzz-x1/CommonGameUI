@@ -14,10 +14,11 @@ using UnityObject = UnityEngine.Object;
 
 namespace UIFramework.Tests.Unity
 {
-    public sealed class NativeNodeTests
+    public sealed partial class NativeNodeTests
     {
         private GameObject _canvas, _events;
         private UIContext _ui;
+        private TrackedLoader _loader;
         private readonly List<Exception> _errors = new List<Exception>();
         private sealed class TestLog : IUILog
         {
@@ -38,7 +39,9 @@ namespace UIFramework.Tests.Unity
             _canvas = new GameObject("Canvas", typeof(RectTransform), typeof(Canvas), typeof(UnityEngine.UI.CanvasScaler), typeof(UnityEngine.UI.GraphicRaycaster));
             _canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
             _events = new GameObject("EventSystem", typeof(EventSystem));
-            _ui = EngineUI.UI.Create(_canvas.GetComponent<Canvas>(), _events.GetComponent<EventSystem>(), logger: new TestLog(_errors));
+            _loader = new TrackedLoader();
+            _ui = EngineUI.UI.Create(_canvas.GetComponent<Canvas>(), _events.GetComponent<EventSystem>(), _loader, new TestLog(_errors));
+            _loader.Backend = new EngineUI.UIResourceLoader((EngineUI.UIHost)_ui.Host);
             var mount = new GameObject("Windows", typeof(RectTransform)); mount.transform.SetParent(_canvas.transform, false);
             var creation = _ui.Root.CreateContainerAsync<PanelContainerNode>("Windows", (RectTransform)mount.transform);
             yield return Await(creation); _windows = creation.Result;

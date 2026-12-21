@@ -4,7 +4,7 @@
 
 **最小用法。** 拿到容器引用后即可写 `await tabs.SwitchAsync("材料")`。项目可以自己组织页面和传递引用。普通 View 无需安装 MVVM、生成器或编辑器，也无需自行驱动内核。
 
-规划于 2026-12-16，基于 [`1c08d22`](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77)。架构与 API 见[设计决策第 47 节](design-decisions.md#47-内核与更新机制重写)。阶段 0 已完成纯 C# 基线回放。阶段 1 已验证内部无动画 Tab 按帧提交和[单线程边界](#阶段-1-单线程边界验证)，公开驱动尚未迁移。
+规划于 2026-12-16，基于 [`1c08d22`](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77)。架构与 API 见[设计决策第 47 节](design-decisions.md#47-内核与更新机制重写)。阶段 0 已完成纯 C# 基线回放。阶段 1 已验证内部无动画 Tab 按帧提交和[单线程边界](#阶段-1-单线程边界验证)。阶段 2 的强类型 Panel 已接入[两端基础适配](#阶段-2-两端基础适配验证)，原有容器入口尚未整体迁移。
 
 **线程边界。** 所有 UI 调用都在宿主 UI 线程执行，包括读取状态、登记等待、处理取消和读取已完成结果。外部服务可以在工作线程取数。宿主或适配器先把数据、错误或取消信号送回 UI 线程，才可调用 Core。错误线程直接调用 UI 时，在读写状态或执行回调前报错。Core 不代为切换线程。
 
@@ -188,6 +188,23 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 ```sh
 DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filter 'FullyQualifiedName~Kernel|FullyQualifiedName~LifecycleTests|FullyQualifiedName~CoreTests|FullyQualifiedName~StackLifetimeReturnTests'
+```
+
+### 阶段 2 两端基础适配验证
+
+基础包在第一次使用内核时为上下文订阅一次帧事件，根节点销毁时解绑。Unity 在 `LifetimeRunner` 处理销毁之后由 `FramePump.Update` 转交信号并推进。Godot 由 `SceneTree.ProcessFrame` 的寿命检查入口推进，异步完成通过 `CallDeferred` 交回场景线程。两端都对普通 C# View 的显示根登记寿命，并支持在 `OnCreate` 调用 `BindClick("Close", CloseSelfAsync)`。无须安装框架生成器、MVVM 或织入工具。
+
+- 全部 Core 测试在 Release 通过 299 项。重新编译并同步 Debug Core DLL 和便携 PDB，逐文件核对 SHA-256。
+- [Godot 4.7.2 .NET 样例](../tests/UIFramework.Godot.CoreTests/Main.cs)编译无警告，headless 运行通过。验证延迟加载时根控件隐藏，应用 1001 后才可见，更新到 1002 保留引用并恢复交互。点击后、外部调用加入前输入已保护。准备时销毁根控件会结束等待，迟到数据不再应用，资源只释放一次。上下文销毁无需再推进普通帧。
+- [Unity 用例](../tests/UIFramework.Unity.Tests/NativeNodeTests.TypedPanel.cs)与基础适配器使用项目锁定的 Unity 6000.3.24f1 编辑器程序集、uGUI 和测试程序集在外部编译通过。仅有原序列化字段 `preferredFocus` 的 CS0649 警告。该编辑器因缺少有效授权返回 198，未完成导入和 Play Mode。
+- 补充验证使用已授权的 Unity 2022.3.62f3 隔离工程。仅临时调整工程和包版本、uGUI 1.0.0、Test Framework 1.1.33 和 `UnityEngine.UI` 引用。相同 Core DLL、适配器及测试源码的 Play Mode 9/9 通过，含 1001 → 1002 原位更新、按钮关闭和准备中销毁。新增按钮点击后、外部关闭加入前的输入保护断言后复跑，仍为 9/9 通过。仓库仍固定 6000.3.24f1，目标版本 Play Mode 待复验。
+
+从仓库根运行。Godot 需看到 `PASS typed Panel`，超时退出不算成功。Unity 使用已授权的编辑器、PowerShell 和 Unity CLI。测试检查控件值和可见性，未对显示器输出做逐帧截图。
+
+```sh
+dotnet build tests/UIFramework.Godot.CoreTests
+godot --headless --path tests/UIFramework.Godot.CoreTests --quit-after 600
+pwsh -File scripts/Test-UnityNodes.ps1 -UnityPath "<Unity 6000.3.24f1>"
 ```
 
 ## 阶段 3 容器、页面寿命与输入保护
@@ -595,4 +612,4 @@ private async Task OpenItemAsync(string itemId)
 ## 待确认事项与验证状态
 
 - **范围与设计。** 已确认 UI 在单线程运行。已受理的定向关闭由容器负责，即使所有调用方都取消等待也继续执行，详见[关闭与取消等待](design-decisions.md#同一窗口的定向关闭与取消等待)。本次轻量化方案已获批准。本文标注为提案的内部数据布局、命名、辅助 API 和调度细节可由实现验证后调整。会改变已确认的可见行为时需重新讨论。
-- **验证状态。** 阶段 0 的旧版回放见[实测记录](#阶段-0-实测记录)。阶段 1 已验证[内部提交时序](#阶段-1-首个内部里程碑)，并通过[单线程边界验证](#阶段-1-单线程边界验证)。随后验证公开驱动、峰值开销和两端渲染顺序。生成器与织入兼容性单独验证。
+- **验证状态。** 阶段 0 的旧版回放见[实测记录](#阶段-0-实测记录)。阶段 1 已验证[内部提交时序](#阶段-1-首个内部里程碑)，并通过[单线程边界验证](#阶段-1-单线程边界验证)。阶段 2 见[两端基础适配验证](#阶段-2-两端基础适配验证)。后续验证原有容器迁移、峰值开销和两端渲染顺序。生成器与织入兼容性单独验证。

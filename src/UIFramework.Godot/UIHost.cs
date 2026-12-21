@@ -2,7 +2,7 @@ using Godot;
 
 namespace UIFramework.Godot;
 
-public sealed class UIHost : IUIHost, IUILog
+public sealed class UIHost : IUIHost, IUILog, IUIFrameHost
 {
     private readonly int _thread = System.Environment.CurrentManagedThreadId;
     private readonly Viewport _viewport;
@@ -15,6 +15,24 @@ public sealed class UIHost : IUIHost, IUILog
         if (System.Environment.CurrentManagedThreadId != _thread)
             throw new InvalidOperationException("UI access must run on the Godot scene thread; dispatch through the host before calling.");
     }
+    public event Action Frame
+    {
+        add { VerifyAccess(); _frames.Frame += value; }
+        remove { VerifyAccess(); _frames.Frame -= value; }
+    }
+
+    public void Observe(Task task, Action completed)
+    {
+        VerifyAccess();
+        task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() => Callable.From(completed).CallDeferred());
+    }
+
+    public CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake)
+    {
+        VerifyAccess();
+        return token.Register(() => Callable.From(wake).CallDeferred());
+    }
+
     public object? CaptureFocus() { VerifyAccess(); return _viewport.GuiGetFocusOwner(); }
     public bool ContainsFocus(IUIElement scope, object target)
     {

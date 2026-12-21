@@ -316,7 +316,9 @@ public sealed class WindowKernelTests
         host.Tick();
         var reference = await open;
         var view = reference.View;
+        Assert.True(view.IsInteractive);
         view.Close.Click();
+        Assert.False(view.IsInteractive);
         var joined = windows.CloseAsync(reference);
         host.Tick();
         Assert.True(joined.IsCompleted);

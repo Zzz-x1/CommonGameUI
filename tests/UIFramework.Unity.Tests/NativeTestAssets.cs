@@ -11,6 +11,13 @@ namespace UIFramework.Tests.Unity
             Window("Window", true); Window("InactiveWindow", false);
             Save(new GameObject("Dialog", typeof(RectTransform), typeof(NativeDialog)), "Dialog");
             Save(new GameObject("Parameter", typeof(RectTransform), typeof(NativeParameterWindow)), "Parameter");
+            var details = new GameObject("Item", typeof(RectTransform));
+            var close = new GameObject("Close", typeof(RectTransform), typeof(UnityEngine.UI.Button));
+            close.transform.SetParent(details.transform, false);
+            var label = new GameObject("Label", typeof(RectTransform), typeof(UnityEngine.UI.Text));
+            label.transform.SetParent(details.transform, false);
+            label.GetComponent<UnityEngine.UI.Text>().text = "stale";
+            Save(details, "Item");
             AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
         }
         private static void Window(string name, bool active)

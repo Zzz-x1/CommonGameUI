@@ -1,0 +1,10 @@
+[gd_scene format=3]
+
+[node name="Item" type="Control"]
+
+[node name="Label" type="Label" parent="."]
+text = "stale"
+
+[node name="Close" type="Button" parent="."]
+offset_top = 32.0
+text = "Close"

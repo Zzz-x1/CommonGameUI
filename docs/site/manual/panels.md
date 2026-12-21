@@ -6,6 +6,8 @@
 
 在实现了 `IUIFrameHost` 的宿主中，用普通 C# View 和资源路径定义单实例窗口。下面的 `windows` 是已挂接的 Panel。资源根提供显示控件，项目无需生成器或 MVVM。
 
+用 `UI.Create` 创建上下文时，Unity 和 Godot 会自动推进窗口操作。Unity 传入 Resources 下的 Prefab 路径，Godot 传入场景路径（如 `res://Item.tscn`）。在 `OnCreate()` 中调用 `BindClick("Close", CloseSelfAsync)` 即可连接根控件下名为 Close 的按钮。显示根应为 Unity 的 RectTransform 或 Godot 的 Control，无需挂载业务脚本。
+
 ```csharp
 public sealed class SettingsView : WindowView { }
 

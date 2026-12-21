@@ -6,8 +6,27 @@ using UnityEngine;
 
 namespace UIFramework.Unity
 {
-    public sealed class UIElement : IUIElement, IUIResourceNodeProvider
+    public sealed class UIElement : IWindowElement, IUIResourceNodeProvider
     {
+        private sealed class WindowButton : IWindowButton
+        {
+            private readonly UnityEngine.UI.Button _button;
+
+            internal WindowButton(UnityEngine.UI.Button button)
+            {
+                _button = button;
+            }
+
+            public event Action Clicked
+            {
+                add { _button.onClick.AddListener(value.Invoke); }
+                remove
+                {
+                    if (_button) _button.onClick.RemoveListener(value.Invoke);
+                }
+            }
+        }
+
         private sealed class GroupDefaults
         {
             public bool Interactive, Raycasts, IgnoreParents;
@@ -37,6 +56,21 @@ namespace UIFramework.Unity
             if (!_group) _group = rect.gameObject.AddComponent<CanvasGroup>();
             _default = Defaults.GetValue(_group, g => new GroupDefaults(g));
             foreach (var group in rect.GetComponentsInChildren<CanvasGroup>(true)) Defaults.GetValue(group, item => new GroupDefaults(item));
+        }
+
+        public void BindWindowLifetime(WindowViewBase view)
+        {
+            VerifyAlive();
+            view.BindLifetime(Rect.gameObject);
+        }
+
+        public IWindowButton GetButton(string path)
+        {
+            VerifyAlive();
+            var child = Rect.Find(path);
+            if (!child || !child.TryGetComponent<UnityEngine.UI.Button>(out var button))
+                throw new InvalidOperationException("Missing window button " + path);
+            return new WindowButton(button);
         }
 
         public IUINode GetNode(Type businessType)
