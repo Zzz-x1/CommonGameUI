@@ -4145,6 +4145,8 @@ await tabs.SwitchAsync("装备");
 
 #### 代码自定义转场的公开 API
 
+**已选用类式自定义转场。** 项目以类定义进度动画或异步播放，在实例字段中保存播放状态。拟用 `Transitions.Progress<SlideFade>()` 和 `Transitions.Async<RewardTransition>()` 声明效果。框架管理实例寿命，业务无需手写工厂。类的写法与框架是否复用实例可以分别决定。
+
 **背包图标展开。** [现有转场](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L54)根据当前进度计算两端矩形并移动图标。[播放方法](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L88)还自行等待下一帧、检查取消、累加时间和报告进度。前一部分由项目定义，后一部分可复用内核的帧调度。以下 API 名称为草案。
 
 **同时提供进度回调和异步播放接口。** 同一次切换中，图标飞行可以由内核逐帧传入进度，详情页淡入可以由项目播放器完成。每段只使用一种驱动方式，共用所属转场组的取消、失败和清理规则。Unity Timeline 和 Godot AnimationPlayer 继续由适配器接入。
@@ -4174,7 +4176,9 @@ protected override Task PlayAsync(TransitionContext context)
 
 #### 自定义转场的独立播放实例
 
-**每次播放由框架为每个自定义动画段创建独立实例。** 进度回调和异步播放使用同一规则。项目直接用成员字段保存本次控件、起止位置、临时对象和播放器引用。容器、页面和调用方可以共享效果配置。播放实例只属于当前段，直接返回、取消后重试和缓存页面重开都创建新实例。项目无需再实现[外层工厂和嵌套执行类](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L14)。
+**每个尚未完成清理的动画段独占播放实例。** 容器、页面和调用方可以共享效果配置。项目直接用成员字段保存本次控件、起止位置、临时对象和播放器引用。当前计划以每次播放新建实例为基线，项目无需再实现[外层工厂和嵌套执行类](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L14)。
+
+**复用提案，待确认。** 在同一 View 上为常用进度动画保留一个空闲实例。只在整组停写、清理成功且没有旧回调仍持有实例时复用。每次准备重新采集目标和初值，清理时解除订阅、清空本次引用。准备或清理未正确完成的实例直接丢弃。效果类型变化或实例仍被占用时另建实例。随 View 释放缓存。异步播放器先沿用每次新建的基线。验证时分开测量实例、曲线委托和逐帧采样的分配，并检查并行播放、取消重试及缓存重开。
 
 **两张对比卡同时入场。** [对比卡](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/CompareView.cs#L17)按位置选择[入场方向](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientTransitions.cs#L78)。左右卡共用效果配置时，两个播放实例的 `_card`、`_from` 和 `_to` 分别指向自己的控件与位置。左卡取消只停止并清理左卡这一组。右卡继续播放，左卡旧回执不能影响重开后的新组。
 
