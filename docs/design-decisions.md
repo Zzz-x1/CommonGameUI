@@ -2886,6 +2886,42 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 ### 47.5 结果弹窗与排队
 
+#### 阶段 4 评审稿 · Escape 与遮罩点击
+
+**已确定由 View 决定如何响应。** 玩家按 Escape 或点击弹窗外的遮罩时，View 可以提交答案、取消本次提问，或保持打开继续等待。以恢复默认设置为例，Escape 可以等同于点“否”，而误点遮罩仍保留问题。这里处理玩家输入，调用方取消、程序关闭和销毁沿用各自的生命周期规则。
+
+**接口提案。** 在 `Dialog<TArgs, TResult>` 上提供同步的 `OnDismissRequested(DismissSource source)`。来源为 `Escape` 和 `Backdrop`。建议基类默认调用 `Cancel()`。重写后直接返回即可保留弹窗。本例沿用 [Godot 确认窗](../Demo/Godot/Scripts/ConfirmView.cs) 的控件路径，示例仅展示阶段 4 的拟议用法。
+
+```csharp
+public sealed class ConfirmView : Dialog<string, bool>
+{
+    protected override void OnCreate()
+    {
+        BindClick("Center/Confirm", () => Complete(true));
+        BindClick("Center/Cancel", () => Complete(false));
+        BindClick("Center/Close", Cancel);
+    }
+
+    protected override void OnSetArgs(string message)
+    {
+        this.GetControl<Label>("Center/Pages/Text/Body").Text = message;
+    }
+
+    protected override void OnDismissRequested(DismissSource source)
+    {
+        if (source == DismissSource.Backdrop)
+            return;
+
+        if (source == DismissSource.Escape)
+            Complete(false);
+    }
+}
+```
+
+点“否”或按 Escape 得到正常结果 `false`。点关闭按钮调用 `Cancel()`，等待方在关闭和必要清理成功后收到 `OperationCanceledException`。两种操作都由框架发起关闭，无需再调用 `CloseSelfAsync()`。点击遮罩时等待继续，输入不会传给下层。
+
+**输入路由提案。** 宿主在 UI 线程统一将一次按键交给 `modals.RequestDismiss(DismissSource.Escape)`。适配器只在实际点中遮罩时传入 `Backdrop`。返回值表示该次输入是否已消费。Modal 占用输入时返回 `true`，仅向已提交且可交互的栈顶 View 投递一次。忽略、输入受保护或正在退场时仍消费输入，禁止同一事件落到下一层。首次受理答案或取消后停止投递。没有 Modal 占用输入时返回 `false`，宿主可继续处理返回操作。
+
 #### 结果弹窗的作答、排队与取消
 
 **玩家提交答案时确定结果，弹窗关闭和必要清理成功后交付。** `Complete(true)` 或 `Complete(false)` 首次被有效接受时，答案归属这一次打开。此后调用方取消等待，不再撤销答案，也不会中断必要的关闭流程。`ShowDialogAsync` 和 `EnqueueDialogAsync` 都在关闭及必要清理结束后交付答案。关闭或清理失败时，调用方收到原始异常。
