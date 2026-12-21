@@ -3180,21 +3180,19 @@ private async Task ShowRewardAsync()
 
 **原实现对照。** [当前关闭逻辑](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L35)在受理时读取实例的打开记录，可以保护[重开前已排队的请求](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/OperationQueueTests.cs#L95)。旧引用在重开后才发起的请求此前依赖[业务自行校验](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L2208)。新版在取得打开结果时就确定目标，覆盖两种时序。
 
-#### Panel 带参替换单实例窗口
+#### Panel 原位更新单实例窗口参数
 
-**用同一个 `OpenAsync` 入口替换本次打开。** 例如玩家已经打开物品 1001（A），再次调用 `windows.OpenAsync(Views.Item, 1002)` 打开物品 1002（B）。成功后得到新的 `WindowRef<ItemView>`。旧引用不能读取或关闭 B。单实例约束只允许同一 Panel 内的同一注册类型有一次已提交的打开。
+**复用当前 View。** 物品详情仍打开时，从物品 1001 切换到 1002，沿用同一实例、同一次打开和同一份 `OpenLifetime`。两次 `OpenAsync` 成功后返回的 `WindowRef<ItemView>` 指向同一个 `Self`，任一引用都能关闭当前详情。更新内容无需创建第二个 View、重播入场或调用 `OnClose()`。
 
-**调用时序提案，待评审。** 保留 A 到 B 准备成功。以可见的 A 为例，所有 View 回调都在 UI 线程执行。
+**回调及时序提案，待评审。** 保持现有调用方式。首次打开和后续更新可以在 View 内调用同一个业务方法，例如 `LoadItem(itemId)`。
 
-| 阶段 | 回调与可见状态 |
+| 玩家操作 | UI 线程上的调用顺序 |
 | --- | --- |
-| 受理 | 保护相关输入。A 仍显示，原引用和 `OpenLifetime` 仍有效。 |
-| 轮到执行 | 取另一个空闲实例或新建隐藏实例。仅新建时调用 `OnCreate()`。为 B 建立独立的 `Self` 和打开寿命，调用一次同步的 `OnOpen(1002)`，由它登记 `Prepare`。 |
-| 准备就绪 | 在 UI 线程复核 B 的身份，应用结果，完成首显准备。此时不向外暴露 B。 |
-| 提交 | 在首个可提交批次内一起移除 A、发布 B，原引用同时失效。期间没有空窗口状态。 |
-| 通知与交付 | 提交后先取消 A 的 `OpenLifetime`，再调用一次 A 的 `OnClose()`。必要清理完成后交付 B 的引用，可能跨帧。 |
+| 首次调用 `windows.OpenAsync(Views.Item, 1001)` | 新实例执行 `OnCreate()`，建立打开身份后调用 `OnOpen(1001)`。完成准备并提交首显。 |
+| 详情仍显示时调用 `windows.OpenAsync(Views.Item, 1002)` | 轮到请求执行时，在原实例上只调用 `OnArgsChanged(1002)`。完成这次 `Prepare` 和结果应用后交付原打开引用。 |
+| 通过按钮或外部引用关闭 | 关闭提交后取消 `OpenLifetime`，再调用一次 `OnClose()`。 |
 
-**成本与失败。** B 的 `OnOpen` 早于 A 的 `OnClose`，两个 View 实例会短暂共存。若直接在 A 上调用 `OnOpen(1002)`，框架无法恢复业务对控件的任意改写。准备失败或提交前取消时只清理 B，取消其已创建的令牌，不对 A 或 B 调用 `OnClose`。解除本次输入保护，A 继续可用，调用方收到原始异常或取消。提交后的通知异常沿用只记日志的规则。
+**更新失败与迟到数据。** 同一个窗口的请求按受理顺序处理。更新可以登记 `Prepare`。应用前同时核对打开身份和本次准备请求仍然有效，已取消的加载即便在同一个 `Self` 下迟到也不能覆盖新内容。更新失败或取消只结束这次请求，向调用方交付原始异常或取消，窗口仍打开。业务可把控件写入集中到加载成功后的应用函数，框架无法撤销业务已经执行的写入。
 
 #### 重复打开下层单实例
 
@@ -3210,7 +3208,7 @@ private async Task ShowRewardAsync()
 
 | 请求类型 | 受理时保留 | 轮到执行时的处理提案 |
 | --- | --- | --- |
-| 请求打开 `PushAsync`、`OpenAsync` | 注册类型、参数与受理顺序 | 根据此时已提交的历史选择创建、复用、替换、返回或报错 |
+| 请求打开 `PushAsync`、`OpenAsync` | 注册类型、参数与受理顺序 | 根据此时已提交的历史选择创建、复用、更新参数、返回或报错 |
 | `CloseAsync(self)` 关闭自己 | 保存调用方显式传入的打开身份 | 只处理这个窗口。Modal 在执行时复核顶层，不能转而关闭覆盖它的弹窗 |
 | 指定 `WindowRef` 的 `PopToAsync`、`CloseToAsync` | 本次打开的身份 | 重新定位原目标，失效时明确报错，不能改用同类型的新实例 |
 | 无目标的 `PopAsync`、`CloseCurrentAsync` | 退一层的请求，以及对前一项未决操作的依赖 | 依赖成立后按当时的顶层退一步。前一项在提交前失败或取消时，这次返回也取消 |
@@ -3445,6 +3443,7 @@ protected override void OnOpen(string message)
 | 物品详情页的情形 | 基础生命周期 | 业务效果 |
 | --- | --- | --- |
 | 首次打开 A | `OnCreate()` → `OnOpen(A)` | 绑定一次，选择 A 一次 |
+| Panel 仍打开时从 A 切到 B | [原位更新提案](#panel-原位更新单实例窗口参数)中的 `OnArgsChanged(B)` | 只更新内容，保留打开引用和令牌 |
 | 完全隐藏后恢复 | 不触发 `OnClose()`，不重新打开 | 保留本次令牌，显示前增量同步 |
 | 关闭 A 并保留缓存 | 关闭提交后通知 `OnClose()` 一次 | 本次打开的令牌取消，实例仍然存活 |
 | 空闲实例重新打开 B | 只执行 `OnOpen(B)` | 沿用固定绑定，取得本次独立的令牌 |
@@ -3486,7 +3485,7 @@ protected override void OnClose()
 
 **业务自己加载的内容。** [Godot 物品详情](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L16)目前同步读取物品和图标。若改用异步加载，且入场第一帧必须有完整详情，页面就在 `OnOpen` 中登记这次加载。
 
-**由 `View` 提供 `Prepare` 方法，内核统一托管。** 页面在同步的 `OnOpen` 中调用 `Prepare`，提供加载函数和应用结果的函数。`OnOpen` 返回后，内核继续等待本次打开登记的准备工作。全部必需内容就绪后，页面才能开始入场。普通同步页面无需创建或返回任务。
+**由 `View` 提供 `Prepare` 方法，内核统一托管。** 页面在同步的 `OnOpen` 中调用 `Prepare`，提供加载函数和应用结果的函数。`OnOpen` 返回后，内核继续等待本次打开登记的准备工作。全部必需内容就绪后，页面才能开始入场。普通同步页面无需创建或返回任务。已打开的 Panel 更新参数时，按[原位更新提案](#panel-原位更新单实例窗口参数)沿用同一套准备流程，跳过入场。
 
 ```csharp
 protected override void OnOpen(string itemId)
