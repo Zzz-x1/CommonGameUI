@@ -48,7 +48,7 @@ public partial class ItemDetailsView : EngineUI.UINode<string>
         if (App.Floating.Children.Count >= 2)
             throw new InvalidOperationException("对比最多两件装备。");
         if (App.Floating.Children.Count == 0)
-            await App.Floating.OpenAsync<CompareView>(new CompareArgs(Parameters, 0));
+            await App.Floating.OpenAsync(CompareView.Card, new CompareArgs(Parameters, 0));
         else
             await App.ModalAsync(new ModalArgs("Compare"));
         Refresh();

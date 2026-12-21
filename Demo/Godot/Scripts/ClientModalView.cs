@@ -284,7 +284,7 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
         if (Parameters.Kind == "Team")
             App.Store.SetTeam(Parameters.Id, id);
         else if (Parameters.Kind == "Compare")
-            await App.Floating.OpenAsync<CompareView>(new CompareArgs(Catalog.Items[id].Id, 1));
+            await App.Floating.OpenAsync(CompareView.Card, new CompareArgs(Catalog.Items[id].Id, 1));
         else
             App.Store.Equip(Parameters.Id, Catalog.Items[id].Id);
         await App.Modals.CloseAsync(this);

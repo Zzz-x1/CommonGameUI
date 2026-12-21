@@ -55,10 +55,9 @@ public partial class DemoApp
 
         // Actual Demo views own their controls; disposal never re-queries freed widgets.
         scene = new Control(); AddChild(scene); context = EngineUI.UI.Create(this);
-        context.Register<CompareView>("res://Scenes/Client/Compare.tscn");
         context.Register<ClientModalView>("res://Scenes/Client/Modal.tscn");
         var panels = await context.Root.CreateContainerAsync<PanelContainerNode>("ActualWindows", scene);
-        var compare = await panels.OpenAsync<CompareView>(new CompareArgs("eq0", 0), playAnimation: false);
+        var compare = (await panels.OpenAsync(CompareView.Card, new CompareArgs("eq0", 0))).View;
         var settings = await panels.OpenAsync<ClientModalView>(new ModalArgs("Settings"), playAnimation: false);
         lifetime = context.BindLifetime(scene); scene.Free(); await lifetime.Completion;
         pass(compare.State == NodeState.Disposed && settings.State == NodeState.Disposed, "actual comparison and settings views release after native scene destruction");

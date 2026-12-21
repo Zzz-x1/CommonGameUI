@@ -277,8 +277,12 @@ public partial class DemoApp : Control
             DisplayServer.WindowSetMode(Store.State.Fullscreen ? DisplayServer.WindowMode.Fullscreen : DisplayServer.WindowMode.Windowed);
     }
 
-    public Task CloseComparisonsAsync() =>
-        Task.WhenAll(Floating.Children.Reverse().Select(node => Floating.CloseAsync(node)));
+    public async Task CloseComparisonsAsync()
+    {
+        var closing = Floating.Children.Cast<CompareView>().Select(card => Floating.CloseAsync(card.Self)).ToArray();
+        foreach (var operation in closing)
+            await operation;
+    }
 
     public Task RewardAsync(string text, params RewardEntry[] rewards) => Modals.OpenAsync<RewardView>(new PresentationArgs(text, Rewards: rewards));
     public Task ModalAsync(ModalArgs args) => Modals.OpenAsync<ClientModalView>(args);

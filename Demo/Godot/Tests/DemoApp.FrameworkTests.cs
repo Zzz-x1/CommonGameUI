@@ -10,15 +10,24 @@ public partial class DemoApp
 {
     private async Task RunRetainedPartnerTestsAsync(Action<bool, string> pass)
     {
-        var firstOpen = Floating.OpenAsync<CompareView>(new CompareArgs("eq0", 0));
-        var secondOpen = Floating.OpenAsync<CompareView>(new CompareArgs("eq1", 1));
-        pass(!secondOpen.IsCompleted, "comparison requests queue during native transitions");
-        var comparisons = await Task.WhenAll(firstOpen, secondOpen);
-        var closeFirst = Floating.CloseAsync(comparisons[0]);
-        var duplicateClose = Floating.CloseAsync(comparisons[0]);
-        var closeSecond = Floating.CloseAsync(comparisons[1]);
-        await Task.WhenAll(closeFirst, duplicateClose, closeSecond);
-        pass(Floating.Children.Count == 0 && comparisons.All(node => node.State == NodeState.Disposed), "native comparison closes drain and duplicate close shares execution");
+        var firstOpen = Floating.OpenAsync(CompareView.Card, new CompareArgs("eq0", 0));
+        var secondOpen = Floating.OpenAsync(CompareView.Card, new CompareArgs("eq1", 1));
+        var first = await firstOpen;
+        var second = await secondOpen;
+        var left = first.View;
+        var right = second.View;
+        pass(left.GetRoot().GetIndex() < right.GetRoot().GetIndex(), "comparison cards follow acceptance order");
+        await Floating.HideAsync(first);
+        pass(!left.IsVisible && right.IsInteractive, "hide only one comparison");
+        await Floating.ShowAsync(first);
+        var closeFirst = Floating.CloseAsync(first);
+        var duplicateClose = Floating.CloseAsync(first);
+        var closeSecond = Floating.CloseAsync(second);
+        await closeFirst;
+        await duplicateClose;
+        await closeSecond;
+        pass(Floating.Children.Count == 0 && left.State == NodeState.Disposed && right.State == NodeState.Disposed &&
+            closeFirst == duplicateClose, "native comparison closes drain and duplicate close shares execution");
         await OpenAsync("Inventory");
         var inventory = (InventoryView)Shell.Pages.Current!;
         pass(ReferenceEquals(inventory, await Shell.Pages.PushAsync<InventoryView>()), "single inventory push reuses the current page");

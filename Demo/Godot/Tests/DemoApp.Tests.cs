@@ -98,7 +98,9 @@ public partial class DemoApp
         var failed = new ClientStore(failurePath);
         Directory.CreateDirectory(failurePath);
         var old = failed.State;
-        Throws<UnauthorizedAccessException>(() => failed.Count("login"));
+        // Replacing a directory with a file reports EISDIR on Unix and access denied on Windows.
+        if (OperatingSystem.IsWindows()) Throws<UnauthorizedAccessException>(() => failed.Count("login"));
+        else Throws<IOException>(() => failed.Count("login"));
         Pass(ReferenceEquals(old, failed.State), "failed save not published");
         var balance = model.State.Gold;
         model.Change(s => s.Gold = 0);

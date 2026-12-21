@@ -74,14 +74,6 @@ public static class ClientTransitions
         DemoApp.Instance.Store.State.FullMotion
             ? new GildedRevealTransition(2, context.Entering ? .45 : .22)
             : EngineUI.Transitions.Fade(.1));
-
-    public static IUITransition Comparison(int position) => Transitions.Select(context =>
-    {
-        var neutral = new EngineUI.TransitionFrame();
-        var away = neutral with { RelativeOffset = new Vector2(position == 0 ? -.35f : .35f, 0), Scale = Vector2.One * .85f, Alpha = 0 };
-        return EngineUI.Transitions.Simple(context.Entering ? away : neutral, context.Entering ? neutral : away,
-            DemoApp.Instance.Store.State.FullMotion ? .3 : .1, targetPath: "Card", transition: Tween.TransitionType.Back, ease: Tween.EaseType.Out);
-    });
 }
 
 public sealed class GildedRevealTransition(int style, double duration, string? targetPath = null) : IUITransition
