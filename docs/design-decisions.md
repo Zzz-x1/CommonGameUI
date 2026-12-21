@@ -2933,6 +2933,16 @@ private async Task TryCloseAsync()
 
 **验收。** 同帧以不同顺序触发关闭、返回和 Escape，或在回调中同步重入，均只发起一次确认。两个按钮继续可见时均受保护。未入组的操作只受自身和容器输入规则限制。确认窗可独立接收 Escape。选择保留修改后，原设置页可再次提问。选择放弃后只关闭一次。取消或失败后可重试。
 
+**调研记录 · 多个输入触发异步操作。** 以下对照用于评审共享保护的范围和解除时机。
+
+| 场景 | 其他框架的做法 | 对当前提案的启发 |
+| --- | --- | --- |
+| 多个按钮共用执行状态 | Unity 的 [UniRx 示例](https://github.com/neuecc/UniRx#reactivecommand-asyncreactivecommand)让不同异步命令共享可执行状态。[实现](https://github.com/neuecc/UniRx/blob/master/Assets/Plugins/UniRx/Scripts/UnityEngineBridge/ReactiveCommand.cs)先检查并占用，再调用业务代码，执行结束后释放。 | 保护放在回调入口，按钮仍能触发原生事件时也要防重入。 |
+| 连点或同时按键 | [R3](https://github.com/Cysharp/R3/blob/main/README.md#interoperability-with-asyncawait) 的 `AwaitOperation.Drop` 在异步工作期间丢弃新事件，默认的 `Sequential` 则排队。[订阅实现](https://raw.githubusercontent.com/Cysharp/R3/main/src/R3/Operators/SubscribeAwait.cs)为每个订阅创建处理对象。 | 同一组的判断必须共享。玩家选择继续编辑后，不应重放之前的第二次关闭请求。 |
+| 保护解除时仍有按钮不可用 | [Qt 的 QAction](https://doc.qt.io/qt-6/qaction.html)可由快捷键、菜单或工具栏触发。[QActionGroup](https://doc.qt.io/qt-6/qactiongroup.html#enabled-prop)恢复时保留显式禁用的动作。 | 只撤销当前组施加的限制，保留业务、页面和模态遮挡的限制。 |
+| 关闭来源与未保存的修改 | [Godot AcceptDialog](https://raw.githubusercontent.com/godotengine/godot/master/scene/gui/dialogs.cpp)将关闭快捷键、窗口关闭请求和取消按钮汇入取消处理，并安排隐藏。[Flutter Form](https://api.flutter.dev/flutter/widgets/Form/canPop.html)允许先阻止返回，再询问是否放弃修改。 | 设置页在作答前保持打开，关闭按钮和 Escape 可以调用同一业务方法。 |
+| 点击遮罩期间栈顶变化 | [React Aria 的 useOverlay](https://raw.githubusercontent.com/adobe/react-spectrum/main/packages/react-aria/src/overlays/useOverlay.ts)记录点击开始时的顶层浮窗，结束时再次核对。 | 建议补测在确认窗遮罩上按下、确认窗因其他原因退出、在设置页遮罩上松开。设置页应保持打开。 |
+
 **同步示例。** 沿用 [Godot 确认窗](../Demo/Godot/Scripts/ConfirmView.cs) 的控件路径。
 
 ```csharp
