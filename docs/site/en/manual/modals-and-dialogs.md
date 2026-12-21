@@ -1,6 +1,51 @@
 # ModalContainerNode: modals and result dialogs
 
-Use it for windows that temporarily block background input, such as purchase confirmation over product details or quit confirmation. The top modal owns input. When another modal opens, **lower modals retain their instances and remain visible**. Closing it restores input and focus to the previous modal.
+Use it for windows that temporarily block background input, such as purchase confirmation over product details or quit confirmation. The top modal owns input. When another modal opens, **lower modals retain their instances and remain visible**. Closing it restores input to the previous modal.
+
+## Typed dialogs on the UI thread
+
+Use `ShowDialogAsync` for a question that the current window must resolve, such as resetting settings. Supply a resource and a View with matching argument and result types. This example uses Godot controls and `using UIFramework.Godot;`. In Unity supply a prefab path and update its label with the Unity adapter. The typed path runs without transitions.
+
+```csharp
+public sealed class ConfirmView : Dialog<string, bool>
+{
+    protected override void OnCreate()
+    {
+        BindClick("Center/Confirm", () => Complete(true));
+        BindClick("Center/Cancel", () => Complete(false));
+        BindClick("Center/Close", Cancel);
+        BindDismiss(source =>
+        {
+            if (source == DismissSource.Escape) Complete(false);
+        });
+    }
+
+    protected override void OnSetArgs(string message)
+    {
+        this.GetControl<Godot.Label>("Center/Body").Text = message;
+    }
+}
+```
+
+```csharp
+var confirm = new UIFramework.Window<ConfirmView, string, bool>("res://Confirm.tscn");
+bool reset = await modals.ShowDialogAsync(confirm, "Restore defaults?", cancellationToken: token);
+```
+
+The first accepted answer owns this opening. Escape answers `false` here. Backdrop clicks leave the question open. `Cancel()`, closing an unanswered window or cancellation before an answer produces `OperationCanceledException` after cleanup. Later cancellation leaves an accepted answer intact. A failed close or cleanup delivers its original error. Multiple callers may await the same operation. A second direct request for the same Single question fails independently.
+
+Use `EnqueueDialogAsync` for an unrelated invitation. Each call has its own answer. Waiting requests reserve no view or input and may expire individually. Cancelling a covered question removes only that opening. The next invitation waits until the container is empty, cleanup has completed and direct waiters have resumed. A reward opened immediately by a close waiter therefore appears first.
+
+```csharp
+var answer = modals.EnqueueDialogAsync(confirm, invite.Message, cancellationToken: invite.ExpirationToken);
+bool accepted = await answer;
+```
+
+Use `var page = await modals.OpenAsync(Views.Settings)` for a regular modal. To return to a lower Single opening use `await modals.CloseToAsync(page)`. Only the top can close itself. Once a targeted close is accepted, cancelling a caller stops only that wait. Route Escape through `modals.RequestDismiss(DismissSource.Escape)` and stop processing when it returns `true`. See [input protection](input-and-focus.md).
+
+## Registered windows with transitions
+
+The remaining examples use the registered API and its own session and focus rules. Keep each open stack on one API. For a registered return, pass `playAnimation` explicitly.
 
 Use [Stack](stacks.md) for one current window with stepwise history. Combine one Modal shell with an internal Stack when you need both a backdrop and history, as shown below.
 
@@ -49,8 +94,8 @@ Settings → graphics → advanced graphics keeps lower windows visible. Back/Es
 await modals.OpenAsync<SettingsWindow>();
 await modals.OpenAsync<GraphicsWindow>();
 await modals.OpenAsync<AdvancedGraphicsWindow>();
-await modals.CloseCurrentAsync(); // AdvancedGraphics → Graphics
-await modals.CloseCurrentAsync(); // Graphics → Settings
+await modals.CloseCurrentAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await modals.CloseCurrentAsync(playAnimation: true); // Graphics → Settings
 ```
 
 Each call awaits the exit animation and release according to the cache policy, restoring input and focus to the next lower window. Closing the last modal leaves the container empty; calling this method on an empty container throws. Normal closure does not replay the lower window's entry animation.

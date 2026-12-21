@@ -256,6 +256,21 @@ node scripts/Check-Docs.mjs
 
 **验收。** 让邀请在排队时、被重连提示覆盖时、玩家作答后分别过期。核对只取消对应请求、下层单独移除、重连仍可交互及已接受答案不被撤销。原生关闭或必要清理失败返回原始错误。让上层同时关闭，确认失效邀请没有激活通知。使用 [Godot 领奖](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L331)验证同一帧恢复后紧跟的奖励窗与排队邀请顺序。
 
+### 阶段 4 无动画实现与验证
+
+[强类型弹窗](../src/UIFramework.Core/Dialogs.cs)按打开身份持有答案与取消登记，等待作答和待显示队列均不占结构队首。重复的单实例问题只拒绝新请求。队首轮到时才预留单实例。最后一个窗口关闭、必要清理完成并恢复直接等待者后，内核复核容器是否仍空闲。定向关闭受理后，取消令牌只结束这位调用者的等待。
+
+[提交前复核](../src/UIFramework.Core/WindowRequest.Modals.cs)会跳过已过期的恢复目标。[帧内核](../src/UIFramework.Core/UIKernel.Modals.cs)按最终栈顶处理激活、输入和共享或独立遮罩。被覆盖的提问可独立清理。已作答的关闭写入失败时，先回滚整批显示，再清理无法重新作答的窗口。交付保留原始异常，附加错误通过 `UIFailure.GetSecondaryExceptions` 查看。
+
+[输入绑定](../src/UIFramework.Core/WindowView.cs)支持单绑定、`CreateInputGroup()` 和 `protect: this`。两端在共享遮罩切换栈顶时清除按下记录。选择哪个原生按钮由项目页面处理。普通注册式窗口的无目标返回须显式传入 `playAnimation`。强类型 `CloseCurrentAsync()` 与 `CloseToAsync(reference)` 直接走本阶段内核。
+
+**代码快照 `7eb5750` 的验证。** 复跑命令沿用阶段 3。单独回放使用 `dotnet test tests/UIFramework.Tests -c Release --filter FullyQualifiedName~ModalKernelTests`，本机使用 `DOTNET_ROLL_FORWARD=Major`。
+
+- Release 通过 Core 349 项、MVVM 154 项、MVVM 生成器 10 项。新增[阶段 4 用例](../tests/UIFramework.Tests/ModalKernelTests.cs)29 项，覆盖同帧输入与重入、嵌套后重试、延迟清理、交易快照、队列与覆盖取消、取消截止点、重复等待、过期引用、同帧跨容器发布、原生失败、工作线程拒绝和停机。手动宿主保留一个窗口和 64 条待显示邀请，预热 128 帧后再推进 10,000 帧，当前线程分配增量为 0 字节，只加载原窗口。不含建窗、入队、回调或引擎成本。
+- Godot 4.7.2 .NET headless 的[纯 Core 原生场景](../tests/UIFramework.Godot.CoreTests/Main.Dialogs.cs)通过。隔离 Demo 客户端 165 项、寿命 19 项通过，故意触发的异常会输出日志。[领奖流程](../Demo/Godot/Tests/DemoApp.Tests.cs)验证退出确认先返回任务详情，领奖后才显示同定义的排队邀请，Esc 返回拒绝。真实场景的按钮与键盘焦点由[项目页面](../Demo/Godot/Scripts/ClientModals.cs)设置。
+- [Unity 原生测试](../tests/UIFramework.Unity.Tests/NativeNodeTests.Stage4.cs)覆盖组内互斥、业务禁用、遮罩按下与松开跨越栈顶更换、嵌套与队列。Unity 6000.3.24f1 参考程序集外部编译通过，保留既有 `preferredFocus` 字段 CS0649。目标版本缺匹配编辑器许可，未运行该版 Play Mode。Unity 2022.3.62f3 隔离 Play Mode 11/11 通过，临时副本只调整项目版本及依赖元数据。仓库仍固定 Unity 6000.3.24f1。随包 Debug Core DLL 和便携 PDB 的 SHA-256 已分别与本地构建输出比对。
+- 中英文手册与 API 更新通过 100 个 Markdown 文件、32 组双语页面的代码、链接及锚点检查。未做整站渲染、导出或原生整帧分配测量。手写强类型路径当前无转场，完整客户端及注册式示例的后续迁移另行推进。
+
 ## 阶段 5 转场与宿主调度
 
 **依赖 3、4。** 将 [转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs)与[效果声明](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Transitions.cs)分开。容器默认、页面配置、调用覆盖逐层决定一组效果，需要关联动画时显式传入 `origin`，未传时播放普通转场。保留直接返回所需的覆盖和来源身份。Tab 只提供声明顺序。并行播放的动画段各自独占实例。按 View 复用完成清理的进度动画实例，具体容量见设计决策第 47.16 节提案。

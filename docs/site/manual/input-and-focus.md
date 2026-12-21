@@ -8,6 +8,33 @@ Esc 先处理顶层弹窗，再关对比窗，再返回页面，最后确认退�
 
 异步动作默认只防止当前按钮重复触发。使用 `BindClick("Equip", EquipAsync, protect: this)` 保护当前页，其他卡片仍可操作。回调完成只解除自己的保护。UI 操作及其等待都在宿主 UI 线程上执行。后台数据交回宿主后再访问 View。
 
+## 关闭、返回和 Esc 共用一组保护
+
+在 `OnCreate` 里为需要互斥的操作创建同一个 `InputGroup`。示例中的 `_modals`、`Views.Confirm` 和草稿标记 `_dirty` 由项目提供。
+
+```csharp
+protected override void OnCreate()
+{
+    var leave = CreateInputGroup();
+    BindClick("Panel/Close", TryCloseAsync, protect: leave);
+    BindClick("Panel/Back", TryCloseAsync, protect: leave);
+    BindDismiss(source => source == DismissSource.Escape
+        ? TryCloseAsync() : Task.CompletedTask, protect: leave);
+}
+
+private async Task TryCloseAsync()
+{
+    var lifetime = OpenLifetime;
+    if (_dirty && !await _modals.ShowDialogAsync(Views.Confirm, "Discard changes?", lifetime))
+        return;
+    if (!lifetime.IsCancellationRequested) await CloseSelfAsync();
+}
+```
+
+业务回调开始前就占用该组。重复输入被消费，事后不会重放。同步返回、异步成功、取消或失败都只解除本次保护。框架记录回调失败，保留业务禁用状态。整页保护传 `protect: this`，省略时每个绑定独立保护。强类型 Modal 只向可交互的栈顶投递 `DismissSource.Escape` 或 `DismissSource.Backdrop`。在遮罩上按下后若栈顶发生变化，松开不会误关新栈顶。项目可在 `OnActivated` 中选择原生焦点。
+
+下面的导航示例使用注册式窗口。
+
 ## 用法
 
 这是项目返回规则。容器负责自己的输入锁；挂载外的按钮和全局按键由外壳控制。

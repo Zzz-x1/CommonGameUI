@@ -196,6 +196,23 @@ Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = 
 
 Layered modals; lower windows remain visible and only the top receives input. See the [Modal guide](../manual/modals-and-dialogs.md) for single-window menu history and result waiting.
 
+**Typed windows**
+
+```csharp
+UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default)
+UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default)
+UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default)
+UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default)
+UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default)
+UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default)
+UIOperation CloseCurrentAsync(CancellationToken cancellationToken = default)
+bool RequestDismiss(DismissSource source)
+```
+
+Use `Dialog<TArgs, TResult>` for a required argument. A fixed question may derive from `Dialog<TResult>` and use `Window<T, ValueTuple, TResult>` with the argument-free overloads. `BindDismiss` accepts `Action<DismissSource>` or `Func<DismissSource, Task>`. Both it and `BindClick` accept a group from `CreateInputGroup()` or the current page as `protect`.
+
+**Registered windows**
+
 ```csharp
 IUINode? Current { get; }
 ModalBackdropMode BackdropMode { get; }
@@ -207,7 +224,7 @@ Task<bool> RequestDismissAsync(CancellationToken token = default)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
 Task CloseToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task CloseCurrentAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
+Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken = default)
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 

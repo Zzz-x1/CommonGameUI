@@ -2888,6 +2888,8 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 #### 阶段 4 · Escape、遮罩与关闭按钮
 
+**已落地的强类型路径。** [弹窗定义与会话](../src/UIFramework.Core/Dialogs.cs)使用 `Window<TView, TArgs, TResult>` 和 `Dialog<TArgs, TResult>`。固定问题可用 `Dialog<TResult>` 和 `Window<TView, ValueTuple, TResult>`，调用时省略参数。[显示与交付](../src/UIFramework.Core/UIKernel.Modals.cs)复用现有 UI 线程帧内核。`CloseCurrentAsync()` 操作强类型历史。注册式窗口显式传 `playAnimation`，仍沿用原有转场、焦点与会话规则。同一已打开的栈使用同一套接口。
+
 **已确定由 View 决定如何响应。** 玩家按 Escape 或点击弹窗外的遮罩时，View 可以提交答案、取消本次提问，或保持打开继续等待。以恢复默认设置为例，Escape 可以等同于点“否”，而误点遮罩仍保留问题。这里处理玩家输入，调用方取消、程序关闭和销毁沿用各自的生命周期规则。
 
 **已选用 `BindDismiss`。** View 在 `OnCreate` 绑定同步或返回 `Task` 的处理方法。回调可直接返回以保留窗口，也可等待嵌套确认。框架负责观察任务。
@@ -2971,7 +2973,7 @@ public sealed class ConfirmView : Dialog<string, bool>
 
 点“否”或按 Escape 得到正常结果 `false`。点关闭按钮调用 `Cancel()`，等待方在关闭和必要清理成功后收到 `OperationCanceledException`。两种操作都由框架发起关闭，无需再调用 `CloseSelfAsync()`。点击遮罩时等待继续，输入不会传给下层。
 
-**输入路由提案。** 宿主在 UI 线程统一将一次按键交给 `modals.RequestDismiss(DismissSource.Escape)`。适配器只在实际点中遮罩时传入 `Backdrop`。返回值表示该次输入是否已消费。Modal 占用输入时返回 `true`，仅向已提交且可交互的栈顶 View 投递一次。忽略、输入受保护或正在退场时仍消费输入，禁止同一事件落到下一层。首次受理答案或取消后停止投递。没有 Modal 占用输入时返回 `false`，宿主可继续处理返回操作。
+**输入路由。** 宿主在 UI 线程统一将一次按键交给 `modals.RequestDismiss(DismissSource.Escape)`。适配器只在实际点中遮罩时传入 `Backdrop`。返回值表示该次输入是否已消费。Modal 占用输入时返回 `true`，仅向已提交且可交互的栈顶 View 投递一次。忽略、输入受保护或正在退场时仍消费输入，禁止同一事件落到下一层。首次受理答案或取消后停止投递。没有 Modal 占用输入时返回 `false`，宿主可继续处理返回操作。
 
 #### 结果弹窗的作答、排队与取消
 
@@ -2988,7 +2990,7 @@ public sealed class ConfirmView : Dialog<string, bool>
 | 已接受答案，关闭或必要清理失败 | 传播原始异常，保留后续清理错误 |
 | 弹窗已经重开，旧答案才送达 | 旧结果只交给上次的等待者，新弹窗继续等待自己的答案 |
 
-**实现提案。** 每次打开分别记录是否已作答、答案和关闭任务。内核以接受答案和受理取消的先后为准，避免由异步回调先后决定结果。首次接受后停止接收输入，只发起或加入一次关闭。既有[取消优先规则](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L1161)随重写替换。[等待答案](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L1010)和[启动关闭](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L916)两处都要遵循同一规则。
+**答案归属。** 每次打开分别记录是否已作答、答案和关闭任务。内核以接受答案和受理取消的先后为准，避免由异步回调先后决定结果。首次接受后停止接收输入，只发起或加入一次关闭。既有[取消优先规则](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L1161)随重写替换。[等待答案](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L1010)和[启动关闭](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L916)两处都要遵循同一规则。
 
 **Modal 提供两种提问方式。** `ShowDialogAsync` 可直接发起嵌套确认，默认拒绝重复的单实例提问。`EnqueueDialogAsync` 等同一个 Modal 容器空闲后再显示。两者使用同一份强类型窗口定义，每次调用返回独立的 `UIOperation<TResult>`。
 
@@ -3017,7 +3019,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 
 **调度边界。** 等待显示的提问不占用 Modal 结构操作队首，不预占单实例，不创建 View 或 VM，不获取输入保护。排队期间取消只移除本条。容器中仍有窗口、正在打开窗口或仍有在先的结构操作时，队首继续等待。前一项完成关闭及必要清理并交付结果后，才可显示下一项。当前弹窗需要玩家作答才能关闭时，使用 `ShowDialogAsync` 发起嵌套确认，避免等待排在自己关闭之后的请求。
 
-**实现提案。** 按需创建待显示队列。容器状态变化、操作交付和排队取消只标记需复核的容器，避免每帧遍历等待中的请求。轮到队首时复核容器、目标和取消令牌，实际启动打开时才预留单实例。每次最多启动一个有效请求。前项失败时向原调用方交付原始异常，只有窗口安全退出且容器可用时才能继续。
+**待显示队列。** 按需创建待显示队列。容器状态变化、操作交付和排队取消只标记需复核的容器，避免每帧遍历等待中的请求。轮到队首时复核容器、目标和取消令牌，实际启动打开时才预留单实例。每次最多启动一个有效请求。前项失败时向原调用方交付原始异常，只有窗口安全退出且容器可用时才能继续。
 
 **被独立弹窗覆盖的结果弹窗在作答前取消，下一次安全提交只移除该弹窗。** 例如甲的组队邀请被重连提示覆盖时过期。受理取消后甲不再接受作答。内核按甲的打开身份移除它，保留上层弹窗及其输入、遮罩和结果。甲完成关闭通知和必要清理后交付取消，无需等待重连结束。此规则限于内核处理结果请求取消，业务调用 `CloseAsync(self)` 仍需通过栈顶校验。
 
@@ -3028,7 +3030,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 | 甲的必要清理完成 | 本次结果以取消结束，不返回 `false` | 可以继续显示 |
 | 此后重连关闭 | 不再成为返回目标 | 直接回到仍然有效的下层界面 |
 
-**提交冲突处理提案。** [现有取消清理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L910)可能进入[仅允许关闭栈顶的路径](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L781)。建议在内核按原打开记录处理取消。若上层也在关闭且尚未通过最终复核，重新核对恢复目标，跳过甲。已含甲的批量关闭共用一次移除和清理。若批量关闭撤销，甲的取消仍然有效。已越过截止点的批次不重写，后到的取消进入下一次安全提交。参考[批量返回用例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerReturnTests.cs#L190)。
+**提交冲突处理。** [现有取消清理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L910)可能进入[仅允许关闭栈顶的路径](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L781)。强类型内核按原打开记录处理取消。若上层也在关闭且尚未通过最终复核，重新核对恢复目标，跳过甲。已含甲的批量关闭共用一次移除和清理。若批量关闭撤销，甲的取消仍然有效。已越过截止点的批次不重写，后到的取消进入下一次安全提交。参考[批量返回用例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerReturnTests.cs#L190)。
 
 **嵌套确认和排队请求的区别。** [Unity 设置页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L112)在 Modal 中，玩家点击[恢复默认设置](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/SettingsView.cs#L26)时，`ShowDialogAsync` 可以在设置上方发起确认。后台用 `EnqueueDialogAsync` 提交的邀请继续等待。两者即使都使用 `Views.Confirm`，尚未显示的邀请也不占用该定义。
 
@@ -3041,7 +3043,9 @@ bool accepted = await modals.EnqueueDialogAsync(
 | 容器空闲，队首请求仍有效 | 只启动队首，其余按顺序等待 |
 | 轮到之前邀请过期 | 只取消这条邀请，不生成玩家答复 |
 
-**空闲检查时点提案。** [Unity 购买页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L133)本身是弹窗，[购买确认结束](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L38)时它仍在栈内。[Godot 任务领奖](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L331)则先关任务详情，再在[同一个 Modal 容器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L283)打开奖励。若任务详情是最后一层，两个操作之间栈会短暂为空。建议先交付关闭结果，让本批直接等待者恢复到下一次挂起或返回，再复核排队请求。直接发起的奖励请求优先准备，已完成结构提交的帧不再提交第二次。若业务另行等待网络，框架不为尚未发起的奖励请求预留容器。
+**空闲检查时点。** [Unity 购买页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L133)本身是弹窗，[购买确认结束](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L38)时它仍在栈内。[Godot 任务领奖](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L331)则先关任务详情，再在[同一个 Modal 容器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L283)打开奖励。若任务详情是最后一层，两个操作之间栈会短暂为空。强类型路径先交付关闭结果，让本批直接等待者恢复到下一次挂起或返回，再复核排队请求。直接发起的奖励请求优先准备，已完成结构提交的帧不再提交第二次。若业务另行等待网络，框架不为尚未发起的奖励请求预留容器。
+
+[Godot 任务与成就](../Demo/Godot/Scripts/ClientModals.cs)的 `GoalDetails.ClaimAsync` 直接等待 `CloseSelfAsync()` 后打开奖励。同一容器中的退出确认使用 `ShowDialogAsync`，测试模拟到达的邀请使用 `EnqueueDialogAsync`。这两个问题共用 `ClientQuestion` 定义。页面在 `OnActivated` 中选择原生按钮。
 
 **其他项目如何判断重复请求。** 以下是公开源码中的不同做法。它们适用的对象不同，无法据此推断哪一种占多数。
 
@@ -3391,7 +3395,7 @@ private async Task SaveAndCloseAsync()
 
 **默认仅保护当前按钮，允许配置范围。** 框架在进入异步回调前保护触发按钮，回调结束前禁止同一绑定再次触发，不把重复点击排队。项目可将范围扩展到相关控件或整个页面。纯同步事件不延长保护。
 
-**阶段 4 的保护范围。** `BindClick` 和 `BindDismiss` 沿用 `protect` 参数。省略时各绑定独立保护，传入 `CreateInputGroup()` 创建的同一组时仅这些绑定互斥，传入 `this` 时保护当前页。示例见第 47.5 节设置页的关闭与返回。
+**阶段 4 已实现的保护范围。** `BindClick` 和 `BindDismiss` 沿用 `protect` 参数。省略时各绑定独立保护，传入 `CreateInputGroup()` 创建的同一组时仅这些绑定互斥，传入 `this` 时保护当前页。示例见第 47.5 节设置页的关闭与返回。
 
 **场景。** [登录页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L67)等资源时，默认保护“继续旅程”按钮即可阻止重复进入。[角色培养](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/HeroView.cs#L37)先扣除资源，再播放战力变化并显示结果。如果培养和换装需要互斥，可将相关按钮放在同一保护范围内。
 
@@ -3459,7 +3463,7 @@ bool confirmed = await modals.ShowDialogAsync(Views.Confirm, message);
 | `modals.ShowDialogAsync(Views.Confirm, message)` | `string` 文案 | `bool` 答案，关闭与必要清理成功后交付 |
 | `modals.EnqueueDialogAsync(Views.Confirm, message)` | `string` 文案 | 独立的 `bool` 答案，容器空闲且轮到本次提问时才显示 |
 
-**实现提案。** 定义使用只读的 Core 类型。通过 C# 类型约束分别处理无参、必传参数和带结果弹窗。容器直接返回 `UIOperation` 或 `UIOperation<T>`，保留当帧恢复语义。项目可以按模块组织定义，如 `Lobby.Views.Settings` 和 `Battle.Views.Settings`。同名页面可参考[现有测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/GeneratorTests.cs#L98)。
+**强类型调用。** 定义使用只读的 Core 类型。通过 C# 类型约束分别处理无参、必传参数和带结果弹窗。容器直接返回 `UIOperation` 或 `UIOperation<T>`，保留当帧恢复语义。项目可以按模块组织定义，如 `Lobby.Views.Settings` 和 `Battle.Views.Settings`。同名页面可参考[现有测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/GeneratorTests.cs#L98)。
 
 #### 阶段 3 · 背包、详情与装备对比
 

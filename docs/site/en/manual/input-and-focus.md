@@ -8,6 +8,33 @@ Bind once in `OnCreate`. Use `BindClick("Sort", Sort)` for a synchronous action 
 
 By default an asynchronous action blocks repeats on its own button. To protect the whole page, bind `BindClick("Equip", EquipAsync, protect: this)`. A separate card remains interactive. A completed callback releases only its own protection. Keep all UI access and UI operation awaits on the host UI thread. Return background data through the host before touching a View.
 
+## Share a gate across Close, Back and Escape
+
+Create one `InputGroup` per set of mutually exclusive actions in `OnCreate`. The example assumes the project supplies `_modals`, `Views.Confirm` and the draft flag `_dirty`.
+
+```csharp
+protected override void OnCreate()
+{
+    var leave = CreateInputGroup();
+    BindClick("Panel/Close", TryCloseAsync, protect: leave);
+    BindClick("Panel/Back", TryCloseAsync, protect: leave);
+    BindDismiss(source => source == DismissSource.Escape
+        ? TryCloseAsync() : Task.CompletedTask, protect: leave);
+}
+
+private async Task TryCloseAsync()
+{
+    var lifetime = OpenLifetime;
+    if (_dirty && !await _modals.ShowDialogAsync(Views.Confirm, "Discard changes?", lifetime))
+        return;
+    if (!lifetime.IsCancellationRequested) await CloseSelfAsync();
+}
+```
+
+The group blocks before entering the callback. Repeated input is consumed without replay. Synchronous return, success, cancellation and failure release only this gate. The framework logs callback failures and preserves business-disabled buttons. Use `protect: this` for the entire page or omit `protect` for independent bindings. A typed modal receives `DismissSource.Escape` or `DismissSource.Backdrop` only on the interactive top. A press and release across different tops never dismisses the new top. Choose native focus in `OnActivated` when needed.
+
+The following navigation example uses registered windows.
+
 ## Usage
 
 This return policy belongs to the project. Containers own their input locks; the shell gates external buttons and global keys.

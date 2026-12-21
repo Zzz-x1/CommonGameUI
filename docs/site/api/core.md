@@ -196,6 +196,23 @@ Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = 
 
 叠层弹窗；下层保持可见，只有顶层接受输入。单窗口多级菜单与结果等待见 [Modal 指南](../manual/modals-and-dialogs.md)。
 
+**强类型窗口**
+
+```csharp
+UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default)
+UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default)
+UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default)
+UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default)
+UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default)
+UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default)
+UIOperation CloseCurrentAsync(CancellationToken cancellationToken = default)
+bool RequestDismiss(DismissSource source)
+```
+
+必传参数使用 `Dialog<TArgs, TResult>`。固定问题可继承 `Dialog<TResult>`，使用 `Window<T, ValueTuple, TResult>` 定义并调用无参重载。`BindDismiss` 接受 `Action<DismissSource>` 或 `Func<DismissSource, Task>`。它与 `BindClick` 都可将 `CreateInputGroup()` 的返回值或当前页传给 `protect`。
+
+**注册式窗口**
+
 ```csharp
 IUINode? Current { get; }
 ModalBackdropMode BackdropMode { get; }
@@ -207,7 +224,7 @@ Task<bool> RequestDismissAsync(CancellationToken token = default)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
 Task CloseToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task CloseCurrentAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
+Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken = default)
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 

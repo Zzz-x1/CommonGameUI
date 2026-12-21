@@ -1,6 +1,51 @@
 # ModalContainerNode：模态与结果弹窗
 
-用于暂时阻止背景操作的窗口，例如商品详情上的购买确认、退出确认。顶层弹窗获得输入；打开新弹窗时，**下层弹窗保留实例并保持可见**，关闭后恢复其交互和焦点。
+用于暂时阻止背景操作的窗口，例如商品详情上的购买确认、退出确认。顶层弹窗获得输入；打开新弹窗时，**下层弹窗保留实例并保持可见**，关闭后恢复其交互。
+
+## UI 线程上的强类型弹窗
+
+设置页需要当场确认是否恢复默认值时，用 `ShowDialogAsync`。窗口定义、参数和结果类型应与 View 一致。下面使用 Godot 控件并引入 `using UIFramework.Godot;`。Unity 项目改用预制体地址及对应的文本控件。强类型路径当前不播放转场。
+
+```csharp
+public sealed class ConfirmView : Dialog<string, bool>
+{
+    protected override void OnCreate()
+    {
+        BindClick("Center/Confirm", () => Complete(true));
+        BindClick("Center/Cancel", () => Complete(false));
+        BindClick("Center/Close", Cancel);
+        BindDismiss(source =>
+        {
+            if (source == DismissSource.Escape) Complete(false);
+        });
+    }
+
+    protected override void OnSetArgs(string message)
+    {
+        this.GetControl<Godot.Label>("Center/Body").Text = message;
+    }
+}
+```
+
+```csharp
+var confirm = new UIFramework.Window<ConfirmView, string, bool>("res://Confirm.tscn");
+bool reset = await modals.ShowDialogAsync(confirm, "Restore defaults?", cancellationToken: token);
+```
+
+首次受理的答案属于本次打开。示例中 Esc 返回正常结果 `false`，点击遮罩继续等待。`Cancel()`、未作答就关闭或作答前取消都会在清理后以 `OperationCanceledException` 结束。作答后取消不会撤销答案。关闭或清理失败时交付原始异常。同一个操作可重复等待。重复直接发起同一单实例问题时，只拒绝新请求。
+
+独立邀请用 `EnqueueDialogAsync`，每次调用独享答案。尚未显示的请求不创建窗口，不占输入，可分别过期。已显示的邀请在被覆盖时取消，单独移除该层。容器清空、清理结束并恢复直接等待者后才复核队首。因此详情关闭后直接打开奖励，奖励会先于排队邀请出现。
+
+```csharp
+var answer = modals.EnqueueDialogAsync(confirm, invite.Message, cancellationToken: invite.ExpirationToken);
+bool accepted = await answer;
+```
+
+普通弹窗使用 `var page = await modals.OpenAsync(Views.Settings)`。返回下层单实例须明确调用 `await modals.CloseToAsync(page)`。只有栈顶可以自关。定向关闭受理后，取消令牌只结束调用者本人的等待。宿主将 Esc 交给 `modals.RequestDismiss(DismissSource.Escape)`，返回 `true` 后停止分发。参见[输入保护](input-and-focus.md)。
+
+## 带转场的注册式窗口
+
+以下示例使用注册式接口及其原有会话与焦点规则。同一已打开的弹窗栈只使用一套接口。注册式返回显式传入 `playAnimation`。
 
 只显示一个窗口、按历史逐级返回的菜单，用 [Stack](stacks.md)。需要同时具备遮罩和历史时，组合一个 Modal 外壳与内部 Stack，见下例。
 
@@ -49,8 +94,8 @@ Shared 遮罩仍被下层弹窗使用时保留，不重新淡入／淡出。传 
 await modals.OpenAsync<SettingsWindow>();
 await modals.OpenAsync<GraphicsWindow>();
 await modals.OpenAsync<AdvancedGraphicsWindow>();
-await modals.CloseCurrentAsync(); // AdvancedGraphics → Graphics
-await modals.CloseCurrentAsync(); // Graphics → Settings
+await modals.CloseCurrentAsync(playAnimation: true); // AdvancedGraphics → Graphics
+await modals.CloseCurrentAsync(playAnimation: true); // Graphics → Settings
 ```
 
 每次关闭都会等待退出动画，再按注册策略销毁或缓存，恢复下一层的输入与焦点。关闭最后一层后容器为空；空容器调用此方法直接报错。正常关闭不重播下层窗口的入场动画。
