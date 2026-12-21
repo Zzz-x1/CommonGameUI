@@ -3186,13 +3186,13 @@ private async Task ShowRewardAsync()
 
 **参数交付与打开分开。** 带参 View 在首次打开和后续更新时都通过 `OnSetArgs(TArgs args)` 处理参数。`OnOpen()` 只在每次新打开时执行一次。业务只需要根据参数显示内容时，可以只实现 `OnSetArgs`。
 
-**调用顺序提案，待评审。** 沿用 [Core](../src/UIFramework.Core/IUINode.cs#L39)、[Unity](../src/UIFramework.Unity/Runtime/UINode.cs#L112) 和 [Godot](../src/UIFramework.Godot/UINode.cs#L109) 已有的只读属性 `TArgs Parameters`。框架先写入本次参数，再调用 `OnSetArgs`。新打开时紧接着调用 `OnOpen()`。它可以直接读取 `Parameters` 和 `OnSetArgs` 已同步设置的状态。
+**已确认的调用顺序。** 沿用 [Core](../src/UIFramework.Core/IUINode.cs#L39)、[Unity](../src/UIFramework.Unity/Runtime/UINode.cs#L112) 和 [Godot](../src/UIFramework.Godot/UINode.cs#L109) 已有的只读属性 `TArgs Parameters`。框架先写入本次参数，再调用 `OnSetArgs`。新打开时紧接着调用 `OnOpen()`。它可以直接读取 `Parameters` 和 `OnSetArgs` 已同步设置的状态。
 
 | 玩家操作 | UI 线程上的调用顺序 |
 | --- | --- |
-| 首次调用 `windows.OpenAsync(Views.Item, 1001)` | 新实例执行 `OnCreate()`。建立打开身份，写入 `Parameters = 1001`，依次调用 `OnSetArgs(1001)`、`OnOpen()`。完成准备后提交首显。 |
+| 首次调用 `windows.OpenAsync(Views.Item, 1001)` | 新实例执行 `OnCreate()`。建立打开身份，写入 `Parameters = 1001`，依次调用 `OnSetArgs(1001)`、`OnOpen()`。准备好首显内容和布局，有入场转场时等整组播放和清理结束再提交。 |
 | 详情仍显示时调用 `windows.OpenAsync(Views.Item, 1002)` | 轮到请求执行时，在原实例上写入 `Parameters = 1002`，只调用 `OnSetArgs(1002)`。完成这次准备和结果应用后交付原打开引用。 |
-| 通过按钮或外部引用关闭 | 关闭提交后取消 `OpenLifetime`，再调用一次 `OnClose()`。 |
+| 通过按钮或外部引用关闭 | 保护输入，完成可选退场转场及其清理。关闭提交后取消 `OpenLifetime`，再调用一次 `OnClose()`。 |
 
 **更新失败与迟到数据。** 同一个窗口的请求按受理顺序处理。更新可以登记 `Prepare`。应用前同时核对打开身份和本次准备请求仍然有效，已取消的加载即便在同一个 `Self` 下迟到也不能覆盖新内容。建议更新失败或取消时恢复上次成功的 `Parameters`，不重复派发回调。只结束这次请求，向调用方交付原始异常或取消，窗口仍打开。业务可把控件写入集中到加载成功后的应用函数，框架无法撤销业务已经执行的写入。
 
@@ -3451,7 +3451,19 @@ protected override void OnSetArgs(string message)
 | 空闲实例重新打开 B | `OnSetArgs(B)` → `OnOpen()` | 沿用固定绑定，取得本次独立的令牌 |
 | 旧实例仍忙，另建实例打开 B | 新实例执行 `OnCreate()` → `OnSetArgs(B)` → `OnOpen()` | 新旧实例的事件和数据互不影响 |
 
-**绑定时序提案。** 框架先建立本次打开身份和参数。代码和可视化绑定可以提前声明，待本次业务数据准备好后才首次读取或恢复同步。首显所需内容就绪后开始入场，避免重开时先显示 A 再变成 B。关闭后休眠的实例不响应输入。
+#### 打开与转场的调用顺序
+
+**已确认。** `OnOpen()` 在新打开的准备阶段同步执行，即使加载还没结束，也可读取这次的参数。窗口进入成功后需要做的事放在 `OnEntered` 中。原位更新参数跳过打开和入场。返回仍然打开的页面时可以再次入场，保留原来的打开身份。
+
+| 新打开一个物品详情窗口 | 业务可观察的结果 |
+| --- | --- |
+| 实例就绪 | 仅新建时执行 `OnCreate()`。建立 `Self` 和打开寿命，写入本次参数，先调用 `OnSetArgs` 再调用 `OnOpen()`。 |
+| 准备首显 | 统一等待并应用已登记的 `Prepare`，完成首屏所需的绑定同步和布局。 |
+| 播放可选转场 | 从第一帧就显示本次内容。转场期间保护相关输入，整组停止写入并完成清理后才能提交。无动画时跳过播放和转场清理。 |
+| 提交并通知 | 发布整批最终状态。根据实际激活变化通知 `OnActivated`，再通知 `OnEntered`。被遮挡的窗口可以进入成功而不取得输入。 |
+| 交付 | 自身必要清理完成后，直接等待 `OpenAsync` 的调用方在交付帧恢复。 |
+
+**失败边界。** 准备或入场失败、提交前取消时，即使已执行 `OnOpen()` 也不发送 `OnEntered` 或 `OnClose()`，终止本次打开寿命并清理。已提交后的通知异常只记日志。真正关闭时先保护输入，等可选退场及其清理完成，关闭提交后才取消令牌并通知 `OnClose()`。
 
 #### 关闭回调与每次打开独立的取消令牌
 
@@ -3477,7 +3489,7 @@ protected override void OnClose()
 | 退出准备失败，原页仍有效 | 保持有效 | 不调用 |
 | 关闭成功，包括进入缓存 | 只取消 A 的令牌 | 一次 |
 | 缓存重开为 B | 按需创建 B 的独立令牌，A 的令牌保持取消 | 只在 B 后续真正关闭时调用 |
-| 打开尚未提交便失败或取消（提案） | 取消已创建的令牌，清理本次未完成的准备 | 不发布成功打开后的关闭通知 |
+| 打开尚未提交便失败或取消 | 取消已创建的令牌，清理本次未完成的准备 | 不发布成功打开后的关闭通知 |
 
 **实现与时序提案。** 在首次交付参数和调用 `OnOpen()` 前建立打开记录，确保两个回调都可读取 `Self` 和 `OpenLifetime`。仅在首次读取令牌时创建取消源。关闭提交时先结束原打开身份并停用旧输入与绑定。发布完成后，先发出该次取消信号，再调用 `OnClose()`。提交后的同步用户通知（包括 `OnClose()`）抛错时，将原始异常交给宿主记录，继续其余通知和清理。必要清理失败仍由关闭操作传播。取消不等于任务已停止。旧回调继续使用先前取得的令牌，框架不得把它连接到新打开。打开准备失败或实例意外销毁也要终止对应的令牌。首显 `Prepare` 仍使用内核提供的取消令牌。
 
@@ -3487,7 +3499,7 @@ protected override void OnClose()
 
 **业务自己加载的内容。** [Godot 物品详情](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L16)目前同步读取物品和图标。若改用异步加载，且入场第一帧必须有完整详情，页面就在 `OnSetArgs` 中登记这次加载。
 
-**由 `View` 提供 `Prepare` 方法，内核统一托管。** 同步的 `OnSetArgs` 和 `OnOpen` 都可以通过 `Prepare` 登记加载函数和应用函数。按[调用顺序提案](#panel-原位更新单实例窗口参数)，两者之间不等待加载。等本次同步回调全部返回后再应用准备结果，即使加载同步完成也遵守相同次序。依赖数据的控件更新写在应用函数中。全部必需内容就绪后，页面才能开始入场。普通同步页面无需创建或返回任务。原位更新时只执行 `OnSetArgs` 和本次准备，跳过入场。
+**由 `View` 提供 `Prepare` 方法，内核统一托管。** 同步的 `OnSetArgs` 和 `OnOpen` 都可以通过 `Prepare` 登记加载函数和应用函数。按[已确认的调用顺序](#panel-原位更新单实例窗口参数)，两者之间不等待加载。等本次同步回调全部返回后再应用准备结果，即使加载同步完成也遵守相同次序。依赖数据的控件更新写在应用函数中。全部必需内容就绪后，页面才能开始入场。普通同步页面无需创建或返回任务。原位更新时只执行 `OnSetArgs` 和本次准备，跳过入场。
 
 ```csharp
 protected override void OnSetArgs(int itemId)

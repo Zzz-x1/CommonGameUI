@@ -170,7 +170,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 **页面自行关闭。** 在 `OnCreate` 中调用 `BindClick(closeButton, CloseSelfAsync)`。验证点击和外部 `windows.CloseAsync(window)` 指向同一次打开。两者同时请求时只关闭和清理一次，按钮回调等待关闭不会阻塞关闭本身。让旧业务回调保存 `Self` 后挂起，关闭并重开窗口，再用旧引用请求关闭，验证新窗口不受影响。新窗口自己的按钮仍可关闭它。
 
-**参数交付时序提案。** 按[调用顺序](design-decisions.md#panel-原位更新单实例窗口参数)首次打开物品 1001。验证 `OnSetArgs(1001)` 和 `OnOpen()` 依次读取到 `Parameters == 1001`、同一个 `Self` 和有效的 `OpenLifetime`。分别用即时和延迟加载验证 `OnOpen()` 能读到同步赋值，准备结果在它返回后才应用。无参设置页跳过 `OnSetArgs`。
+**参数交付时序。** 按[调用顺序](design-decisions.md#panel-原位更新单实例窗口参数)首次打开物品 1001。验证 `OnSetArgs(1001)` 和 `OnOpen()` 依次读取到 `Parameters == 1001`、同一个 `Self` 和有效的 `OpenLifetime`。分别用即时和延迟加载验证 `OnOpen()` 能读到同步赋值，准备结果在它返回后才应用。无参设置页跳过 `OnSetArgs`。阶段 2 不播放动画，按[已确认的生命周期](design-decisions.md#打开与转场的调用顺序)验证准备完成后再提交，成功进入后再交付。准备失败时即使已调用 `OnOpen()` 也不发进入完成和关闭通知。
 
 **单实例参数更新。** 再调用 `windows.OpenAsync(Views.Item, 1002)`。核对原实例、`Self` 和 `OpenLifetime` 保持不变，只调用一次 `OnSetArgs(1002)`，不再调用 `OnOpen()`。让一次更新加载失败，再取消另一次更新，并让已取消的数据在后续更新成功后才返回。验证窗口仍可用、失败或取消后 `Parameters` 恢复到上次成功的值、错误或取消可观察、迟到数据未应用。最后用第一次取得的引用关闭，核对仅在此时取消窗口令牌并调用一次 `OnClose()`。
 
@@ -203,6 +203,8 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 ## 阶段 5 转场与宿主调度
 
 **依赖 3、4。** 将 [转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs)与[效果声明](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Transitions.cs)分开。容器默认、页面配置、调用覆盖逐层决定一组效果，需要关联动画时显式传入 `origin`，未传时播放普通转场。保留直接返回所需的覆盖和来源身份。Tab 只提供声明顺序。每次播放创建独立实例。
+
+**验证转场时序。** 在阶段 2 的同一用例中加入转场。让数据准备、动画结束、转场清理和交付落在不同帧。首帧内容和布局正确，播放期间输入受保护，整组清理结束后再提交并通知进入。重复带参打开同一可见 Panel 只更新数据。退场成功提交后才取消令牌并调用 `OnClose()`。覆盖入场失败和取消，核对没有成功进入通知。
 
 **两条播放路径。** 内核更新活跃的进度回调，项目可通过异步接口交给 Unity Timeline 或 Godot 原生播放器。普通主动停播按提前完成处理。内核请求取消时先停止写入，整组结束后统一清理。项目负责恢复自己的表现属性。时长、延迟、错峰和速度由可调资源提供并标明单位。
 
