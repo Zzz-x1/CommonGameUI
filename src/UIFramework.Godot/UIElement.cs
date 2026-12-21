@@ -4,10 +4,18 @@ using System.Runtime.CompilerServices;
 namespace UIFramework.Godot;
 
 /// <summary>Owned scene root or borrowed embedded Control. All access belongs to the scene thread.</summary>
-public sealed class UIElement : IWindowElement, IUIResourceNodeProvider
+public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider
 {
-    private sealed class WindowButton(BaseButton button) : IWindowButton
+    private sealed class WindowButton(BaseButton button) : IWindowButtonGate
     {
+        public void Protect(bool blocked)
+        {
+            if (!GodotObject.IsInstanceValid(button)) return;
+            var state = Defaults.GetValue(button, c => new(c, c.MouseFilter, c.FocusMode));
+            button.MouseFilter = blocked ? Control.MouseFilterEnum.Ignore : state.Mouse;
+            button.FocusMode = blocked ? Control.FocusModeEnum.None : state.Focus;
+        }
+
         public event Action Clicked
         {
             add { button.Pressed += value; }
@@ -52,6 +60,18 @@ public sealed class UIElement : IWindowElement, IUIResourceNodeProvider
         VerifyAlive();
         return new WindowButton(Control.GetNode<BaseButton>(path)
             ?? throw new KeyNotFoundException($"Missing window button '{path}'."));
+    }
+
+    public IEnumerable<KeyValuePair<string, IWindowElement>> Pages(string path)
+    {
+        VerifyAlive();
+        var mount = Control.GetNodeOrNull<Control>(path)
+            ?? throw new KeyNotFoundException($"Missing page mount '{path}'.");
+        foreach (var child in mount.GetChildren())
+        {
+            if (child is not Control page) throw new InvalidOperationException($"Expected a Control under '{path}'.");
+            yield return new(page.Name.ToString(), new UIElement(page, false, this));
+        }
     }
 
     public IUINode GetNode(Type businessType)

@@ -32,6 +32,58 @@ public partial class Main : Control, IUILog
         }
     }
 
+    private sealed class EquipmentView : TabView
+    {
+        internal int Sorts, Opens, Closes;
+
+        protected override void OnCreate()
+        {
+            BindClick("Sort", () => Sorts++);
+        }
+
+        protected override void OnOpen()
+        {
+            Opens++;
+        }
+
+        protected override void OnClose()
+        {
+            Closes++;
+        }
+    }
+
+    private sealed class InventoryView : WindowView
+    {
+        internal EmbeddedTabs Tabs = null!;
+        internal UIOperation Switch = null!;
+
+        protected override void OnCreate()
+        {
+            Tabs = BindTabs("Body", initial: "Equipment");
+            Tabs.BindView<EquipmentView>("Equipment");
+            BindClick("MaterialsButton", SelectMaterials);
+        }
+
+        private UIOperation SelectMaterials()
+        {
+            Switch = Tabs.SwitchAsync("Materials");
+            return Switch;
+        }
+    }
+
+    private sealed class ComparisonView : WindowView<int>
+    {
+        protected override void OnCreate()
+        {
+            BindClick("Close", CloseSelfAsync);
+        }
+
+        protected override void OnSetArgs(int value)
+        {
+            this.GetControl<Label>("Label").Text = value.ToString();
+        }
+    }
+
     private Task? _test;
     private readonly List<Exception> _errors = new();
 
@@ -47,7 +99,7 @@ public partial class Main : Control, IUILog
         try
         {
             _test.GetAwaiter().GetResult();
-            GD.Print("PASS typed Panel, prepared visibility, button, destruction, shutdown");
+            GD.Print("PASS typed Panel, Stack, embedded Tabs, buttons, cache, destruction, shutdown");
             GetTree().Quit();
         }
         catch (Exception error)
@@ -64,6 +116,7 @@ public partial class Main : Control, IUILog
 
     private async Task Run()
     {
+        await RunInventory();
         var loader = new TrackedLoader();
         var ui = UI.Create(this, loader, this);
         var host = (UIHost)ui.Host;
@@ -130,6 +183,57 @@ public partial class Main : Control, IUILog
         {
             view.Data.SetResult("After disposal");
         }
+    }
+
+    private async Task RunInventory()
+    {
+        var loader = new TrackedLoader();
+        await using var ui = UI.Create(this, loader, this);
+        loader.Backend = new UIResourceLoader((UIHost)ui.Host);
+        var pages = await ui.Root.CreateContainerAsync<StackContainerNode>("Pages");
+        var cards = await ui.Root.CreateContainerAsync<PanelContainerNode>("Cards");
+        var bag = new Window<InventoryView>("res://Inventory.tscn", cacheMode: NodeCacheMode.KeepAlive);
+        var item = new Window<ComparisonView, int>("res://Item.tscn", windowMode: WindowInstanceMode.Multiple);
+        var opening = await pages.PushAsync(bag);
+        var view = opening.View;
+        var root = view.GetRoot();
+        var equipment = (EquipmentView)view.Tabs.GetChild("Equipment");
+        Check(equipment.GetRoot() == root.GetNode<Control>("Body/Equipment"), "Embedded display cloned");
+        var materials = root.GetNode<Control>("Body/Materials");
+        Check(!materials.IsVisibleInTree(), "Unselected page visible");
+        equipment.GetControl<Button>("Sort").EmitSignal(BaseButton.SignalName.Pressed);
+        Check(equipment.Sorts == 1, "Missing child binding");
+        var button = view.GetControl<Button>("MaterialsButton");
+        button.EmitSignal(BaseButton.SignalName.Pressed);
+        Check(button.MouseFilter == MouseFilterEnum.Ignore, "Button was not protected");
+        await view.Switch;
+        Check(button.MouseFilter != MouseFilterEnum.Ignore && materials.IsVisibleInTree(), "Switch did not restore the button");
+        Check(!equipment.GetRoot().IsVisibleInTree(), "Equipment still visible");
+        await pages.PushAsync(item, 1001);
+        Check(!root.IsVisibleInTree(), "Covered window visible");
+        await pages.PopToAsync(opening);
+        Check(view.Tabs.CurrentName == "Materials" && materials.IsVisibleInTree(), "Return lost selection");
+        var a = cards.OpenAsync(item, 1001);
+        var b = cards.OpenAsync(item, 1002);
+        var left = await a;
+        var right = await b;
+        Check(left.View.GetRoot().GetIndex() < right.View.GetRoot().GetIndex(), "Card order");
+        Check(right.View.GetControl<Label>("Label").Text == "1002", "Card parameters");
+        await cards.HideAsync(left);
+        Check(!left.View.GetRoot().IsVisibleInTree() && right.View.IsInteractive, "Isolated input");
+        await cards.ShowAsync(left);
+        right.View.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
+        Check(!right.View.IsInteractive, "Targeted close did not protect input");
+        var closeRight = cards.CloseAsync(right);
+        await cards.CloseAsync(left);
+        await closeRight;
+        await pages.PopAsync();
+        Check(equipment.Closes == 1, "Page close count");
+        var again = await pages.PushAsync(bag);
+        Check(root == again.View.GetRoot() && equipment.Opens == 2, "Cached page lifetime");
+        await pages.PopAsync();
+        await pages.ClearCacheAsync<InventoryView>();
+        Check(loader.Releases == 4 && _errors.Count == 0, "Inventory cleanup");
     }
 
     void IUILog.Error(string message)

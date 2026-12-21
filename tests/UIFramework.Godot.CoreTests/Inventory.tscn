@@ -1,0 +1,15 @@
+[gd_scene format=3]
+
+[node name="Inventory" type="Control"]
+
+[node name="Body" type="Control" parent="."]
+
+[node name="Equipment" type="Control" parent="Body"]
+
+[node name="Sort" type="Button" parent="Body/Equipment"]
+text = "Sort"
+
+[node name="Materials" type="Control" parent="Body"]
+
+[node name="MaterialsButton" type="Button" parent="."]
+text = "Materials"

@@ -18,6 +18,15 @@ namespace UIFramework.Tests.Unity
             label.transform.SetParent(details.transform, false);
             label.GetComponent<UnityEngine.UI.Text>().text = "stale";
             Save(details, "Item");
+            var inventory = new GameObject("Inventory", typeof(RectTransform));
+            var body = new GameObject("Body", typeof(RectTransform));
+            body.transform.SetParent(inventory.transform, false);
+            var equipment = new GameObject("Equipment", typeof(RectTransform));
+            equipment.transform.SetParent(body.transform, false);
+            new GameObject("Sort", typeof(RectTransform), typeof(UnityEngine.UI.Button)).transform.SetParent(equipment.transform, false);
+            new GameObject("Materials", typeof(RectTransform)).transform.SetParent(body.transform, false);
+            new GameObject("MaterialsButton", typeof(RectTransform), typeof(UnityEngine.UI.Button)).transform.SetParent(inventory.transform, false);
+            Save(inventory, "Inventory");
             AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
         }
         private static void Window(string name, bool active)

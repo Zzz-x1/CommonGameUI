@@ -1,20 +1,31 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using UnityEngine;
 
 namespace UIFramework.Unity
 {
-    public sealed class UIElement : IWindowElement, IUIResourceNodeProvider
+    public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider
     {
-        private sealed class WindowButton : IWindowButton
+        private sealed class WindowButton : IWindowButtonGate
         {
             private readonly UnityEngine.UI.Button _button;
 
             internal WindowButton(UnityEngine.UI.Button button)
             {
                 _button = button;
+            }
+
+            public void Protect(bool blocked)
+            {
+                if (!_button) return;
+                var group = _button.GetComponent<CanvasGroup>();
+                if (!group) group = _button.gameObject.AddComponent<CanvasGroup>();
+                var defaults = Defaults.GetValue(group, value => new GroupDefaults(value));
+                group.interactable = !blocked && defaults.Interactive;
+                group.blocksRaycasts = !blocked && defaults.Raycasts;
             }
 
             public event Action Clicked
@@ -71,6 +82,19 @@ namespace UIFramework.Unity
             if (!child || !child.TryGetComponent<UnityEngine.UI.Button>(out var button))
                 throw new InvalidOperationException("Missing window button " + path);
             return new WindowButton(button);
+        }
+
+        public IEnumerable<KeyValuePair<string, IWindowElement>> Pages(string path)
+        {
+            VerifyAlive();
+            var mount = Rect.Find(path) as RectTransform;
+            if (!mount) throw new InvalidOperationException("Missing page mount " + path);
+            for (int i = 0; i < mount.childCount; i++)
+            {
+                var page = mount.GetChild(i) as RectTransform;
+                if (!page) throw new InvalidOperationException("Expected a RectTransform under " + path);
+                yield return new KeyValuePair<string, IWindowElement>(page.name, new UIElement(_host, page, false, this));
+            }
         }
 
         public IUINode GetNode(Type businessType)
