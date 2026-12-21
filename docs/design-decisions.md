@@ -2892,21 +2892,29 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 **已选用 `BindDismiss`。** View 在 `OnCreate` 绑定同步或返回 `Task` 的处理方法。回调可直接返回以保留窗口，也可等待嵌套确认。框架负责观察任务。以下示例为阶段 4 评审稿。
 
-**关闭按钮提案。** 给 `BindDismiss` 增加可选参数 `closeButton`。指定路径后，按钮、Escape 和遮罩共用同一次打开的同一个处理入口，来源分别为 `CloseButton`、`Escape` 和 `Backdrop`。不再对该按钮单独调用 `BindClick`。仅把同一业务方法交给两个独立绑定，仍可能在首次等待期间再次进入方法。
+**共享输入保护提案。** `BindClick` 负责各个按钮，`BindDismiss` 区分 `Escape` 和 `Backdrop`。在 `OnCreate` 里用 `CreateInputGroup()` 创建一个属于当前 View 的组，把同一个组传给各绑定的 `protect` 参数。组内可以绑定不同的方法。是否互斥由显式传入的组决定，无需按委托或方法名推断。
 
-例如，[设置页](../Demo/Unity/Assets/Scripts/SettingsView.cs)有未保存的草稿时，按 Escape 和点关闭按钮都应询问是否放弃修改。下例中 `_modals` 由项目传入，`_dirty` 表示有未保存的草稿，关闭页面即丢弃草稿。
+例如，假设在[设置页](../Demo/Unity/Assets/Scripts/SettingsView.cs)增加一个底部返回按钮。有未保存的草稿时，按 Escape、点右上角关闭或底部返回都应询问是否放弃修改。下例中 `_modals` 由项目传入，`_dirty` 表示有未保存的草稿，关闭页面即丢弃草稿。
 
 ```csharp
 protected override void OnCreate()
 {
-    BindDismiss(TryDismissAsync, closeButton: "Panel/Close");
+    var leave = CreateInputGroup();
+
+    BindClick("Panel/Close", TryCloseAsync, protect: leave);
+    BindClick("Panel/Back", TryCloseAsync, protect: leave);
+    BindDismiss(HandleDismissAsync, protect: leave);
 }
 
-private async Task TryDismissAsync(DismissSource source)
+private Task HandleDismissAsync(DismissSource source)
 {
-    if (source == DismissSource.Backdrop)
-        return;
+    return source == DismissSource.Escape
+        ? TryCloseAsync()
+        : Task.CompletedTask;
+}
 
+private async Task TryCloseAsync()
+{
     if (_dirty)
     {
         var lifetime = OpenLifetime;
@@ -2921,9 +2929,9 @@ private async Task TryDismissAsync(DismissSource source)
 }
 ```
 
-**重复输入的处理提案。** UI 线程按受理顺序处理。调用业务方法前就标记这次打开正在处理关闭请求。回调未结束时，消费并丢弃同一窗口的重复请求，不排队。按钮事件只指向其所属窗口。等待期间让出容器结构操作队列，嵌套确认有自己的输入和处理状态。沿用异步按钮的任务观察和异常记录，回调完成、取消或失败时在 `finally` 中解除本次保护。窗口已进入关闭流程时仍受原关闭规则保护，迟到回调不能改变新窗口的状态。
+**重复输入的处理提案。** UI 线程在调用业务方法前立即占用该组。回调结束前组内的后续输入直接消费，不排队。同步返回立即解除保护，异步处理则沿用按钮的任务观察和异常记录，在成功、取消或失败时释放本次占用。等待期间让出容器结构操作队列。嵌套确认独立接收输入，原页面仍遵守模态遮挡和关闭规则。旧回调不能解除新一次打开的保护。
 
-**验收。** 同帧先按 Escape 再点击关闭按钮、反向操作，以及回调同步重入，均只发起一次确认。确认窗可独立接收 Escape。选择保留修改后，原设置页可再次提问。选择放弃后只关闭一次。取消或失败后可重试。
+**验收。** 同帧以不同顺序触发关闭、返回和 Escape，或在回调中同步重入，均只发起一次确认。两个按钮继续可见时均受保护。未入组的操作只受自身和容器输入规则限制。确认窗可独立接收 Escape。选择保留修改后，原设置页可再次提问。选择放弃后只关闭一次。取消或失败后可重试。
 
 **同步示例。** 沿用 [Godot 确认窗](../Demo/Godot/Scripts/ConfirmView.cs) 的控件路径。
 
@@ -2934,7 +2942,8 @@ public sealed class ConfirmView : Dialog<string, bool>
     {
         BindClick("Center/Confirm", () => Complete(true));
         BindClick("Center/Cancel", () => Complete(false));
-        BindDismiss(HandleDismiss, closeButton: "Center/Close");
+        BindClick("Center/Close", Cancel);
+        BindDismiss(HandleDismiss);
     }
 
     protected override void OnSetArgs(string message)
@@ -2946,8 +2955,6 @@ public sealed class ConfirmView : Dialog<string, bool>
     {
         if (source == DismissSource.Escape)
             Complete(false);
-        else if (source == DismissSource.CloseButton)
-            Cancel();
     }
 }
 ```
@@ -3373,6 +3380,8 @@ private async Task SaveAndCloseAsync()
 #### 异步按钮的输入保护
 
 **默认仅保护当前按钮，允许配置范围。** 框架在进入异步回调前保护触发按钮，回调结束前禁止同一绑定再次触发，不把重复点击排队。项目可将范围扩展到相关控件或整个页面。纯同步事件不延长保护。
+
+**阶段 4 评审稿。** `BindClick` 和 `BindDismiss` 沿用 `protect` 参数。省略时各绑定独立保护，传入 `CreateInputGroup()` 创建的同一组时仅这些绑定互斥，传入 `this` 时保护当前页。示例见第 47.5 节设置页的关闭与返回。
 
 **场景。** [登录页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L67)等资源时，默认保护“继续旅程”按钮即可阻止重复进入。[角色培养](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/HeroView.cs#L37)先扣除资源，再播放战力变化并显示结果。如果培养和换装需要互斥，可将相关按钮放在同一保护范围内。
 
