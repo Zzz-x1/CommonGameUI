@@ -1,0 +1,100 @@
+[gd_scene format=3]
+
+[node name="Goal" type="Control"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Center" type="Control" parent="."]
+layout_mode = 1
+anchor_left = 0.24
+anchor_top = 0.1
+anchor_right = 0.76
+anchor_bottom = 0.89
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Paper" type="Panel" parent="Center"]
+layout_mode = 1
+anchor_left = 0
+anchor_top = 0
+anchor_right = 1
+anchor_bottom = 1
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Title" type="Label" parent="Center"]
+layout_mode = 1
+anchor_left = 0.05
+anchor_top = 0.035
+anchor_right = 0.85
+anchor_bottom = 0.115
+grow_horizontal = 2
+grow_vertical = 2
+text = ""
+theme_override_font_sizes/font_size = 29
+mouse_filter = 2
+
+[node name="Close" type="Button" parent="Center"]
+layout_mode = 1
+anchor_left = 0.87
+anchor_top = 0.035
+anchor_right = 0.96
+anchor_bottom = 0.1
+grow_horizontal = 2
+grow_vertical = 2
+text = "×"
+focus_mode = 2
+
+[node name="Description" type="Label" parent="Center"]
+layout_mode = 1
+anchor_left = 0.05
+anchor_top = 0.14
+anchor_right = 0.95
+anchor_bottom = 0.26
+grow_horizontal = 2
+grow_vertical = 2
+text = ""
+theme_override_font_sizes/font_size = 19
+mouse_filter = 2
+autowrap_mode = 2
+
+[node name="Body" type="Label" parent="Center"]
+layout_mode = 1
+anchor_left = 0.05
+anchor_top = 0.29
+anchor_right = 0.95
+anchor_bottom = 0.82
+grow_horizontal = 2
+grow_vertical = 2
+text = ""
+theme_override_font_sizes/font_size = 23
+mouse_filter = 2
+autowrap_mode = 2
+
+[node name="Cancel" type="Button" parent="Center"]
+layout_mode = 1
+anchor_left = 0.05
+anchor_top = 0.87
+anchor_right = 0.45
+anchor_bottom = 0.96
+grow_horizontal = 2
+grow_vertical = 2
+text = "取消"
+focus_mode = 2
+
+[node name="Confirm" type="Button" parent="Center"]
+layout_mode = 1
+anchor_left = 0.53
+anchor_top = 0.87
+anchor_right = 0.95
+anchor_bottom = 0.96
+grow_horizontal = 2
+grow_vertical = 2
+text = "确定"
+focus_mode = 2

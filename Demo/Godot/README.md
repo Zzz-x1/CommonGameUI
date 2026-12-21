@@ -106,12 +106,14 @@ SelfTest 使用隔离档案，VerifySave 在独立进程检查重启状态。Cap
 
 背包与装备详情启用 KeepAlive：回大厅后重开背包保留分类／筛选；详情关闭后再选择另一件装备复用实例并刷新 VM。确认框每次打开更新文本并创建独立结果会话。缓存由所在外壳／Context 销毁时释放，不新增技术菜单。
 
-默认遮罩在 UIContext 上统一配置为 0.2 秒淡入／淡出，Modal 容器自动继承；特殊容器可覆盖、禁用或恢复默认。
+在任务或成就页打开已达成的目标。详情中的「返回」、右上角关闭和 Esc 共用一个输入组。领取时先关闭详情，随后打开奖励。按 Esc 或点「收下奖励」返回。详情由 `Goal.tscn` 提供，业务见 `Scripts/ClientModals.cs`。自动测试在详情显示期间模拟一条组队邀请，验证奖励关闭后才显示邀请，Esc 对这次提问返回拒绝。
+
+任务和成就的详情、奖励及邀请使用无动画的强类型 Modal 接口。项目在激活回调里选择按钮。其他使用注册式接口的窗口沿用 UIContext 上的 0.2 秒遮罩淡入／淡出。
 
 在装备详情点击「对比」，再点一次选择第二件装备。两张卡共用手写的 `CompareView.Card` 多实例定义，各自的关闭按钮只关闭本次打开。Esc 一次提交两张卡的关闭请求，Panel 独立推进，等待两张都结束后继续。此处使用无动画的强类型接口，背包与详情的原生转场仍沿用原流程。
 
 容器挂载：客户端保留场景中显式配置的内容区和绘制层序。简单全区域容器可用 `await ui.Root.CreateContainerAsync<PanelContainerNode>("Windows")` 自动创建挂载；完整示例见 `docs/examples` 两端入门工程。
 
-Panel、Stack、Modal 默认 Single，重复打开复用当前实例；再次打开历史中的背包或下层设置，会直接返回原实例。Godot 通用 ClientModalView 承载不同参数菜单，显式注册 Multiple；需要同时存在不同内容的项目类型也应使用 Multiple。
+强类型 Modal 的下层单实例用 `CloseToAsync` 显式返回。当前注册式 Stack 示例再次打开历史中的背包会返回原实例。Godot 通用 ClientModalView 承载不同参数菜单，显式注册 Multiple；需要同时存在不同内容的项目类型也应使用 Multiple。
 
 等待本次窗口关闭：打开返回后调用 `await window.WaitForCloseAsync(token)`。返回或关闭完成（包括进入缓存）后继续，隐藏／覆盖不结束等待；取消等待不关闭窗口。

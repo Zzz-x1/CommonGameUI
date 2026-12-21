@@ -209,14 +209,39 @@ public partial class DemoApp
         await ((ClientModalView)Modals.Current!).PickAsync(0);
         await OpenAsync("Tasks");
         await ModalAsync(new ModalArgs("Tasks", 2));
-        await ((ClientModalView)Modals.Current!).ConfirmAsync();
-        Pass(Store.State.Claimed.Contains("t2") && Modals.Current is RewardView, "equipment task reward closes loop");
+        var invitation = Modals.EnqueueDialogAsync(ClientQuestion.Definition,
+            new QuestionArgs("组队邀请", "莉娅邀请你加入队伍。", "接受", "拒绝"));
+        var details = (GoalDetails)Modals.Current!;
+        Pass(GetViewport().GuiGetFocusOwner() == details.GetControl<Button>("Center/Confirm"),
+            "claimable goal selects its claim button");
+        var quit = RequestQuitAsync();
+        while (Modals.Current is not ClientQuestion)
+            await WaitForUIFrameAsync();
         await BackAsync();
+        await quit;
+        Pass(Modals.Current == details && details.IsInteractive && !invitation.IsCompleted,
+            "direct quit confirmation returns to goal details before the queued invitation");
+        details.GetControl<Button>("Center/Confirm").EmitSignal(BaseButton.SignalName.Pressed);
+        while (Modals.Current is not GoalReward && Modals.Current is not ClientQuestion)
+            await WaitForUIFrameAsync();
+        Pass(Store.State.Claimed.Contains("t2") && Modals.Current is GoalReward && !invitation.IsCompleted,
+            "task reward precedes the queued team invitation");
+        await BackAsync();
+        while (Modals.Current is not ClientQuestion)
+            await WaitForUIFrameAsync();
+        Pass(GetViewport().GuiGetFocusOwner() == ((ClientQuestion)Modals.Current).GetControl<Button>("Center/Cancel"),
+            "invitation selects its decline button");
+        await BackAsync();
+        Pass(!await invitation, "Escape declines the queued invitation");
         await OpenAsync("Achievements");
         await ModalAsync(new ModalArgs("Achievements", 2));
-        await ((ClientModalView)Modals.Current!).ConfirmAsync();
-        Pass(Store.State.Claimed.Contains("a2") && Modals.Current is RewardView, "equipment achievement reward closes loop");
-        await BackAsync();
+        ((GoalDetails)Modals.Current!).GetControl<Button>("Center/Confirm").EmitSignal(BaseButton.SignalName.Pressed);
+        while (Modals.Current is not GoalReward)
+            await WaitForUIFrameAsync();
+        Pass(Store.State.Claimed.Contains("a2"), "equipment achievement reward closes loop");
+        var goalReward = (GoalReward)Modals.Current;
+        goalReward.GetControl<Button>("Center/Close").EmitSignal(BaseButton.SignalName.Pressed);
+        await Modals.CloseAsync(goalReward.Self);
         await ModalAsync(new ModalArgs("Settings"));
         Pass(!Shell.Pages.Current!.IsInteractive && Modals.Current!.IsInteractive, "modal input ownership");
         var settingsView = (ClientModalView)Modals.Current;

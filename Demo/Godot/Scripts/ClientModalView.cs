@@ -205,15 +205,6 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
                 yes.Text = team ? "清空此位置" : "关闭";
                 yes.Disabled = team && Data.Team[p.Id] < 0;
                 break;
-            case "Tasks":
-            case "Achievements":
-                bool achievement = p.Kind == "Achievements";
-                var goal = (achievement ? Catalog.Achievements : Catalog.Tasks)[p.Id];
-                Text("Center/Title", goal.Name);
-                Text("Center/Pages/Text/Body", $"目标：{ActionText(goal.Action)} {goal.Target} 次\n进度：{Math.Min(Data.Counts[goal.Action], goal.Target)}/{goal.Target}\n\n奖励：金币 × 200\n经验手记 × 2");
-                yes.Disabled = !App.Store.CanClaim(achievement, p.Id);
-                yes.Text = Data.Claimed.Contains($"{(achievement ? "a" : "t")}{p.Id}") ? "已领取" : "领取奖励";
-                break;
             case "Mail":
                 Text("Center/Title", Catalog.MailTitles[p.Id]);
                 Text("Center/Pages/Text/Body", "亲爱的旅行者：\n\n愿星光照亮你的行囊。这里有一份来自星庭的补给，愿你与同行者度过美好的一天。\n\n附件：金币 × 300 / 经验手记 × 2\n\n—— 星庭事务所");
@@ -264,21 +255,6 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
         }
     }
 
-    private static string ActionText(string action) => action switch
-    {
-        "login" => "进入客户端",
-        "purchase" => "购买商品",
-        "equip" => "更换装备",
-        "train" => "培养角色",
-        "team" => "调整编队",
-        "mail" => "领取邮件",
-        "favorite" => "收藏物品",
-        "profile" => "保存名片",
-        "sign" => "星光签到",
-        "stage" => "查看目的地",
-        "activity" => "领取活动奖励",
-        "friend" => "收藏好友",
-        _ => throw new ArgumentException(action)};
     public async Task PickAsync(int id)
     {
         if (Parameters.Kind == "Team")
@@ -328,12 +304,6 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
             case "Team":
                 App.Store.SetTeam(p.Id, -1);
                 break;
-            case "Tasks":
-            case "Achievements":
-                App.Store.ClaimGoal(p.Kind == "Achievements", p.Id);
-                await App.Modals.CloseAsync(this);
-                await App.RewardAsync("目标奖励已领取", new("金币", "compass", 200), new("经验手记", Catalog.Item("mat6").Icon, 2));
-                return;
             case "Mail":
                 if (Data.Claimed.Contains($"m{p.Id}"))
                 {

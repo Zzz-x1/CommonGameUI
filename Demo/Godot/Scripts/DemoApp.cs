@@ -168,6 +168,7 @@ public partial class DemoApp : Control
 
     public async Task BackAsync()
     {
+        if (Modals.RequestDismiss(DismissSource.Escape)) return;
         if (Modals.Current != null)
         {
             await Modals.RequestDismissAsync();
@@ -228,23 +229,28 @@ public partial class DemoApp : Control
 
     public override void _Notification(int what)
     {
-        if (what == NotificationWMCloseRequest && CanHandleGlobalInput)
+        if (what == NotificationWMCloseRequest && CanHandleGlobalInput && Modals.Current is not ClientQuestion)
             Track(RequestQuitAsync());
     }
 
     private async Task RequestQuitAsync()
     {
-        if (await AskAsync("退出星庭远征？\n档案将在下次启程时继续。"))
-            await ShutdownAsync();
+        const string message = "退出星庭远征？\n档案将在下次启程时继续。";
+        bool quit = Modals.Current is WindowViewBase
+            ? await Modals.ShowDialogAsync(ClientQuestion.Definition, new QuestionArgs("退出游戏", message, "退出", "取消"))
+            : await AskAsync(message);
+        if (quit) await ShutdownAsync();
     }
 
     public override void _UnhandledKeyInput(InputEvent e)
     {
-        if (e is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape } && CanHandleGlobalInput)
+        if (e is not InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape }) return;
+        if (Modals?.RequestDismiss(DismissSource.Escape) != true)
         {
+            if (!CanHandleGlobalInput) return;
             Track(BackAsync());
-            GetViewport().SetInputAsHandled();
         }
+        GetViewport().SetInputAsHandled();
     }
 
     public void Track(Task task) => _tasks.Add(task);
@@ -285,5 +291,11 @@ public partial class DemoApp : Control
     }
 
     public Task RewardAsync(string text, params RewardEntry[] rewards) => Modals.OpenAsync<RewardView>(new PresentationArgs(text, Rewards: rewards));
-    public Task ModalAsync(ModalArgs args) => Modals.OpenAsync<ClientModalView>(args);
+    public async Task ModalAsync(ModalArgs args)
+    {
+        if (args.Kind is "Tasks" or "Achievements")
+            await Modals.OpenAsync(GoalDetails.Definition, args);
+        else
+            await Modals.OpenAsync<ClientModalView>(args);
+    }
 }

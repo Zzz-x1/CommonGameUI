@@ -13,6 +13,117 @@ public sealed record RewardEntry(string Name, string Icon, int Count);
 public sealed record PresentationArgs(string Text, int Hero = 0, RewardEntry[]? Rewards = null);
 public sealed record CompareArgs(string Item, int Position);
 
+public sealed class GoalDetails : WindowView<ModalArgs>
+{
+    internal static readonly UIFramework.Window<GoalDetails, ModalArgs> Definition = new("res://Scenes/Client/Goal.tscn");
+    private static readonly UIFramework.Window<GoalReward> Reward = new("res://Scenes/Client/Reward.tscn");
+    private static DemoApp App => DemoApp.Instance;
+
+    protected override void OnCreate()
+    {
+        var leave = CreateInputGroup();
+        BindClick("Center/Close", CloseSelfAsync, protect: leave);
+        BindClick("Center/Cancel", CloseSelfAsync, protect: leave);
+        BindDismiss(async _ => await CloseSelfAsync(), protect: leave);
+        BindClick("Center/Confirm", ClaimAsync);
+    }
+
+    protected override void OnSetArgs(ModalArgs args)
+    {
+        bool achievement = args.Kind == "Achievements";
+        var goal = (achievement ? Catalog.Achievements : Catalog.Tasks)[args.Id];
+        var data = App.Store.State;
+        this.GetControl<Label>("Center/Title").Text = goal.Name;
+        this.GetControl<Label>("Center/Description").Text = $"目标：{ActionText(goal.Action)} {goal.Target} 次";
+        this.GetControl<Label>("Center/Body").Text =
+            $"进度：{Math.Min(data.Counts[goal.Action], goal.Target)}/{goal.Target}\n\n奖励：金币 × 200\n经验手记 × 2";
+        this.GetControl<Button>("Center/Cancel").Text = "返回";
+        var claim = this.GetControl<Button>("Center/Confirm");
+        claim.Disabled = !App.Store.CanClaim(achievement, args.Id);
+        claim.Text = data.Claimed.Contains($"{(achievement ? "a" : "t")}{args.Id}") ? "已领取" : "领取奖励";
+    }
+
+    protected override void OnActivated(StateChangeContext context)
+    {
+        var claim = this.GetControl<Button>("Center/Confirm");
+        (claim.Disabled ? this.GetControl<Button>("Center/Close") : claim).GrabFocus();
+    }
+
+    private async Task ClaimAsync()
+    {
+        App.Store.ClaimGoal(Parameters.Kind == "Achievements", Parameters.Id);
+        await CloseSelfAsync();
+        await App.Modals.OpenAsync(Reward);
+    }
+
+    private static string ActionText(string action)
+    {
+        return action switch
+        {
+            "login" => "进入客户端",
+            "purchase" => "购买商品",
+            "equip" => "更换装备",
+            "train" => "培养角色",
+            "team" => "调整编队",
+            "mail" => "领取邮件",
+            "favorite" => "收藏物品",
+            "profile" => "保存名片",
+            "sign" => "星光签到",
+            "stage" => "查看目的地",
+            "activity" => "领取活动奖励",
+            "friend" => "收藏好友",
+            _ => throw new ArgumentException(action)
+        };
+    }
+}
+
+public sealed class GoalReward : WindowView
+{
+    protected override void OnCreate()
+    {
+        this.GetControl<Label>("Center/Result").Text = "目标奖励已领取";
+        PresentationView.ShowCards(this, new RewardEntry[] { new("金币", "compass", 200), new("经验手记", Catalog.Item("mat6").Icon, 2) });
+        BindClick("Center/Close", CloseSelfAsync);
+        BindDismiss(async _ => await CloseSelfAsync());
+    }
+
+    protected override void OnActivated(StateChangeContext context)
+    {
+        this.GetControl<Button>("Center/Close").GrabFocus();
+    }
+}
+
+public sealed record QuestionArgs(string Title, string Message, string Yes, string No);
+
+public sealed class ClientQuestion : Dialog<QuestionArgs, bool>
+{
+    internal static readonly UIFramework.Window<ClientQuestion, QuestionArgs, bool> Definition = new("res://Scenes/Client/Goal.tscn");
+
+    protected override void OnCreate()
+    {
+        BindClick("Center/Confirm", () => Complete(true));
+        BindClick("Center/Cancel", () => Complete(false));
+        BindClick("Center/Close", () => Complete(false));
+        BindDismiss(source =>
+        {
+            if (source == DismissSource.Escape) Complete(false);
+        });
+    }
+
+    protected override void OnActivated(StateChangeContext context)
+    {
+        this.GetControl<Button>("Center/Cancel").GrabFocus();
+    }
+
+    protected override void OnSetArgs(QuestionArgs args)
+    {
+        this.GetControl<Label>("Center/Title").Text = args.Title;
+        this.GetControl<Label>("Center/Body").Text = args.Message;
+        this.GetControl<Button>("Center/Confirm").Text = args.Yes;
+        this.GetControl<Button>("Center/Cancel").Text = args.No;
+    }
+}
+
 /// <summary>Project timeline orchestration. AnimationPlayer tracks contain presentation only.</summary>
 public sealed class CinematicTransition : IUITransition
 {
