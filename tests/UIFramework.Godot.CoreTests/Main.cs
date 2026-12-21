@@ -99,7 +99,7 @@ public partial class Main : Control, IUILog
         try
         {
             _test.GetAwaiter().GetResult();
-            GD.Print("PASS typed Panel, Stack, embedded Tabs, buttons, cache, destruction, shutdown");
+            GD.Print("PASS typed Panel, Stack, embedded Tabs, buttons, cache, destruction, shutdown, Modal, InputGroup, queued dialog");
             GetTree().Quit();
         }
         catch (Exception error)
@@ -117,6 +117,7 @@ public partial class Main : Control, IUILog
     private async Task Run()
     {
         await RunInventory();
+        await RunDialogs();
         var loader = new TrackedLoader();
         var ui = UI.Create(this, loader, this);
         var host = (UIHost)ui.Host;

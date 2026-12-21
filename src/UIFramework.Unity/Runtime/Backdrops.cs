@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.EventSystems;
 
 namespace UIFramework.Unity
 {
@@ -37,9 +38,16 @@ namespace UIFramework.Unity
                     var button = go.GetComponent<Button>();
                     button.transition = Selectable.Transition.None;
                     button.navigation = new Navigation { mode = Navigation.Mode.None };
-                    button.onClick.AddListener(() => _observe(requestDismiss()));
+                    var backdrop = new Backdrop(new UIElement(target.Host, rect, true, target), _duration);
+                    var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+                    down.callback.AddListener(backdrop.Press);
+                    go.AddComponent<EventTrigger>().triggers.Add(down);
+                    button.onClick.AddListener(() =>
+                    {
+                        if (backdrop.Release()) _observe(requestDismiss());
+                    });
                     go.SetActive(false);
-                    return Task.FromResult<IUIBackdrop>(new Backdrop(new UIElement(target.Host, rect, true, target), _duration));
+                    return Task.FromResult<IUIBackdrop>(backdrop);
                 }
                 catch (Exception ex) { UI.Cleanup(ex, () => { go.transform.SetParent(null); UnityEngine.Object.Destroy(go); }); throw; }
             }
@@ -49,6 +57,21 @@ namespace UIFramework.Unity
             private readonly UIElement _display;
             private readonly CanvasGroup _group;
             private readonly double _duration;
+            private bool _pressed;
+
+            internal void Press(BaseEventData data)
+            {
+                var pointer = (PointerEventData)data;
+                _pressed = pointer.button == PointerEventData.InputButton.Left && _group.interactable;
+            }
+
+            internal bool Release()
+            {
+                var pressed = _pressed;
+                _pressed = false;
+                return pressed && _group.interactable;
+            }
+
             public Backdrop(UIElement display, double duration)
             { _display = display; _group = display.Rect.GetComponent<CanvasGroup>(); _duration = duration; }
             public Task ShowAsync(bool playAnimation, CancellationToken token) => ChangeAsync(true, playAnimation, token);
@@ -83,7 +106,12 @@ namespace UIFramework.Unity
             }
             public void Restore(bool visible) => _display.SetVisible(visible);
             public void SetVisible(bool visible) => _display.SetVisible(visible);
-            public void SetInteractive(bool interactive) => _display.SetInteractive(interactive);
+            public void SetInteractive(bool interactive)
+            {
+                if (!interactive) _pressed = false;
+                _display.SetInteractive(interactive);
+                if (!_display.DisplayWasDestroyed) _group.blocksRaycasts = true;
+            }
             public void BringToFront() => _display.BringToFront();
             public object CaptureOrder() => _display.CaptureOrder();
             public void RestoreOrder(object order) => _display.RestoreOrder(order);

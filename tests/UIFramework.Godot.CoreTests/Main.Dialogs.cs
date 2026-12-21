@@ -1,0 +1,99 @@
+using Godot;
+using UIFramework;
+using UIFramework.Godot;
+using UIFramework.Tests;
+
+public partial class Main
+{
+    private sealed class Draft : WindowView
+    {
+        internal int Requests;
+        internal readonly TaskCompletionSource<bool> Gate = new();
+
+        protected override void OnCreate()
+        {
+            var leave = CreateInputGroup();
+            BindClick("Close", Leave, protect: leave);
+            BindClick("Back", Leave, protect: leave);
+            BindDismiss(_ => Leave(), protect: leave);
+        }
+
+        private Task Leave()
+        {
+            Requests++;
+            return Gate.Task;
+        }
+    }
+
+    private sealed class Confirmation : Dialog<string, bool>
+    {
+        protected override void OnCreate()
+        {
+            BindClick("Close", () => Complete(true));
+            BindDismiss(source =>
+            {
+                if (source == DismissSource.Escape) Complete(false);
+            });
+        }
+
+        protected override void OnSetArgs(string message)
+        {
+            this.GetControl<Label>("Label").Text = message;
+        }
+    }
+
+    private async Task RunDialogs()
+    {
+        var loader = new TrackedLoader();
+        await using var ui = UI.Create(this, loader, this);
+        var host = (UIHost)ui.Host;
+        loader.Backend = new UIResourceLoader(host);
+        var modal = await ui.Root.CreateContainerAsync<ModalContainerNode>("Dialogs");
+        modal.ConfigureBackdrop(Backdrops.Dim(task => task.GetAwaiter().GetResult()));
+        var page = await modal.OpenAsync(new Window<Draft>("res://Item.tscn"));
+        var draft = page.View;
+        var close = draft.GetControl<Button>("Close");
+        var back = draft.GetControl<Button>("Back");
+        close.EmitSignal(BaseButton.SignalName.Pressed);
+        Check(close.MouseFilter == MouseFilterEnum.Ignore && back.MouseFilter == MouseFilterEnum.Ignore, "Shared gate");
+        back.EmitSignal(BaseButton.SignalName.Pressed);
+        Check(modal.RequestDismiss(DismissSource.Escape) && draft.Requests == 1, "Duplicate dismissal");
+        back.Disabled = true;
+        draft.Gate.SetResult(true);
+        while (close.MouseFilter == MouseFilterEnum.Ignore)
+            await host.NextFrameAsync();
+        Check(back.Disabled, "Business availability reset");
+        var confirm = new Window<Confirmation, string, bool>("res://Item.tscn");
+        var answer = modal.ShowDialogAsync(confirm, "Discard?");
+        var invitation = modal.EnqueueDialogAsync(confirm, "Join?");
+        while (modal.Current == draft && !answer.IsCompleted)
+            await host.NextFrameAsync();
+        if (answer.IsCompleted) answer.GetResult();
+        Check(close.MouseFilter == MouseFilterEnum.Ignore, "Input leaked through modal");
+        var mask = modal.GetRoot().GetNode<ColorRect>("ModalBackdrop");
+        void Pointer(bool down)
+        {
+            GetViewport().PushInput(new InputEventMouseButton
+            {
+                ButtonIndex = MouseButton.Left, Pressed = down, Position = mask.Size / 2
+            }, true);
+        }
+        Pointer(true);
+        Check(modal.RequestDismiss(DismissSource.Escape) && !await answer, "Escape was not a negative answer");
+        Check(close.MouseFilter != MouseFilterEnum.Ignore, "Return input not restored");
+        Pointer(false);
+        Check(draft.Requests == 1, "Release dismissed a different opening");
+        Pointer(true);
+        Pointer(false);
+        Check(draft.Requests == 2, $"Backdrop not received {mask.Size}, {mask.MouseFilter}, requests {draft.Requests}, interactive {draft.IsInteractive}");
+        await modal.CloseAsync(page);
+        while (modal.Current == null && !invitation.IsCompleted)
+            await host.NextFrameAsync();
+        if (invitation.IsCompleted) invitation.GetResult();
+        var question = (Confirmation)modal.Current!;
+        Check(question.GetControl<Label>("Label").Text == "Join?", "Invitation missing");
+        question.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
+        Check(await invitation && ui.InputOwner == null, "Invitation result");
+        Check(loader.Releases == 3 && _errors.Count == 0, "Dialog cleanup");
+    }
+}

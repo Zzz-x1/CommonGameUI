@@ -8,3 +8,7 @@ text = "stale"
 [node name="Close" type="Button" parent="."]
 offset_top = 32.0
 text = "Close"
+
+[node name="Back" type="Button" parent="."]
+offset_top = 64.0
+text = "Back"

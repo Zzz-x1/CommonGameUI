@@ -14,6 +14,7 @@ namespace UIFramework.Tests.Unity
             var details = new GameObject("Item", typeof(RectTransform));
             var close = new GameObject("Close", typeof(RectTransform), typeof(UnityEngine.UI.Button));
             close.transform.SetParent(details.transform, false);
+            new GameObject("Back", typeof(RectTransform), typeof(UnityEngine.UI.Button)).transform.SetParent(details.transform, false);
             var label = new GameObject("Label", typeof(RectTransform), typeof(UnityEngine.UI.Text));
             label.transform.SetParent(details.transform, false);
             label.GetComponent<UnityEngine.UI.Text>().text = "stale";

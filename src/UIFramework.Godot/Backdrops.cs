@@ -43,7 +43,7 @@ public static class Backdrops
         private readonly Func<Task> _dismiss;
         private readonly Action<Task> _observe;
         private readonly ColorRect _control;
-        private bool _interactive;
+        private bool _interactive, _pressed;
         public Backdrop(ColorRect control, double duration, Func<Task> dismiss, Action<Task> observe, UIElement mount)
         {
             _frames = LifetimeRunner.Get(control.GetTree()); _control = control; _display = new UIElement(control, true, mount);
@@ -52,16 +52,18 @@ public static class Backdrops
         }
         private void Input(InputEvent input)
         {
-            if (_interactive && input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
+            if (input is not InputEventMouseButton { ButtonIndex: MouseButton.Left } mouse) return;
+            _control.AcceptEvent();
+            if (mouse.Pressed)
             {
-                try
-                {
-                    _control.AcceptEvent();
-                    // The observer belongs to the application, not this soon-to-be-disposed display.
-                    _observe(_dismiss());
-                }
-                catch (Exception ex) { UI.Report(ex, "Observe backdrop dismiss request"); throw; }
+                _pressed = _interactive;
+                return;
             }
+            if (!_pressed) return;
+            _pressed = false;
+            if (!_control.GetRect().HasPoint(mouse.Position + _control.Position)) return;
+            try { _observe(_dismiss()); }
+            catch (Exception ex) { UI.Report(ex, "Observe backdrop dismiss request"); throw; }
         }
         public Task ShowAsync(bool playAnimation, CancellationToken token) => ChangeAsync(true, playAnimation, token);
         public Task HideAsync(bool playAnimation, CancellationToken token) => ChangeAsync(false, playAnimation, token);
@@ -105,6 +107,7 @@ public static class Backdrops
         public void SetInteractive(bool interactive)
         {
             if (_display.DisplayWasDestroyed) return;
+            if (!interactive) _pressed = false;
             _interactive = interactive;
             _display.SetInteractive(interactive);
             // Always block the mouse; disabling the dismiss action must not let input pass through.
