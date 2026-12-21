@@ -7,7 +7,6 @@ internal sealed partial class WindowRequest
     internal DialogSession? Dialog;
     internal IReadOnlyList<WindowRef>? Removed => _removed;
     internal WindowRef? Destination;
-    internal object? Focus;
     private Task<IUIBackdrop>? _backdrop;
 
     private bool PrepareBackdrop(ModalContainerNode modal, CancellationToken token)
@@ -21,7 +20,13 @@ internal sealed partial class WindowRequest
         if (modal.Factory == null) return true;
         if (_backdrop == null)
         {
-            _backdrop = modal.Factory.CreateAsync(modal.Element, modal.DismissBackdrop, LoadToken);
+            Task<IUIBackdrop>? created = null;
+            Task Dismiss()
+            {
+                if (created?.Status == TaskStatus.RanToCompletion && modal.CurrentBackdrop == created.Result) modal.RequestDismiss(DismissSource.Backdrop);
+                return Task.CompletedTask;
+            }
+            _backdrop = created = modal.Factory.CreateAsync(modal.Element, Dismiss, LoadToken);
             Observe(_backdrop);
             Check(token);
             if (_pending != 0) return false;
@@ -47,31 +52,8 @@ internal sealed partial class WindowRequest
             }
             else Destination ??= entry;
         }
-        if (NewOpening)
-        {
-            Destination = Opening;
-            Opening!.PriorFocus = Focus;
-        }
-        else if (_removed != null)
-        {
-            foreach (var removed in _removed)
-            {
-                if (removed == Owner.Top || Destination == null || removed.Order > Destination.Order)
-                    Focus = removed.PriorFocus;
-            }
-        }
+        if (NewOpening) Destination = Opening;
         Next = Destination?.Instance;
-    }
-
-    private void TransferFocus(WindowRef entry)
-    {
-        var history = Owner.Openings;
-        int index = history.IndexOf(entry);
-        if (index + 1 < history.Count) history[index + 1].PriorFocus = entry.PriorFocus;
-        else if (NewOpening) Opening!.PriorFocus = entry.PriorFocus;
-        entry.PriorFocus = null;
-        if (((ModalContainerNode)Owner).BackdropMode == ModalBackdropMode.Shared &&
-            (Destination != null || index != 0)) entry.Backdrop = null;
     }
 
     internal static ValueTask ReleaseBackdrop(WindowRef entry)

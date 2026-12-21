@@ -195,6 +195,7 @@ internal sealed partial class UIKernel(UIContext ui)
     internal bool DependsOn(UIOperation result, WindowRequest source)
     {
         if (result.IsCompleted) return false;
+        if (source.Owner is ModalContainerNode modal && modal.WaitingForIdle(result)) return true;
         if (result is CloseWait { Owner: { } close }) result = close;
         foreach (var queue in _queues.Values)
         {

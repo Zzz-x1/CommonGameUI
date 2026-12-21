@@ -621,8 +621,8 @@ public partial class ModalContainerNode : ContainerNode
             return null;
         }
     }
-    internal object? FocusBefore(UINode modal) => modal is WindowViewBase ? Top?.PriorFocus : ((ModalRecord)modal.Presentation!).Focus.Target;
-    internal object? BackgroundFocus => Top != null ? Openings[0].PriorFocus : _modals.FirstOrDefault()?.Focus.Target;
+    internal object? FocusBefore(UINode modal) => modal is WindowViewBase ? null : ((ModalRecord)modal.Presentation!).Focus.Target;
+    internal object? BackgroundFocus => _modals.FirstOrDefault()?.Focus.Target;
 
     public void ConfigureBackdrop(IUIBackdropFactory factory, ModalBackdropMode mode = ModalBackdropMode.Shared)
     {

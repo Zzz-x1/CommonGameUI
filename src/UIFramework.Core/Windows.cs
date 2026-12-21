@@ -29,7 +29,6 @@ public abstract class WindowRef
     internal UIOperation? Closing;
     internal DialogSession? Dialog;
     internal IUIBackdrop? Backdrop;
-    internal object? PriorFocus;
     internal bool Published;
     internal long Order;
 
@@ -165,6 +164,7 @@ public abstract partial class ContainerNode
 
     internal void RemoveOpening(WindowRef opening)
     {
+        if (opening.Dialog is { } dialog) dialog.Owner.ReleaseQuestion(dialog);
         Openings.Remove(opening);
         opening.Channel!.Current = null;
         opening.Published = false;

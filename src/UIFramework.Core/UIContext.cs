@@ -229,18 +229,13 @@ public sealed class UIContext : IAsyncDisposable
         if (ReferenceEquals(previous, current)) return false;
         InputOwnerNode = current;
         Root.ApplyState();
-        RestoreModalFocus(previous, current, closing, restoreFocus);
-        return true;
-    }
-
-    internal void RestoreModalFocus(UINode? previous, UINode? current, ModalContainerNode? closing, object? restoreFocus)
-    {
+        if (previous is WindowViewBase || current is WindowViewBase) return true;
         if (current != null)
         {
             var history = current.Parent == closing ? restoreFocus : current.LastFocus;
             if (history is FocusBookmark saved)
             {
-                if (saved.TryRestore(this, current)) return;
+                if (saved.TryRestore(this, current)) return true;
                 history = null;
             }
             if (!FocusPage(current, history)) Host.ClearFocus();
@@ -253,6 +248,7 @@ public sealed class UIContext : IAsyncDisposable
                 : background != null && Host.TryFocus(null, background);
             if (!restored) ClearDepartingFocus(previous);
         }
+        return true;
     }
 
     private sealed class FocusBookmark

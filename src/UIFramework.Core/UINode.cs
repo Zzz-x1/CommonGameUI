@@ -67,6 +67,7 @@ public class UINode : IUINode
     internal int ButtonLocks;
     internal bool CanActivate => _interactive && CommittedVisible;
     internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked;
+    internal bool CanAnswer => IsActive && !_inputLocked && Parent?.IsInteractive == true;
     public bool IsInteractive => IsVisible && IsActive && InputUnlocked && Context.PendingModal == null && (Parent?.IsInteractive ?? true);
     public CancellationToken Lifetime { get { VerifyAccess(); return _lifetime.Token; } }
     private int _transitionOrder;

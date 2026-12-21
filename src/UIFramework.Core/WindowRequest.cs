@@ -308,7 +308,8 @@ internal sealed partial class WindowRequest
         {
             foreach (var entry in _removed)
             {
-                if (Owner is ModalContainerNode) TransferFocus(entry);
+                if (Owner is ModalContainerNode { BackdropMode: ModalBackdropMode.Shared } &&
+                    (Destination != null || entry != Owner.Openings[0])) entry.Backdrop = null;
                 Owner.RemoveOpening(entry);
             }
         }

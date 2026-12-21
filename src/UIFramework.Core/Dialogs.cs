@@ -12,6 +12,10 @@ public sealed class Window<TView, TArgs, TResult>(string resource, Func<TView>? 
     internal readonly Func<TView> Create = factory ?? (static () => new TView());
 }
 
+public abstract class Dialog<TResult> : Dialog<ValueTuple, TResult>
+{
+}
+
 public abstract class Dialog<TArgs, TResult> : ParameterizedWindow<TArgs>
 {
     protected void Complete(TResult answer)
@@ -36,7 +40,8 @@ public abstract class Dialog<TArgs, TResult> : ParameterizedWindow<TArgs>
     private DialogSession? Accept()
     {
         VerifyAccess();
-        if (!IsInteractive || Self.Dialog is not { } session || session.Settled) return null;
+        // The running callback may itself own the page-wide button protection.
+        if (!CanAnswer || Self.Dialog is not { } session || session.Settled) return null;
         if (!session.Token.IsCancellationRequested) return session;
         session.Cancelled = true;
         _ = CloseSelfAsync();
@@ -54,6 +59,7 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
     internal CancellationTokenRegistration Registration;
     internal LinkedListNode<DialogSession>? Pending;
     internal Action? Start;
+    internal Type? Reservation;
     internal WindowRef? Opening;
     internal bool Answered, Cancelled;
     internal bool Settled => Answered || Cancelled || Result.IsCompleted;
@@ -63,6 +69,7 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
     {
         if (Result.IsCompleted) return;
         Registration.Dispose();
+        Owner.ReleaseQuestion(this);
         Start = null;
         if (Opening != null) Opening.Dialog = null;
         Opening = null;
@@ -77,15 +84,10 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
 public partial class ModalContainerNode
 {
     private LinkedList<DialogSession>? _pending;
+    private HashSet<Type>? _questions;
     internal int Outstanding;
     internal bool Recheck;
     internal IUIBackdropFactory? Factory => _backdropDisabled ? null : _backdropFactory ?? Context.DefaultBackdropFactory;
-
-    internal Task DismissBackdrop()
-    {
-        RequestDismiss(DismissSource.Backdrop);
-        return Task.CompletedTask;
-    }
 
     internal void VerifyModal()
     {
@@ -133,9 +135,21 @@ public partial class ModalContainerNode
     public bool RequestDismiss(DismissSource source)
     {
         VerifyAccess();
-        if (Top?.Instance is not { } view) return Context.PendingModal == this || _modals.Count != 0;
+        if (Top?.Instance is not { } view) return Context.PendingModal == this;
         if (view.IsInteractive && Top.Dialog?.Settled != true) view.Dismiss?.Invoke(source);
         return true;
+    }
+
+    public UIOperation<TResult> ShowDialogAsync<TView, TResult>(Window<TView, ValueTuple, TResult> window,
+        CancellationToken cancellationToken = default) where TView : Dialog<TResult>, new()
+    {
+        return Ask(window, default, cancellationToken, false);
+    }
+
+    public UIOperation<TResult> EnqueueDialogAsync<TView, TResult>(Window<TView, ValueTuple, TResult> window,
+        CancellationToken cancellationToken = default) where TView : Dialog<TResult>, new()
+    {
+        return Ask(window, default, cancellationToken, true);
     }
 
     public UIOperation<TResult> ShowDialogAsync<TView, TArgs, TResult>(Window<TView, TArgs, TResult> window,
@@ -164,8 +178,27 @@ public partial class ModalContainerNode
         }
         void Open()
         {
-            OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode,
-                window.CacheMode, token, session);
+            if (window.WindowMode == WindowInstanceMode.Single)
+            {
+                if (!(_questions ??= new()).Add(typeof(TView)))
+                {
+                    var error = new InvalidOperationException("This single dialog already has a question.");
+                    Context.Report(error, "Duplicate question");
+                    session.Finish(ExceptionDispatchInfo.Capture(error), null);
+                    return;
+                }
+                session.Reservation = typeof(TView);
+            }
+            try
+            {
+                OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode,
+                    window.CacheMode, token, session);
+            }
+            catch
+            {
+                ReleaseQuestion(session);
+                throw;
+            }
         }
         if (enqueue && (Outstanding != 0 || Top != null || _pending?.Count > 0 || Context.Kernel.Delivering))
         {
@@ -176,6 +209,21 @@ public partial class ModalContainerNode
         }
         else Open();
         return result;
+    }
+
+    internal void ReleaseQuestion(DialogSession session)
+    {
+        if (session.Reservation == null) return;
+        _questions!.Remove(session.Reservation);
+        session.Reservation = null;
+    }
+
+    internal bool WaitingForIdle(UIOperation result)
+    {
+        if (_pending == null) return false;
+        foreach (var pending in _pending)
+            if (pending.Result == result) return true;
+        return false;
     }
 
     internal void CheckQueue()
@@ -230,12 +278,17 @@ public partial class ModalContainerNode
 
     internal void Lost(WindowRef opening)
     {
-        int index = Openings.IndexOf(opening);
-        if (index + 1 < Openings.Count) Openings[index + 1].PriorFocus = opening.PriorFocus;
-        opening.PriorFocus = null;
         RemoveOpening(opening);
         if (Top == null) Context.TrackModal(this, false);
-        else if (BackdropMode == ModalBackdropMode.Shared) opening.Backdrop = null;
+        else if (BackdropMode == ModalBackdropMode.Shared)
+        {
+            opening.Backdrop = null;
+            if (State == NodeState.Ready && Top.Instance!.IsVisible)
+            {
+                Top.Backdrop?.BringToFront();
+                Top.Instance.Element!.BringToFront();
+            }
+        }
     }
 
     protected override Task OnDisposeAsync()

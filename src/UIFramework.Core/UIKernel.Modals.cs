@@ -45,7 +45,6 @@ internal sealed partial class UIKernel
         {
             modal.VerifyModal();
             if (slot.Window!.Action != WindowAction.Open) return;
-            slot.Window.Focus = ui.CaptureModalFocus(ui.Host.CaptureFocus());
             if (modal.Top != null || ui.PendingModal != null) return;
             ui.PendingModal = modal;
             GateBackground(ui.Root, false);
@@ -110,19 +109,17 @@ internal sealed partial class UIKernel
         }
         if (prior != next)
         {
-            if (prior?.Backdrop != null && request.Removed?.Contains(prior) != true)
+            if (prior?.Backdrop != null && (request.NewOpening || prior.Backdrop == next?.Backdrop))
                 WriteBackdrop(prior.Backdrop, true, true);
             if (next?.Backdrop is { } backdrop)
             {
-                if (backdrop == prior?.Backdrop && request.Removed?.Contains(prior) == true)
-                    WriteBackdrop(backdrop, true, true);
                 if (request.NewOpening && backdrop != prior?.Backdrop) WriteBackdrop(backdrop, false, false);
                 Raise(backdrop);
                 WriteBackdrop(backdrop, true, false);
                 if (!request.NewOpening) Raise(next.Instance!.Element!);
             }
         }
-        if (_previousOwner != _nextOwner || ui.PendingModal != null || request.Action != WindowAction.Expire)
+        if (_previousOwner != _nextOwner || ui.PendingModal != null || request.Action != WindowAction.Expire || prior?.Instance?.InputUnlocked == false)
             StageInput(ui.Root, true, !WaitingForFirst(slot), slot);
     }
 
@@ -168,11 +165,5 @@ internal sealed partial class UIKernel
             var operation = new LifecycleContext(change.Node, request.Owner, request.Reason, _previousOwner, _nextOwner);
             change.Node.DispatchPageState(operation, change.Active, false, true);
         }
-        if (_previousOwner == _nextOwner) return;
-        try
-        {
-            ui.RestoreModalFocus(_previousOwner, _nextOwner, request.NewOpening ? null : (ModalContainerNode)request.Owner, request.Focus);
-        }
-        catch (Exception error) { ui.Report(error, "Modal focus"); }
     }
 }

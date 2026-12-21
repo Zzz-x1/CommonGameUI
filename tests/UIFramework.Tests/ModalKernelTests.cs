@@ -63,6 +63,7 @@ public sealed class ModalKernelTests
     private sealed class Question : Dialog<string, bool>
     {
         internal int Activations, Closes, Dismissals;
+        internal Action? Activated;
         internal readonly Button Yes = new(), No = new(), Quit = new();
         internal Task<int>? Load;
         internal int Applied;
@@ -87,11 +88,31 @@ public sealed class ModalKernelTests
         protected override void OnActivated(StateChangeContext context)
         {
             Activations++;
+            Activated?.Invoke();
         }
 
         protected override void OnClose()
         {
             Closes++;
+        }
+    }
+
+    private sealed class Logout : Dialog<bool>
+    {
+        protected override void OnCreate()
+        {
+            BindDismiss(_ => Complete(true), protect: this);
+        }
+    }
+
+    private sealed class Circular : WindowView
+    {
+        internal ModalContainerNode Modal = null!;
+        internal Window<Question, string, bool> Question = null!;
+
+        protected override void OnOpen()
+        {
+            Prepare(async token => await Modal.EnqueueDialogAsync(Question, "Circular", token), _ => { });
         }
     }
 
@@ -457,11 +478,14 @@ public sealed class ModalKernelTests
         host.Tick();
         var failure = new Exception();
         ((MemoryElement)Current.Element!).DisposeFailure = failure;
+        var secondary = new Exception("mask cleanup");
+        Assert.Single(masks.Made).DisposeFailure = secondary;
         var next = modal.EnqueueDialogAsync(question, "B");
         Current.Yes.Click();
         host.Tick();
         Assert.Same(failure, Assert.Throws<Exception>(() => answer.GetResult()));
-        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.Contains(failure, host.Errors);
+        Assert.Same(secondary, Assert.Single(UIFailure.GetSecondaryExceptions(failure)));
         host.Tick();
         Assert.Equal("B", Current.Parameters);
         Assert.False(next.IsCompleted);
@@ -575,5 +599,265 @@ public sealed class ModalKernelTests
         Assert.Same(view, ui.InputOwner);
         Assert.True(view.IsInteractive);
         Assert.Equal(0, Assert.Single(masks.Made).Disposals);
+    }
+
+    [Fact]
+    public async Task SingleQuestionIsReservedImmediatelyButWaitingInvitationsAreNot()
+    {
+        await using var ui = await Create();
+        var view = Open();
+        var logout = new Window<Logout, ValueTuple, bool>("Logout");
+        var later = modal.EnqueueDialogAsync(logout);
+        var nested = modal.ShowDialogAsync(logout);
+        var duplicate = modal.ShowDialogAsync(logout);
+        host.Tick();
+        Assert.Throws<InvalidOperationException>(() => duplicate.GetResult());
+        Assert.True(modal.Current!.IsInteractive);
+        Assert.True(modal.RequestDismiss(DismissSource.Escape));
+        host.Tick();
+        Assert.True(nested.GetResult());
+        Assert.False(later.IsCompleted);
+        Assert.True(view.IsInteractive);
+        Assert.Equal(2, loader.Loaded.Count);
+        _ = modal.CloseAsync(view.Self);
+        host.Tick();
+        host.Tick();
+        Assert.True(modal.RequestDismiss(DismissSource.Escape));
+        host.Tick();
+        Assert.True(later.GetResult());
+        Assert.Equal(3, loader.Loaded.Count);
+    }
+
+    [Fact]
+    public async Task ExpiredInvitationWaitsForItsOwnCleanupWithoutBlockingTheAlert()
+    {
+        await using var ui = await Create(ModalBackdropMode.PerModal);
+        using var token = new CancellationTokenSource();
+        var delay = new Delay();
+        var view = new Question();
+        view.AddLifecycle(delay);
+        var result = modal.ShowDialogAsync(new Window<Question, string, bool>("Q", () => view), "Invite", token.Token);
+        host.Tick();
+        var oldMask = Assert.Single(masks.Made);
+        var alert = Open();
+        token.Cancel();
+        host.Tick();
+        Assert.False(result.IsCompleted);
+        Assert.True(alert.IsInteractive);
+        delay.Gate.SetResult(true);
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => result.GetResult());
+        await oldMask.Dismiss();
+        Assert.Equal(0, alert.Leaves);
+        Assert.Equal(1, view.Closes);
+        Assert.True(alert.IsInteractive);
+    }
+
+    [Fact]
+    public async Task CancellingBatchReturnDoesNotCancelIndependentCoveredExpiry()
+    {
+        await using var ui = await Create();
+        var view = Open();
+        using var expiry = new CancellationTokenSource();
+        using var back = new CancellationTokenSource();
+        var invitation = modal.ShowDialogAsync(question, "Invite", expiry.Token);
+        host.Tick();
+        var alert = modal.ShowDialogAsync(prompt, 5);
+        host.Tick();
+        var close = modal.CloseToAsync(view.Self, back.Token);
+        back.Cancel();
+        expiry.Cancel();
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(close.GetResult);
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => invitation.GetResult());
+        Assert.True(modal.Current!.IsInteractive && ((MemoryElement)modal.Current.Element!).Interactive);
+        Assert.False(alert.IsCompleted);
+        modal.RequestDismiss(DismissSource.Escape);
+        host.Tick();
+        Assert.Equal(5, alert.GetResult());
+        Assert.True(view.IsInteractive);
+    }
+
+    [Fact]
+    public async Task OldResultAndNewOpeningHaveIndependentLifetimes()
+    {
+        await using var ui = await Create();
+        var first = new Question();
+        var delay = new Delay();
+        first.AddLifecycle(delay);
+        var old = modal.ShowDialogAsync(new Window<Question, string, bool>("Q", () => first), "Old");
+        host.Tick();
+        first.Yes.Click();
+        host.Tick();
+        var next = modal.ShowDialogAsync(question, "New");
+        host.Tick();
+        Assert.Equal("New", Current.Parameters);
+        Assert.False(old.IsCompleted);
+        delay.Gate.SetResult(true);
+        host.Tick();
+        Assert.True(old.GetResult());
+        Assert.True(Current.IsInteractive);
+        Assert.False(next.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectCloseContinuationRunsBeforeIdleCheck(bool delayClose)
+    {
+        await using var ui = await Create();
+        var view = new Settings();
+        var delay = new Delay();
+        if (delayClose) view.AddLifecycle(delay);
+        var details = modal.OpenAsync(new Window<Settings>("Details", () => view));
+        host.Tick();
+        var invitation = modal.EnqueueDialogAsync(question, "Invitation");
+        async Task Claim()
+        {
+            await modal.CloseAsync(details.GetResult());
+            await modal.OpenAsync(new Window<Settings>("Reward"));
+        }
+        var claim = Claim();
+        host.Tick();
+        if (delayClose)
+        {
+            Assert.Single(loader.Loaded);
+            delay.Gate.SetResult(true);
+            host.Tick();
+        }
+        Assert.Null(modal.Current);
+        Assert.Single(loader.Loaded);
+        host.Tick();
+        Assert.True(claim.IsCompletedSuccessfully);
+        Assert.IsType<Settings>(modal.Current);
+        Assert.False(invitation.IsCompleted);
+        Assert.Equal(2, loader.Loaded.Count);
+        _ = modal.CloseCurrentAsync();
+        host.Tick();
+        Assert.Null(modal.Current);
+        host.Tick();
+        Assert.Equal("Invitation", Current.Parameters);
+    }
+
+    [Fact]
+    public async Task QueuedIdleFramesDoNotAllocateOrStartMoreWork()
+    {
+        await using var ui = await Create();
+        _ = Open();
+        for (int i = 0; i < 64; i++)
+            _ = modal.EnqueueDialogAsync(question, "Invite");
+        for (int i = 0; i < 128; i++)
+            host.Tick();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10000; i++)
+            host.Tick();
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, bytes);
+        Assert.Single(loader.Loaded);
+    }
+
+    [Fact]
+    public async Task ExpiryAfterPublicationUsesTheFollowingCommit()
+    {
+        await using var ui = await Create();
+        using var token = new CancellationTokenSource();
+        var answer = modal.ShowDialogAsync(question, "Invite", token.Token);
+        host.Tick();
+        var invite = Current;
+        var top = Open();
+        invite.Activated = token.Cancel;
+        _ = modal.CloseAsync(top.Self);
+        host.Tick();
+        Assert.Same(invite, modal.Current);
+        Assert.False(answer.IsCompleted);
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => answer.GetResult());
+        Assert.Null(modal.Current);
+        Assert.Equal(1, invite.Closes);
+    }
+
+    [Fact]
+    public async Task DialogInputAndQueueRejectWorkerAccessBeforeMutation()
+    {
+        await using var ui = await Create();
+        var view = Open();
+        int rejected = 0;
+        var thread = new Thread(() =>
+        {
+            try { modal.RequestDismiss(DismissSource.Escape); }
+            catch (InvalidOperationException) { rejected++; }
+            try { modal.EnqueueDialogAsync(question, "Worker"); }
+            catch (InvalidOperationException) { rejected++; }
+            try { view.Close.Click(); }
+            catch (InvalidOperationException) { rejected++; }
+        });
+        thread.Start();
+        thread.Join();
+        Assert.Equal(3, rejected);
+        Assert.Equal(0, view.Leaves);
+        Assert.True(view.IsInteractive);
+        _ = modal.CloseAsync(view.Self);
+        host.Tick();
+        host.Tick();
+        Assert.Null(modal.Current);
+    }
+
+    [Fact]
+    public async Task DelayedPurchaseClosesOnceAndCommitsOnlyAfterAnswerCleanup()
+    {
+        await using var ui = await Create();
+        var shop = Open();
+        var confirmation = new Question();
+        var delay = new Delay();
+        confirmation.AddLifecycle(delay);
+        var buy = new Window<Question, string, bool>("Buy", () => confirmation);
+        int gold = 100, owned = 0, quantity = 2;
+        var rewardFailure = new Exception("Reward unavailable");
+        shop.Leave = async () =>
+        {
+            int ordered = quantity;
+            if (!await modal.ShowDialogAsync(buy, $"Buy {ordered}?")) return;
+            owned += ordered;
+            gold -= 20 * ordered;
+            await modal.ShowDialogAsync(prompt, ordered);
+        };
+        shop.Close.Click();
+        host.Tick();
+        confirmation.Yes.Click();
+        confirmation.Yes.Click();
+        shop.Back.Click();
+        host.Tick();
+        Assert.True(shop.IsInteractive);
+        Assert.Equal(100, gold);
+        quantity = 3;
+        shop.Close.Click();
+        modal.RequestDismiss(DismissSource.Escape);
+        Assert.Equal(1, shop.Leaves);
+        delay.Gate.SetResult(true);
+        host.Tick();
+        Assert.Equal(2, owned);
+        Assert.Equal(60, gold);
+        loader.LoadFailure = rewardFailure;
+        host.Tick();
+        host.Tick();
+        Assert.Same(rewardFailure, Assert.Single(host.Errors));
+        Assert.Equal(1, confirmation.Closes);
+        Assert.True(shop.IsInteractive && !shop.Close.Blocked);
+        Assert.Equal(2, owned);
+    }
+
+    [Fact]
+    public async Task PreparationCannotWaitForTheSameModalToBecomeIdle()
+    {
+        await using var ui = await Create();
+        var open = modal.OpenAsync(new Window<Circular>("Circular",
+            () => new Circular { Modal = modal, Question = question }));
+        host.Tick();
+        Assert.Contains("Circular", Assert.Throws<InvalidOperationException>(() => open.GetResult()).Message);
+        host.Tick();
+        Assert.Single(loader.Loaded);
+        Assert.Null(modal.Current);
+        Assert.True(background.IsInteractive);
     }
 }
