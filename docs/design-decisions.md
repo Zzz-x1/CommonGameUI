@@ -3411,7 +3411,11 @@ await cards.CloseAsync(right);
 
 **返回与关闭。** 全局返回调用 `pages.PopAsync()`。已打开详情的返回按钮可直接绑定 `CloseSelfAsync`，它只在该次打开仍为栈顶时关闭。指定的 `PopToAsync(bag)` 保留背包并退出其上所有页面。若详情在提交前失败，依赖这次进入的无目标返回随之取消，避免误关背包。无参再次进入栈内已有的单实例背包，返回原引用。带参原位更新只用于 Panel，Stack 不默默改写已有历史。
 
-**嵌入式分类页。** 提议在 `OnCreate()` 里用 `BindTabs` 同步登记。示例的 `Body` 只放分类页，直接子节点名作为唯一键，选择按钮置于外面。重复名称、初选名不存在或缺失挂载点都立即报错。框架复用资源里的控件，普通分类页无需额外的 View 类。
+##### 内嵌 Tab 与自定义 View
+
+**已确定自动发现嵌入页。** 在父 View 的 `OnCreate()` 里调用 `BindTabs("Body", initial: "Equipment")`，按 `Body` 的直接子节点名登记现有页面。选择按钮置于外面。重复名称、初选名不存在或缺失挂载点都立即报错。沿用预制体或场景里的控件，不加载或克隆子页。普通分类页无需自定义 View。
+
+**自定义子页提案。** 在父页的同一次 `OnCreate()` 内，按已发现的名字调用 `tabs.BindView<TView>(name)` 指定可选的 C# 逻辑。名字不存在或同一项重复指定 View 时立即报错。只登记类型，等父页完成声明后再准备初选页。下例为两个分类都指定 View，也可以只给其中一项指定。
 
 ```csharp
 public sealed class InventoryView : WindowView
@@ -3419,6 +3423,9 @@ public sealed class InventoryView : WindowView
     protected override void OnCreate()
     {
         var tabs = BindTabs("Body", initial: "Equipment");
+        tabs.BindView<EquipmentView>("Equipment");
+        tabs.BindView<MaterialsView>("Materials");
+
         BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
         BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
         BindClick("Back", CloseSelfAsync);
@@ -3427,6 +3434,35 @@ public sealed class InventoryView : WindowView
 ```
 
 **初选与切换。** 初选随背包一起准备和提交，父页无需等待子页的正式切换操作。其他子页默认首次选择时准备。运行期调用 `SwitchAsync(name)`，通过 `CurrentName` 读取已提交的选中项，`HideAsync()` 收起内容。嵌套初选只等待实际选中的子树。选填的提前初始化放到父页显示之后，其配置写法待单独评审。
+
+**子页生命周期提案。** 自定义页继承 `TabView`，以对应的子节点为控件路径起点。子页由父窗口持有，不分配独立的 `WindowRef`。下例中 `SortEquipment`、`inventory` 和 `DisplayEquipment` 由项目提供。
+
+```csharp
+public sealed class EquipmentView : TabView
+{
+    protected override void OnCreate()
+    {
+        BindClick("Sort", SortEquipment);
+    }
+
+    protected override void OnOpen()
+    {
+        Prepare(ct => inventory.LoadEquipmentAsync(ct), DisplayEquipment);
+    }
+}
+```
+
+| 玩家操作 | 建议的子页回调顺序 |
+| --- | --- |
+| 首次打开背包，初选装备 | 父页 `OnCreate` 完成登记，接收可选参数并执行 `OnOpen`。装备页执行 `OnCreate`、`OnOpen`。父页和初选子树的必要准备及布局完成后一起提交，装备页收到 `OnEntered`。材料页尚未初始化。 |
+| 首次切换到材料 | 在原材料节点上创建并绑定 View，运行 `OnCreate`、`OnOpen`。准备成功后提交切换，装备页收到 `OnExited`，材料页收到 `OnEntered`。准备失败则仍选中装备。 |
+| 再次切回装备 | 复用已准备的装备页。退出材料并进入装备，不重新调用 `OnCreate`、`OnOpen` 或 `OnClose`。再次选择当前项不重复派发进入通知。 |
+| 真正关闭背包 | 本次打开中成功准备过的子页各收到一次 `OnClose`，包括已隐藏的子页。未使用的子页没有关闭回调。 |
+| 从空闲缓存重开背包 | 复用的 View 不重复执行 `OnCreate`。每个子页在这次打开中首次准备时重新执行 `OnOpen`。 |
+
+**提前准备。** 显式预热也可以触发子页的 `OnCreate` 和 `OnOpen`，此时子页保持隐藏。首次选择时接着等待或直接复用已完成的准备。每次成功切入才调用 `OnEntered`，获得输入时才调用 `OnActivated`。关闭父页会撤销尚未完成的准备，迟到结果不能写入新一轮打开。
+
+##### 缓存与按钮保护
 
 **显示、关闭与缓存。** 返回背包或重新显示对比卡保留原引用和令牌，显示前补齐必要更新。返回保留分类与是否缓存无关。关闭结束本次打开，默认销毁。`KeepAlive` 只允许复用已关闭且空闲的实例，重开会获得新的引用和令牌，旧回调仍占用实例时另建。清理空闲缓存沿用容器的 `ClearCacheAsync<TView>()`。
 
