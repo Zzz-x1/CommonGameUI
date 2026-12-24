@@ -89,7 +89,14 @@ public sealed partial class ViewModelWeaver
         {
             for (var baseType = parent; baseType != null && IsViewModel(baseType); baseType = baseType.BaseType?.Resolve())
             {
-                properties.AddRange(baseType.Properties.Where(p => p.GetMethod?.IsPublic == true && !p.HasParameters && properties.All(x => x.Name != p.Name)));
+                foreach (var property in baseType.Properties)
+                {
+                    if (property.GetMethod?.IsPublic != true || property.GetMethod.IsStatic || property.HasParameters) continue;
+                    var derived = properties.FirstOrDefault(p => p.Name == property.Name);
+                    if (derived == null) properties.Add(property);
+                    else if (Attribute(property, "FieldNotifyAttribute"))
+                        throw new InvalidOperationException($"{derived.FullName} cannot hide or override inherited [FieldNotify] property {property.FullName}.");
+                }
                 commands.AddRange(baseType.Methods.Where(m => Attribute(m, "CommandAttribute") && commands.All(x => x.Name != m.Name)));
             }
         }
@@ -337,7 +344,14 @@ public sealed partial class ViewModelWeaver
             {
                 var condition = Condition(command);
                 if (condition == null) il.Emit(OpCodes.Ldc_I4_1);
-                else { var property = properties.Single(p => p.Name == condition && p.PropertyType.FullName == "System.Boolean"); il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Callvirt, _module.ImportReference(property.GetMethod)); }
+                else
+                {
+                    var property = properties.SingleOrDefault(p => p.Name == condition);
+                    if (property?.PropertyType.FullName != "System.Boolean" || !Attribute(property, "FieldNotifyAttribute"))
+                        throw new InvalidOperationException($"{command.FullName} requires CanExecute '{condition}' to be a public [FieldNotify] bool property.");
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Callvirt, _module.ImportReference(property.GetMethod));
+                }
             }
             else
             {
