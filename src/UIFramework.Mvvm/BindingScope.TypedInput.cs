@@ -22,7 +22,7 @@ internal sealed partial class BindingScope
             var detach = subscribe(target, edit =>
             {
                 if (version != _inputVersion || _unsubscribe == null || Updating || _committing ||
-                    !Active || !Ready || Scope.Hidden) return;
+                    !Active || !Ready || !Scope.AcceptsInput) return;
                 CommitInput(commit, edit);
             }) ?? throw new InvalidOperationException("Input subscription must return a disconnect action.");
             // Subscribing can synchronously close the view.

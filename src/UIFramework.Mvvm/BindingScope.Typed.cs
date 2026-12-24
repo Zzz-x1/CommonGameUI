@@ -54,6 +54,7 @@ internal sealed partial class BindingScope
             internal bool Branch;
         }
 
+        internal override IListBinding? List { get; }
         private readonly Action<TypedConnection> _apply;
         private readonly List<Watch> _models = new();
         private readonly List<object> _roots = new();
@@ -73,10 +74,12 @@ internal sealed partial class BindingScope
         }
 
         internal TypedConnection(BindingScope scope, string[] names, BindingUpdateTiming timing,
-            Action<TypedConnection> apply, ICommandTarget? command) : base(scope, names, timing)
+            Action<TypedConnection> apply, ICommandTarget? command, IListBinding? list) : base(scope, names, timing)
         {
             _replace = Replace;
-            _refresh = RequestRefresh;
+            _refresh = list == null ? RequestRefresh : InvalidateSource;
+            List = list;
+            if (list != null) list.Connection = this;
             _apply = apply;
             _command = command;
         }
@@ -96,8 +99,17 @@ internal sealed partial class BindingScope
         private void StartAfterOpen()
         {
             if (Disposed) return;
-            if (_opening != null) _opening.ArgumentsCommitted -= StartAfterOpen;
-            _opening = null;
+            if (_opening != null)
+            {
+                _opening.ArgumentsCommitted -= StartAfterOpen;
+                _opening = null;
+                // Native attachment mutates the tree. Wait until publication has finished.
+                if (List != null)
+                {
+                    InvalidateList();
+                    return;
+                }
+            }
             Resume();
             Refresh();
         }
@@ -121,6 +133,17 @@ internal sealed partial class BindingScope
             Scope._runtime.Unsubscribe(edge);
         }
 
+        internal void InvalidateList()
+        {
+            Request(false);
+        }
+
+        private void InvalidateSource()
+        {
+            List!.SourceChanged();
+            InvalidateList();
+        }
+
         private void Replace()
         {
             if (Disposed || Scope.Dormant) return;
@@ -134,7 +157,22 @@ internal sealed partial class BindingScope
                     RemoveAt(i);
                 if (Disposed) return;
             }
-            Request(!_rendered || Timing == BindingUpdateTiming.Immediate);
+            if (Scope.ListRow is { Assigning: true } row)
+            {
+                // A physical row keeps its bindings, but every assignment has fresh input listeners.
+                CancelPending();
+                DetachInput();
+                _rendered = false;
+                Ready = false;
+                if (Active && row.HasItem)
+                {
+                    Resume();
+                    Refresh();
+                }
+                return;
+            }
+            if (List != null) InvalidateSource();
+            else Request(!_rendered || Timing == BindingUpdateTiming.Immediate);
         }
 
         internal void WatchRoot(IReplaceableSource root, bool available)
@@ -205,7 +243,7 @@ internal sealed partial class BindingScope
 
         private void Invoke()
         {
-            if (!Active || Scope.Hidden) return;
+            if (!Active || !Scope.AcceptsInput) return;
             Scope.Node.Context.Host.VerifyAccess();
             var name = SourcePaths[0];
             try
@@ -264,6 +302,14 @@ internal sealed partial class BindingScope
             Exception? first = null;
             while (_models.Count > 0)
                 try { RemoveAt(_models.Count - 1); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            try { List?.Suspend(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            try { DetachInput(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+        }
+
+        private void DetachInput()
+        {
+            Exception? first = null;
             var invoke = _invoke;
             _invoke = null;
             if (_command != null && invoke != null)
@@ -276,17 +322,21 @@ internal sealed partial class BindingScope
         {
             Exception? first = null;
             try { Suspend(); } catch (Exception error) { first = error; }
+            try { List?.Disconnect(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             try { _command?.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
     }
 
+    internal IListRow? ListRow { get; set; }
+    internal bool AcceptsInput => !Hidden && (ListRow == null || ListRow.CanInteract);
+
     internal IDisposable Connect(string[] names, BindingUpdateTiming timing, Action<TypedConnection> apply,
-        ICommandTarget? command = null)
+        ICommandTarget? command = null, IListBinding? list = null)
     {
         Node.Context.Host.VerifyAccess();
         if (_dispose != null) throw new ObjectDisposedException(nameof(BindingScope));
-        var binding = Own(new TypedConnection(this, names, timing, apply, command));
+        var binding = Own(new TypedConnection(this, names, timing, apply, command, list));
         try
         {
             binding.Start();

@@ -8,7 +8,7 @@ public static class BinderExtensions
     }
 }
 
-public readonly struct Binder
+public readonly partial struct Binder
 {
     private readonly BindingScope _scope;
 
