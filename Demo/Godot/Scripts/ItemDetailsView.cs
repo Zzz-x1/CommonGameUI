@@ -21,9 +21,11 @@ public partial class ItemDetailsView : EngineUI.UINode<string>
         Root.GetNode<Button>("Favorite").Pressed += Favorite;
         Root.GetNode<Button>("Compare").Pressed += Compare;
         var vm = this.CreateViewModel<ClientItemVm>("Item"); vm.Initialize(App.Store, Parameters);
-        this.Bind("Item.Name", Root.GetNode<Label>("Name").Bindable().Text);
-        this.Bind("Item.Description", Root.GetNode<Label>("Description").Bindable().Text);
-        this.Bind("Item.Count", Root.GetNode<Label>("Count").Bindable().Text);
+        var item = vm.AsSource();
+        var bind = this.GetBinder();
+        bind.Text(Root.GetNode<Label>("Name"), item.Name);
+        bind.Text(Root.GetNode<Label>("Description"), item.Description);
+        bind.Text(Root.GetNode<Label>("Count"), item.Count);
         this.Bind("Item.Icon", Root.GetNode<TextureRect>("Icon").Bindable().Texture);
         Refresh();
         return Task.CompletedTask;

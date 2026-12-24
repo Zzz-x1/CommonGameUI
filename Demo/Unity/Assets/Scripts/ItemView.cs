@@ -23,8 +23,10 @@ public sealed class ItemView : EngineUI.UINode<int>
         {
             _bindings = new ViewBindings(this);
             var vm = this.CreateViewModel<ClientItemVm>("Item"); vm.Initialize(UnityClient.Instance.Store, Parameters);
-            this.Bind("Item.Name", this.GetControl<Text>("Panel/Title").Bindable().Text);
-            this.Bind("Item.Description", this.GetControl<Text>("Panel/Text").Bindable().Text);
+            var item = vm.AsSource();
+            var bind = this.GetBinder();
+            bind.Text(this.GetControl<Text>("Panel/Title"), item.Name);
+            bind.Text(this.GetControl<Text>("Panel/Text"), item.Description);
             _bindings.Button("Panel/Compare", () => UnityClient.Instance.CompareAsync(Parameters));
             _bindings.Button("Panel/Back", UnityClient.Instance.BackAsync);
             return Task.CompletedTask;
