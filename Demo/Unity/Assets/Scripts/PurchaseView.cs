@@ -39,7 +39,7 @@ namespace StarCourt.UnityDemo
                     return $"数量 {quantity} · 合计 {total} 金币\n\n{detail}";
                 });
             this.BindCommand("Purchase.Close", this.GetControl<Button>("Panel/Close").Bindable().Click);
-            this.BindCommand("Purchase.Buy", this.GetControl<Button>("Panel/Buy").Bindable().Click);
+            this.GetBinder().Command(this.GetControl<Button>("Panel/Buy"), purchase.AsSource().Buy);
             DismissRequested = _ => App.Modals.CloseAsync(this);
             return Task.CompletedTask;
         }

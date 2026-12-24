@@ -35,6 +35,44 @@ public static class BindingTargets
         return binder.TwoWay(slider, value, RangeAdapterDefinition.WriteValue, Subscribe, commit, timing);
     }
 
+    public static IDisposable Command<T>(this Binder binder, BaseButton button, CommandRef<T> command,
+        object? parameter = null) where T : class
+    {
+        return binder.Command(BaseButtonAdapterDefinition.CreateClick(button), command, parameter);
+    }
+
+    public static IDisposable TwoWay<T>(this Binder binder, BaseButton toggle, PropertyRef<T, bool> value,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(toggle, value, static (control, pressed) => control.SetPressedNoSignal(pressed),
+            static (control, edit) =>
+            {
+                BaseButton.ToggledEventHandler listener = edit.Invoke;
+                control.Toggled += listener;
+                return () =>
+                {
+                    if (GodotObject.IsInstanceValid(control)) control.Toggled -= listener;
+                };
+            }, timing);
+    }
+
+    public static IDisposable TwoWay<T>(this Binder binder, LineEdit input, PropertyRef<T, string> value,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(input, value, static (control, text) =>
+        {
+            if (control.Text != text) control.Text = text;
+        }, static (control, edit) =>
+        {
+            LineEdit.TextChangedEventHandler listener = edit.Invoke;
+            control.TextChanged += listener;
+            return () =>
+            {
+                if (GodotObject.IsInstanceValid(control)) control.TextChanged -= listener;
+            };
+        }, timing);
+    }
+
     private static Action Subscribe(GodotRange slider, Action<float> edit)
     {
         void Changed(double value)

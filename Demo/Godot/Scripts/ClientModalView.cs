@@ -44,7 +44,7 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
             Text("Center/Pages/Text/Body", $"{item.Name} × {Parameters.Quantity}\n\n共计 {item.Price * Parameters.Quantity} 金币\n\n购买后返回商品页面，奖励自动存入背包。");
             var confirm = Get<Button>("Center/Confirm");
             confirm.Text = "购买";
-            this.BindCommand("Purchase.Buy", confirm.Bindable().Click);
+            this.GetBinder().Command(confirm, purchase.AsSource().Buy);
         }
         else Wire("Center/Confirm", ConfirmAsync);
         _pages = await this.CreateContainerAsync<TabContainerNode>("Content", Get<Control>("Center/Pages"), token);
@@ -156,8 +156,8 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
         var vm = this.CreateViewModel<ClientSettingsVm>("Settings");
         vm.Initialize(App.Store, App.ApplySettings);
         this.GetBinder().TwoWay(Get<HSlider>(path + "SettingPages/声音/Volume"), vm.AsSource().Volume);
-        this.Bind("Settings.Fullscreen", Get<CheckButton>(path + "SettingPages/画面/Fullscreen").Bindable().ButtonPressed, BindingMode.TwoWay);
-        this.Bind("Settings.FullMotion", Get<CheckButton>(path + "SettingPages/演出/FullMotion").Bindable().ButtonPressed, BindingMode.TwoWay);
+        this.GetBinder().TwoWay(Get<CheckButton>(path + "SettingPages/画面/Fullscreen"), vm.AsSource().Fullscreen);
+        this.GetBinder().TwoWay(Get<CheckButton>(path + "SettingPages/演出/FullMotion"), vm.AsSource().FullMotion);
         var quality = Get<OptionButton>(path + "SettingPages/画面/Quality");
         foreach (var n in new[]
         {

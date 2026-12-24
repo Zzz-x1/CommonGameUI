@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using UIFramework;
 using UIFramework.Mvvm;
+using UIFramework.Mvvm.Unity;
 using UIFramework.Unity;
 using UnityEngine;
 using UnityEngine.Playables;
@@ -177,6 +178,20 @@ namespace StarCourt.UnityDemo.Tests
             int gold = _app.Store.State.Gold;
             int owned = _app.Store.State.Inventory[0];
             int total = ClientStore.Prices[0] * 2;
+            var input = new GameObject("Draft", typeof(RectTransform), typeof(InputField)).GetComponent<InputField>();
+            try
+            {
+                var draft = new ClientInventoryItemVm { Text = "Potion" };
+                using (purchase.GetBinder().TwoWay(input, draft.AsSource().Text))
+                {
+                    Assert.That(input.text, Is.EqualTo("Potion"));
+                    input.onValueChanged.Invoke("Stone");
+                    Assert.That(draft.Text, Is.EqualTo("Stone"));
+                }
+                input.onValueChanged.Invoke("Detached");
+                Assert.That(draft.Text, Is.EqualTo("Stone"));
+            }
+            finally { UnityEngine.Object.Destroy(input.gameObject); }
             var quantity = purchase.GetControl<Dropdown>("Panel/Quantity");
             var quote = purchase.GetControl<Text>("Panel/Text");
             Assert.That(quantity.value, Is.Zero);
