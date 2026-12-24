@@ -90,7 +90,7 @@ Resources/UI 保存业务 Prefab；ClientRoot 用于隔离测试。ClientSceneAu
 
 需要给滑杆增加可绑定的下限时，参见独立程序集 `StarCourt.UnityDemo.ControlAdapters` 中的 [ClientSliderAdapter.cs](Assets/ControlAdapters/ClientSliderAdapter.cs)。声明一次 `Slider.minValue` 后，引用该程序集的代码可用 `slider.Bindable().MinValue()`，编辑器选中滑杆时也能选择 `minValue`。该属性适用于 VM 设置滑杆范围。
 
-打开商店并选择商品，在购买窗口切换数量下拉框。下拉框通过 `BindTwoWay<int>` 同步写入数量，显式使用 `BindingUpdateTiming.Immediate` 回显。报价使用默认的 `EndOfFrame`，在 Canvas 更新前一次读取最新数量和金币；同帧改动两者只刷新一次。余额不足时购买命令立即禁用，报价显示还差多少金币。
+打开商店并选择商品，在购买窗口切换数量下拉框。`this.GetBinder().TwoWay` 将从 0 开始的选项编号加一，通过 `purchase.AsSource().Quantity` 的生成 setter 写入购买数量。默认立即回显，显示时将数量减一并调用 `SetValueWithoutNotify`。报价使用默认的 `EndOfFrame`，在 Canvas 更新前一次读取最新数量和金币；同帧改动两者只刷新一次。余额不足时购买命令立即禁用，报价显示还差多少金币。
 
 ## 关闭后缓存
 

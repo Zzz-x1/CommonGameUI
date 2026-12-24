@@ -100,19 +100,25 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
         Text("Center/Title", "商品详情");
         Text("Center/Pages/Shop/Name", item.Name);
         Get<TextureRect>("Center/Pages/Shop/Icon").Texture = GD.Load<Texture2D>($"res://Assets/Items/{item.Icon}.svg");
-        this.CreateViewModel<ClientOrderVm>("Order").Quantity = Parameters.Quantity;
+        var order = this.CreateViewModel<ClientOrderVm>("Order");
+        order.Quantity = Parameters.Quantity;
         this.SetViewModel("Player", App.PlayerVm);
         var quantityPicker = Get<SpinBox>("Center/Pages/Shop/Quantity");
-        this.BindTwoWay<int>("Order.Quantity", value => quantityPicker.SetValueNoSignal(value), edited =>
-        {
-            void SelectQuantity(double quantity) => edited((int)quantity);
-            quantityPicker.ValueChanged += SelectQuantity;
-            return () =>
+        this.GetBinder().TwoWay(quantityPicker, order.AsSource().Quantity,
+            static (picker, value) => picker.SetValueNoSignal(value),
+            static (SpinBox picker, Action<double> edit) =>
             {
-                if (GodotObject.IsInstanceValid(quantityPicker))
-                    quantityPicker.ValueChanged -= SelectQuantity;
-            };
-        }, timing: BindingUpdateTiming.Immediate);
+                void Changed(double value)
+                {
+                    edit(value);
+                }
+                picker.ValueChanged += Changed;
+                return () =>
+                {
+                    if (GodotObject.IsInstanceValid(picker)) picker.ValueChanged -= Changed;
+                };
+            },
+            static (model, value) => model.Quantity = (int)value);
         var price = Get<Label>("Center/Pages/Shop/Price");
         var confirm = Get<Button>("Center/Confirm");
         this.Bind("Order.Quantity", "Player.Gold", price.Bindable().Text, (int quantity, int gold) =>
@@ -149,7 +155,7 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
         await _settings.SwitchAsync("声音", false, token);
         var vm = this.CreateViewModel<ClientSettingsVm>("Settings");
         vm.Initialize(App.Store, App.ApplySettings);
-        this.Bind("Settings.Volume", Get<HSlider>(path + "SettingPages/声音/Volume").Bindable().Value, BindingMode.TwoWay);
+        this.GetBinder().TwoWay(Get<HSlider>(path + "SettingPages/声音/Volume"), vm.AsSource().Volume);
         this.Bind("Settings.Fullscreen", Get<CheckButton>(path + "SettingPages/画面/Fullscreen").Bindable().ButtonPressed, BindingMode.TwoWay);
         this.Bind("Settings.FullMotion", Get<CheckButton>(path + "SettingPages/演出/FullMotion").Bindable().ButtonPressed, BindingMode.TwoWay);
         var quality = Get<OptionButton>(path + "SettingPages/画面/Quality");

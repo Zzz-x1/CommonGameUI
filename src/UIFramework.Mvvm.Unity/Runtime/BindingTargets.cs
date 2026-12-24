@@ -26,6 +26,31 @@ namespace UIFramework.Mvvm.Unity
             return binder.Apply(slider, value, static (target, amount) => target.SetValueWithoutNotify(amount), timing);
         }
 
+        public static IDisposable TwoWay<T>(this Binder binder, Slider slider, PropertyRef<T, float> value,
+            BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+        {
+            return binder.TwoWay(slider, value, Display, Subscribe, timing);
+        }
+
+        public static IDisposable TwoWay<T>(this Binder binder, Slider slider, PropertyRef<T, float> value,
+            Action<T, float> commit, BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+        {
+            return binder.TwoWay(slider, value, Display, Subscribe, commit, timing);
+        }
+
+        private static void Display(Slider slider, float value)
+        {
+            slider.SetValueWithoutNotify(value);
+        }
+
+        private static Action Subscribe(Slider slider, Action<float> edit)
+        {
+            var changed = slider.onValueChanged;
+            UnityAction<float> listener = edit.Invoke;
+            changed.AddListener(listener);
+            return () => changed.RemoveListener(listener);
+        }
+
         public static IBindingTarget Property(Component component, string member, BindingMode mode = BindingMode.OneWay) =>
             BindingTargetRegistry.Find(component.GetType(), member).CreateTarget(component, mode);
     }

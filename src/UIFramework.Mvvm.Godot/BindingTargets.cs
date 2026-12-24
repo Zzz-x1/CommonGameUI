@@ -23,6 +23,31 @@ public static class BindingTargets
         return binder.Apply(slider, value, static (target, amount) => target.SetValueNoSignal(amount), timing);
     }
 
+    public static IDisposable TwoWay<T>(this Binder binder, GodotRange slider, PropertyRef<T, float> value,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(slider, value, RangeAdapterDefinition.WriteValue, Subscribe, timing);
+    }
+
+    public static IDisposable TwoWay<T>(this Binder binder, GodotRange slider, PropertyRef<T, float> value,
+        Action<T, float> commit, BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(slider, value, RangeAdapterDefinition.WriteValue, Subscribe, commit, timing);
+    }
+
+    private static Action Subscribe(GodotRange slider, Action<float> edit)
+    {
+        void Changed(double value)
+        {
+            edit((float)value);
+        }
+        slider.ValueChanged += Changed;
+        return () =>
+        {
+            if (GodotObject.IsInstanceValid(slider)) slider.ValueChanged -= Changed;
+        };
+    }
+
     public static IBindingTarget Property(Control control, string member, BindingMode mode = BindingMode.OneWay) =>
         BindingTargetRegistry.Find(control.GetType(), member).CreateTarget(control, mode);
 }
