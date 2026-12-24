@@ -61,13 +61,26 @@ internal sealed class BindingPlans
         _paths.Add(path, parts);
         return parts;
     }
-    internal MvvmMember Member(IMvvmObject model, string name, MvvmMemberKind kind)
+    internal Dictionary<string, MvvmMember> Members(IMvvmObject model)
     {
         var type = model.GetType();
         if (!_members.TryGetValue(type, out var members))
-            _members.Add(type, members = model.Describe().ToDictionary(member => member.Name, StringComparer.Ordinal));
+        {
+            members = new(StringComparer.Ordinal);
+            foreach (var member in model.Describe())
+            {
+                member.Id = members.Count;
+                members.Add(member.Name, member);
+            }
+            _members.Add(type, members);
+        }
+        return members;
+    }
+    internal MvvmMember Member(IMvvmObject model, string name, MvvmMemberKind kind)
+    {
+        var members = Members(model);
         return members.TryGetValue(name, out var member) && member.Kind == kind ? member
-            : throw new MissingMemberException(type.FullName, name);
+            : throw new MissingMemberException(model.GetType().FullName, name);
     }
     internal CompiledBinding Resolve(BindingRule rule, Type target)
     {

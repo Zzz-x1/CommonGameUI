@@ -86,6 +86,9 @@ public class WeaverTests
         var weaver = Weaver(module, out var runtime); using (runtime)
         {
             Assert.Equal(2, weaver.Process()); Assert.Equal(0, weaver.Process());
+            var setter = module.GetType("Base").Properties.Single(p => p.Name == "Gold").SetMethod;
+            Assert.DoesNotContain(setter.Body.Instructions, instruction =>
+                instruction.Operand is MethodReference { Name: "NotifyChanged" });
             var original = module.Types.Single(t => t.Name == "Base").Methods.Single(m => m.Name == "__mvvmOriginal_set_Gold"); Assert.NotEmpty(original.DebugInformation.SequencePoints);
             using var pe = new MemoryStream(); using var pdb = new MemoryStream(); module.Write(pe, new WriterParameters { WriteSymbols = true, SymbolStream = pdb, SymbolWriterProvider = new PortablePdbWriterProvider() }); pe.Position = pdb.Position = 0;
             using var reread = ModuleDefinition.ReadModule(pe, new ReaderParameters { ReadSymbols = true, SymbolStream = pdb, SymbolReaderProvider = new PortablePdbReaderProvider() });
