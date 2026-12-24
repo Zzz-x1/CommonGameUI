@@ -7,6 +7,7 @@ namespace UIFramework.Mvvm;
 public interface IMvvmDependencies
 {
     void ObserveDependencies(bool active);
+    bool DependsOn(IMvvmObject model);
 }
 
 /// <summary>One link per observed path segment. The root is dispatched directly by woven setters.</summary>
@@ -48,20 +49,33 @@ public sealed class DependencyPath
         link?.Detach();
         link = null;
         if (source == null) return;
-        if (ReferenceEquals(source, owner))
+        if (ReferenceEquals(source, owner) || source is IMvvmDependencies dependencies && dependencies.DependsOn(owner))
             throw new InvalidOperationException("Circular dependency while observing " + target);
         var next = new DependencyPath(owner, target, members, index) { _source = source };
+        // Adding the first listener can synchronously connect the source's own paths.
+        link = next;
         try
         {
             next.ConnectChild(source);
             source.PropertyChanged += next.Changed;
-            link = next;
         }
         catch
         {
+            link = null;
             next.Detach();
             throw;
         }
+    }
+
+    public static bool Reaches(DependencyPath? link, IMvvmObject model)
+    {
+        for (; link != null; link = link._child)
+        {
+            if (ReferenceEquals(link._source, model) ||
+                link._source is IMvvmDependencies dependencies && dependencies.DependsOn(model))
+                return true;
+        }
+        return false;
     }
 
     private void ConnectChild(IMvvmObject source)

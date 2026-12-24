@@ -38,6 +38,14 @@ public sealed class DependencyTests
         [FieldNotify("Other.Gold")] public int Comparison => Other?.Gold ?? 0;
     }
 
+    [ViewModel]
+    private sealed class PeerVm
+    {
+        [FieldNotify] public PeerVm? Peer { get; set; }
+        [FieldNotify] public int Gold { get; set; }
+        [FieldNotify("Peer.Gold")] public int PeerGold => Peer?.Gold ?? 0;
+    }
+
     private sealed class Loader : IUIResourceLoader
     {
         public Task<IUIResource> LoadAsync(string resource, CancellationToken token)
@@ -141,9 +149,9 @@ public sealed class DependencyTests
         Assert.Null(Handlers(first));
     }
 
-    private static PropertyChangedEventHandler? Handlers(WalletVm wallet)
+    private static PropertyChangedEventHandler? Handlers(object wallet)
     {
-        return (PropertyChangedEventHandler?)typeof(WalletVm).GetField("__mvvmChanged",
+        return (PropertyChangedEventHandler?)wallet.GetType().GetField("__mvvmChanged",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(wallet);
     }
 
@@ -183,5 +191,33 @@ public sealed class DependencyTests
         Assert.Equal(new[] { 8, 8, 1, 0 }, values);
         Assert.Equal(reads, shop.OtherReads);
         Assert.Null(Handlers(first));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndirectCycleCannotKeepModelsSubscribed(bool afterSubscription)
+    {
+        var b = new PeerVm();
+        var a = new PeerVm { Peer = b };
+        var observed = (IMvvmObject)(object)a;
+        PropertyChangedEventHandler listener = (_, _) => { };
+        if (afterSubscription)
+        {
+            observed.PropertyChanged += listener;
+            Assert.Throws<InvalidOperationException>(() => b.Peer = a);
+            observed.PropertyChanged -= listener;
+        }
+        else
+        {
+            b.Peer = a;
+            Assert.Throws<InvalidOperationException>(() => observed.PropertyChanged += listener);
+        }
+        Assert.Null(Handlers(a));
+        Assert.Null(Handlers(b));
+        b.Peer = null;
+        observed.PropertyChanged += listener;
+        observed.PropertyChanged -= listener;
+        Assert.Null(Handlers(b));
     }
 }

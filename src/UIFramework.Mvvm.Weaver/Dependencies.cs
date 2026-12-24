@@ -27,7 +27,7 @@ public sealed partial class ViewModelWeaver
                         throw new InvalidOperationException("Unknown/non-notifying dependency: " + property.FullName + " -> " + path);
                     Visit(segment, scope);
                     if (i == parts.Length - 1) break;
-                    var model = segment.PropertyType.Resolve();
+                    var model = segment.PropertyType.IsArray ? null : segment.PropertyType.Resolve();
                     if (model == null || !IsViewModel(model))
                         throw new InvalidOperationException("Dependency requires a ViewModel: " + segment.FullName);
                     scope = new List<PropertyDefinition>();
@@ -53,11 +53,22 @@ public sealed partial class ViewModelWeaver
         method.Parameters.Add(new ParameterDefinition(_module.TypeSystem.Boolean));
         type.Methods.Add(method);
         var il = method.Body.GetILProcessor();
+        var check = new MethodDefinition("__mvvmDependsOn", method.Attributes, _module.TypeSystem.Boolean);
+        check.Overrides.Add(Runtime("IMvvmDependencies", "DependsOn"));
+        check.Parameters.Add(new ParameterDefinition(RuntimeType("IMvvmObject")));
+        type.Methods.Add(check);
+        var test = check.Body.GetILProcessor();
+        var found = Instruction.Create(OpCodes.Ldc_I4_1);
         foreach (var path in paths)
         {
             var field = new FieldDefinition("__mvvmPath" + type.Fields.Count, FieldAttributes.Private |
                 FieldAttributes.NotSerialized, RuntimeType("DependencyPath"));
             type.Fields.Add(field);
+            test.Emit(OpCodes.Ldarg_0);
+            test.Emit(OpCodes.Ldfld, field);
+            test.Emit(OpCodes.Ldarg_1);
+            test.Emit(OpCodes.Call, Runtime("DependencyPath", "Reaches"));
+            test.Emit(OpCodes.Brtrue, found);
             var root = path.Path.Substring(0, path.Path.IndexOf('.'));
             if (!updates.TryGetValue(root, out var actions)) updates.Add(root, actions = new());
             actions.Add(writer => Connect(writer, OpCodes.Ldc_I4_1));
@@ -75,6 +86,10 @@ public sealed partial class ViewModelWeaver
             }
         }
         il.Emit(OpCodes.Ret);
+        test.Emit(OpCodes.Ldc_I4_0);
+        test.Emit(OpCodes.Ret);
+        test.Append(found);
+        test.Emit(OpCodes.Ret);
         return updates;
     }
 }

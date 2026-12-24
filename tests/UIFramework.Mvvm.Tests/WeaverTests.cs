@@ -68,6 +68,7 @@ public class WeaverTests
     }
 
     [Theory]
+    [InlineData("""[ViewModel] public class Vm { [FieldNotify] public Vm[] Players {get;set;} [FieldNotify] public int Gold {get;set;} [FieldNotify("Players.Gold")] public int X => 0; }""")]
     [InlineData("""[ViewModel] public class Vm { [FieldNotify] public Vm Next {get;set;} [FieldNotify("Next.Missing")] public int X => 1; }""")]
     [InlineData("""[ViewModel] public class Vm { [FieldNotify] public int Count {get;set;} [FieldNotify("Count.Value")] public int X => 1; }""")]
     [InlineData("""[ViewModel] public class A { [FieldNotify] public B Next {get;set;} [FieldNotify("Next.Y")] public int X => 0; } [ViewModel] public class B { [FieldNotify] public A Prev {get;set;} [FieldNotify("Prev.X")] public int Y => 0; }""")]
