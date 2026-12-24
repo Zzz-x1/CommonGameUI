@@ -148,25 +148,18 @@ public sealed partial class ViewModelWeaver
             il.Emit(OpCodes.Newobj, Runtime("MvvmMember", ".ctor")); il.Emit(OpCodes.Stelem_Ref);
         }
     }
-    private static void ValidateDependencies(List<PropertyDefinition> properties)
-    {
-        foreach (var property in properties)
-            foreach (var name in DeclaredDependencies(property))
-                if (!properties.Any(p => p.Name == name && Attribute(p, "FieldNotifyAttribute"))) throw new InvalidOperationException("Unknown/non-notifying dependency: " + property.FullName + " -> " + name);
-        foreach (var property in properties) Visit(property.Name, new HashSet<string>());
-        void Visit(string name, HashSet<string> path)
-        {
-            if (!path.Add(name)) throw new InvalidOperationException("FieldNotify dependency cycle: " + name);
-            foreach (var child in properties.Where(p => DeclaredDependencies(p).Contains(name))) Visit(child.Name, new HashSet<string>(path));
-        }
-    }
     private static string[] Dependencies(List<PropertyDefinition> properties, string name)
     {
         var found = new HashSet<string> { name }; var queue = new Queue<string>(); queue.Enqueue(name);
         while (queue.Count != 0)
         {
             var dependency = queue.Dequeue();
-            foreach (var child in properties.Where(p => DeclaredDependencies(p).Contains(dependency))) if (found.Add(child.Name)) queue.Enqueue(child.Name);
+            foreach (var child in properties)
+            {
+                if (DeclaredDependencies(child).Any(path => path == dependency ||
+                    path.StartsWith(dependency + ".", StringComparison.Ordinal)) && found.Add(child.Name))
+                    queue.Enqueue(child.Name);
+            }
         }
         return found.ToArray();
     }
@@ -174,11 +167,13 @@ public sealed partial class ViewModelWeaver
     {
         var method = new MethodDefinition((add ? "add_" : "remove_") + "PropertyChanged", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig | MethodAttributes.SpecialName, _module.TypeSystem.Void);
         method.Parameters.Add(new ParameterDefinition("value", ParameterAttributes.None, field.FieldType)); type.Methods.Add(method);
-        var il = method.Body.GetILProcessor(); il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, field); il.Emit(OpCodes.Ldarg_1);
-        var delegateType = new TypeReference("System", "Delegate", _module, _module.TypeSystem.CoreLibrary);
-        var combine = new MethodReference(add ? "Combine" : "Remove", delegateType, delegateType) { HasThis = false };
-        combine.Parameters.Add(new ParameterDefinition(delegateType)); combine.Parameters.Add(new ParameterDefinition(delegateType));
-        il.Emit(OpCodes.Call, combine); il.Emit(OpCodes.Castclass, field.FieldType); il.Emit(OpCodes.Stfld, field); il.Emit(OpCodes.Ret);
+        var il = method.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldflda, field);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, Runtime("MvvmNotifications", add ? "Subscribe" : "Unsubscribe"));
+        il.Emit(OpCodes.Ret);
         var eventDefinition = type.Events.FirstOrDefault(e => e.Name == "PropertyChanged");
         if (eventDefinition == null) { eventDefinition = new EventDefinition("PropertyChanged", EventAttributes.None, field.FieldType); type.Events.Add(eventDefinition); }
         if (add) eventDefinition.AddMethod = method; else eventDefinition.RemoveMethod = method;
@@ -198,14 +193,22 @@ public sealed partial class ViewModelWeaver
         il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, _module.ImportReference(property.GetMethod)); il.Emit(OpCodes.Stloc, previous);
         il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Call, original);
         il.Emit(OpCodes.Ldloc, previous); il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, _module.ImportReference(property.GetMethod));
-        var different = new GenericInstanceMethod(Runtime("MvvmNotifications", "Different")); different.GenericArguments.Add(_module.ImportReference(property.PropertyType));
-        il.Emit(OpCodes.Call, different); il.Emit(OpCodes.Brfalse, done);
+        if (!property.PropertyType.IsValueType && !property.PropertyType.IsArray && IsViewModel(property.PropertyType.Resolve()))
+            il.Emit(OpCodes.Beq, done);
+        else
+        {
+            var different = new GenericInstanceMethod(Runtime("MvvmNotifications", "Different"));
+            different.GenericArguments.Add(_module.ImportReference(property.PropertyType));
+            il.Emit(OpCodes.Call, different);
+            il.Emit(OpCodes.Brfalse, done);
+        }
         il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, property.Name);
         il.Emit(OpCodes.Callvirt, Runtime("IMvvmObject", "NotifyChanged"));
         il.Append(done);
     }
     private void Notify(TypeDefinition type, List<PropertyDefinition> properties, FieldReference events, bool inherited)
     {
+        var updates = WeaveDependencies(type, properties);
         var method = new MethodDefinition("__mvvmNotify", MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.HideBySig | (inherited ? 0 : MethodAttributes.NewSlot), _module.TypeSystem.Void);
         if (!inherited) method.Overrides.Add(Runtime("IMvvmObject", "NotifyChanged"));
         method.Parameters.Add(new ParameterDefinition(_module.TypeSystem.String)); type.Methods.Add(method);
@@ -214,7 +217,23 @@ public sealed partial class ViewModelWeaver
         {
             var next = Compare(il, property.Name);
             foreach (var name in Dependencies(properties, property.Name))
-            { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, events); il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, name); il.Emit(OpCodes.Call, Runtime("MvvmNotifications", "Raise")); }
+            {
+                if (updates.TryGetValue(name, out var reconnect))
+                {
+                    var skip = Instruction.Create(OpCodes.Nop);
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldfld, events);
+                    il.Emit(OpCodes.Brfalse, skip);
+                    foreach (var connect in reconnect)
+                        connect(il);
+                    il.Append(skip);
+                }
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, events);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldstr, name);
+                il.Emit(OpCodes.Call, Runtime("MvvmNotifications", "Raise"));
+            }
             il.Emit(OpCodes.Ret); il.Append(next);
         }
         il.Emit(OpCodes.Ldstr, $"{type.FullName.Replace('/', '+')} has no [FieldNotify] property named '");
