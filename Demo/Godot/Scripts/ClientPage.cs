@@ -20,7 +20,7 @@ public abstract partial class ClientPage : ClientView
     private int _sort;
     private ClientInventoryVm? _inventoryVm;
     private ClientShopVm? _shopVm;
-    internal (string Id, Rect2 Bounds)? PartnerOrigin { get; private set; }
+    private (string Tab, ClientInventoryItemVm Item, int Index, long Version, float Offset, Rect2 Bounds)? _partnerOrigin;
 
     protected override async Task OnInitializeAsync(CancellationToken token)
     {
@@ -194,14 +194,40 @@ public abstract partial class ClientPage : ClientView
 
     private Task OpenInventoryAsync(string tab, ClientInventoryItemVm item)
     {
-        if (!Get<ListView>("Pages/" + tab).TryGetItemView(item.Id, out var row))
+        var list = Get<ListView>("Pages/" + tab);
+        if (!list.TryGetItemView(item.Id, out var row, out var version))
             return Task.CompletedTask;
         // Keep only page-relative geometry. The card can be rebound while the overlay is flying.
         var icon = row.GetControl<TextureRect>("Icon");
         var local = Root.GetGlobalTransformWithCanvas().AffineInverse() * icon.GetGlobalTransformWithCanvas();
         var id = Catalog.Items[item.Id].Id;
-        PartnerOrigin = (id, new Rect2(local.Origin / Root.Size, local.BasisXform(icon.Size) / Root.Size));
+        var items = tab == "装备" ? _inventoryVm!.Equipment : _inventoryVm!.Materials;
+        var bounds = new Rect2(local.Origin / Root.Size, local.BasisXform(icon.Size) / Root.Size);
+        _partnerOrigin = (tab, item, items.IndexOf(item), version, list.Offset, bounds);
         return App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(id));
+    }
+
+    internal void ValidatePartnerGeneration()
+    {
+        // Covered lists suspend assignments and lookups. Check before the inventory is covered.
+        if (_partnerOrigin is { } origin &&
+            (!Get<ListView>("Pages/" + origin.Tab).TryGetItemView(origin.Item.Id, out _, out var version) ||
+             version != origin.Version))
+            _partnerOrigin = null;
+    }
+
+    internal Rect2? PartnerBounds(string id)
+    {
+        if (_partnerOrigin is not { } origin || origin.Tab != Tabs.CurrentName ||
+            Catalog.Items[origin.Item.Id].Id != id || Get<ListView>("Pages/" + origin.Tab).Offset != origin.Offset)
+            return null;
+
+        // The collection refreshes after the pop. Also check the live filter and order now.
+        var items = origin.Tab == "装备" ? _inventoryVm!.Equipment : _inventoryVm!.Materials;
+        if (items.ElementAtOrDefault(origin.Index) != origin.Item ||
+            Entries(origin.Tab).Skip(origin.Index).FirstOrDefault(-1) != origin.Item.Id)
+            return null;
+        return origin.Bounds;
     }
 
     private IEnumerable<int> Entries(string tab)

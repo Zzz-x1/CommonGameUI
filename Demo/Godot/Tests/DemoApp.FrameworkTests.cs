@@ -111,6 +111,28 @@ public partial class DemoApp
         pass(loader.InstancesCreated == 0, "context cancellation creates no late native instance");
     }
 
+    private async Task<bool> PopWithPartnerAsync()
+    {
+        var mount = Shell.Pages.GetRoot();
+        bool flew = false;
+        void Observe(Node child)
+        {
+            if (child.Name == "FlyingItemPortrait")
+                flew = true;
+        }
+
+        mount.ChildEnteredTree += Observe;
+        try
+        {
+            await Shell.Pages.PopAsync(playAnimation: true);
+            return flew;
+        }
+        finally
+        {
+            mount.ChildEnteredTree -= Observe;
+        }
+    }
+
     private async Task VerifyCardDuringTransitionAsync(InventoryView inventory, Action<bool, string> pass)
     {
         await inventory.SelectTabAsync("装备");
@@ -139,7 +161,7 @@ public partial class DemoApp
         replacement.SelfModulate = Colors.Gold;
         await opening;
         pass(replacement.SelfModulate == Colors.Gold, "completed entry does not restore the recycled icon");
-        await stack.PopAsync(playAnimation: true);
+        pass(!await PopWithPartnerAsync(), "recycled card skips the old return destination");
         pass(replacement.SelfModulate == Colors.Gold && list.TryGetItemView(1, out _),
             "partner return preserves the new item's highlight");
         replacement.SelfModulate = Colors.White;

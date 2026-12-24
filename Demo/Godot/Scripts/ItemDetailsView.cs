@@ -12,6 +12,9 @@ namespace HierarchyDemo
 [UIResource("res://Scenes/Client/ItemDetails.tscn", CacheMode = NodeCacheMode.KeepAlive)]
 public partial class ItemDetailsView : EngineUI.UINode<string>
 {
+    [Export(PropertyHint.Range, "0,5,0.01,or_greater,suffix:s")]
+    public double PartnerDurationSeconds { get; set; }
+
     private DemoApp App => DemoApp.Instance;
     private Control Root => ((EngineUI.UIElement)Element!).Control;
 

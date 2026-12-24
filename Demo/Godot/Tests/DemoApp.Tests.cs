@@ -135,7 +135,7 @@ public partial class DemoApp
         await PressAsync((Button)card.GetRoot());
         var details = (ItemDetailsView)Shell.Pages.Current!;
         await PressAsync(details.GetControl<Button>("Favorite"));
-        await Shell.Pages.PopAsync(playAnimation: false);
+        pass(!await PopWithPartnerAsync(), "unfavorite skips the filtered return destination");
         await WaitForUIFrameAsync();
         pass(Shell.Pages.Current == inventory && !list.TryGetItemView(0, out _),
             "unfavorite in details removes the card on return");

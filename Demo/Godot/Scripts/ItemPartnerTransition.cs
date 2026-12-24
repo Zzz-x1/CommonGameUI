@@ -12,20 +12,23 @@ public sealed class ItemPartnerTransition : IUITransition
     private sealed class Run : IUITransitionRun
     {
         private readonly TransitionContext _context;
-        private readonly Control _page, _mount, _inventory;
+        private readonly Control _page, _mount;
+        private readonly InventoryView _inventory;
+        private readonly double _duration;
         private readonly Rect2 _origin;
         private readonly TextureRect _large;
         private readonly Color _pageColor, _largeColor;
         private readonly TextureRect _flying;
         private CancellationToken _token;
 
-        public Run(TransitionContext context, ItemDetailsView details, Control inventory, Rect2 origin)
+        public Run(TransitionContext context, ItemDetailsView details, InventoryView inventory, Rect2 origin)
         {
             _context = context;
             _page = details.GetRoot();
             _large = details.GetControl<TextureRect>("Icon");
             _mount = context.Container!.GetRoot();
             _inventory = inventory;
+            _duration = details.PartnerDurationSeconds;
             _origin = origin;
             _pageColor = _page.Modulate;
             _largeColor = _large.SelfModulate;
@@ -89,14 +92,16 @@ public sealed class ItemPartnerTransition : IUITransition
             token.ThrowIfCancellationRequested();
             Apply(0); _context.ReportProgress(0);
             var elapsed = 0d;
-            while (elapsed < Duration)
+            while (elapsed < _duration)
             {
                 await host.NextFrameAsync();
                 token.ThrowIfCancellationRequested();
                 elapsed += _page.GetProcessDeltaTime();
-                var progress = (float)Math.Min(1, elapsed / Duration);
+                var progress = (float)Math.Min(1, elapsed / _duration);
                 Apply(progress); _context.ReportProgress(progress);
             }
+            if (_context.Entering)
+                _inventory.ValidatePartnerGeneration();
         }
 
         public void Restore()
@@ -112,15 +117,15 @@ public sealed class ItemPartnerTransition : IUITransition
         }
     }
 
-    public const double Duration = .48;
-
     public IUITransitionRun Create(TransitionContext context)
     {
         var details = (ItemDetailsView)context.Node;
         var partner = ReferenceEquals(context.Node, context.Source) ? context.Target : context.Source;
         var inventory = (InventoryView)partner!;
-        if (inventory.PartnerOrigin is not { } origin || origin.Id != details.Parameters)
+        if (context.Entering)
+            inventory.ValidatePartnerGeneration();
+        if (details.PartnerDurationSeconds <= 0 || inventory.PartnerBounds(details.Parameters) is not { } bounds)
             return new InstantTransition();
-        return new Run(context, details, inventory.GetRoot(), origin.Bounds);
+        return new Run(context, details, inventory, bounds);
     }
 }
