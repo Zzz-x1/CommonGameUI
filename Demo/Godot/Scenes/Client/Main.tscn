@@ -9,6 +9,9 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("1")
+CardOpenSeconds = 0.18
+CardCloseSeconds = 0.12
+CardDistancePixels = 64.0
 [node name="Backdrop" type="ColorRect" parent="."]
 layout_mode = 1
 anchor_left = 0

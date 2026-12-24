@@ -8,9 +8,6 @@ namespace UIFramework.Unity
 {
     public static partial class Transitions
     {
-        public static IUITransition Timeline(string enterDirectorPath, string exitDirectorPath, Action<RectTransform> restore) =>
-            UI.Configure<IUITransition>(() => new TimelineRecipe(enterDirectorPath, exitDirectorPath, restore ?? throw new ArgumentNullException(nameof(restore))));
-
         private sealed class TimelineRecipe : IUITransition
         {
             private readonly string _enter, _exit;
@@ -51,27 +48,39 @@ namespace UIFramework.Unity
             public async Task PlayAsync(CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
-                _director.stopped += Stopped; _started = true;
-                _director.timeUpdateMode = DirectorUpdateMode.Manual;
-                _director.extrapolationMode = DirectorWrapMode.Hold;
-                _director.time = 0; _director.Play(); _director.Evaluate();
-                _context.ReportProgress(0);
-                var host = (UIHost)_context.Node.Context.Host;
-                var started = Time.realtimeSinceStartupAsDouble;
-                double elapsed;
-                do
+                _director.stopped += Stopped;
+                _started = true;
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (_director.playableAsset != _asset)
-                        throw new InvalidOperationException("UI Timeline asset changed during playback.");
-                    if (_stopped || _director.state != PlayState.Playing) return;
-                    if (!_director.playableGraph.IsValid())
-                        throw new InvalidOperationException("UI Timeline graph is invalid during playback.");
-                    elapsed = Math.Min(_duration, Time.realtimeSinceStartupAsDouble - started);
-                    _director.time = elapsed; _director.Evaluate();
-                    _context.ReportProgress(_duration == 0 ? 1 : (float)(elapsed / _duration));
-                    if (elapsed < _duration) await host.NextFrameAsync();
-                } while (elapsed < _duration);
+                    _director.timeUpdateMode = DirectorUpdateMode.Manual;
+                    _director.extrapolationMode = DirectorWrapMode.Hold;
+                    _director.time = 0; _director.Play(); _director.Evaluate();
+                    _context.ReportProgress(0);
+                    var host = (UIHost)_context.Node.Context.Host;
+                    var started = Time.realtimeSinceStartupAsDouble;
+                    double elapsed;
+                    do
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (_director.playableAsset != _asset)
+                            throw new InvalidOperationException("UI Timeline asset changed during playback.");
+                        if (_stopped || _director.state != PlayState.Playing)
+                        {
+                            _context.ReportProgress(1);
+                            return;
+                        }
+                        if (!_director.playableGraph.IsValid())
+                            throw new InvalidOperationException("UI Timeline graph is invalid during playback.");
+                        elapsed = Math.Min(_duration, Time.realtimeSinceStartupAsDouble - started);
+                        _director.time = elapsed; _director.Evaluate();
+                        _context.ReportProgress(_duration == 0 ? 1 : (float)(elapsed / _duration));
+                        if (elapsed < _duration) await host.NextFrameAsync();
+                    } while (elapsed < _duration);
+                }
+                finally
+                {
+                    if (_director) _director.stopped -= Stopped;
+                }
             }
             public void Restore()
             {
@@ -79,13 +88,20 @@ namespace UIFramework.Unity
                 Exception first = null;
                 try
                 {
-                    _director.stopped -= Stopped;
-                    if (_started) _director.Stop();
+                    if (!_started || !_director) return;
+                    if (!_stopped) _director.Stop();
                     _director.timeUpdateMode = _mode; _director.extrapolationMode = _wrap; _director.time = _time;
                 }
                 catch (Exception error) { first = error; throw; }
-                finally { UI.Cleanup(first, () => _restore(_root)); }
+                finally
+                {
+                    if (_restore != null)
+                        UI.Cleanup(first, () => _restore(_root));
+                }
             }
         }
+
+        public static IUITransition Timeline(string enterDirectorPath, string exitDirectorPath, Action<RectTransform> restore = null) =>
+            UI.Configure<IUITransition>(() => new TimelineRecipe(enterDirectorPath, exitDirectorPath, restore));
     }
 }

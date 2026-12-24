@@ -32,7 +32,7 @@ public sealed class EquipmentView : TabView
 
 A missing mount, duplicate child name, unknown selection or duplicate View binding fails. The parent and its selected subtree prepare and publish together. Materials needs no script. Each View runs `OnCreate` once per instance and `OnOpen` when first prepared in each parent opening. A child can register `Prepare(load, apply)` in `OnOpen`. Switching back uses the prepared page. Repeated selection skips enter and exit. `CurrentName` stays on the committed selection while loading. `HideAsync()` clears selection. Closing the parent cancels pending work and calls `OnClose` once on every prepared page.
 
-Declare `tabs.Prewarm("Materials")` during `OnCreate` to prepare the hidden page after the parent appears. `ui.PrewarmBudget` limits starting additional background pages per frame. A zero budget defers them until demanded. Selecting a page already warming uses the same work.
+Declare `tabs.Prewarm("Materials")` during `OnCreate` to prepare the hidden page after the parent appears. All contexts on a pump process requested work first and share the remaining time. `((IUIFrameHost)ui.Host).Clock.PrewarmOverruns` counts creation steps that exhausted it. `((IUIFrameHost)ui.Host).Clock.PrewarmBudget` limits starting additional background pages per frame. A zero budget defers them until demanded. Selecting a page already warming uses the same work.
 
 The following example binds registered nodes explicitly.
 

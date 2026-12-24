@@ -57,7 +57,7 @@ IUITransition Transitions.ScaleFade(double duration = .22, string targetPath = n
 IUITransition Transitions.SlideHorizontal(double duration = .28, string targetPath = null)
 IUITransition Transitions.Simple(TransitionFrame from, TransitionFrame to, double duration = .25, string targetPath = null, AnimationCurve easing = null)
 IUITransition Transitions.Animation(string playerPath, string enterClip, string exitClip, Action<RectTransform> restore)
-IUITransition Transitions.Timeline(string enterDirectorPath, string exitDirectorPath, Action<RectTransform> restore)
+IUITransition Transitions.Timeline(string enterDirectorPath, string exitDirectorPath, Action<RectTransform>? restore = null)
 IUIBackdropFactory Backdrops.Dim(Action<Task> observe, Color? color = null, double duration = .15)
 TransitionFrame(Vector2 offset = default, Vector2 relativeOffset = default, float scale = 1, float alpha = 1)
 // Frame get-only properties: Vector2 Offset, Vector2 RelativeOffset, float Scale, float Alpha.
@@ -68,6 +68,7 @@ TransitionFrame(Vector2 offset = default, Vector2 relativeOffset = default, floa
 ```csharp
 UIHost(EventSystem events, FramePump frames, RectTransform rootMount = null)
 RectTransform RootMount { get; }
+UIFrameClock UIHost.Clock { get; }
 void UIHost.VerifyAccess()
 Task UIHost.NextFrameAsync()
 object UIHost.CaptureFocus()

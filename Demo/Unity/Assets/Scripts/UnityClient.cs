@@ -27,6 +27,7 @@ namespace StarCourt.UnityDemo
         public static UnityClient Instance { get; private set; }
         public UIContext UI { get; private set; }
         public StackContainerNode Pages { get; private set; }
+        internal CompareView.Slide CardSlide { get; private set; }
         public PanelContainerNode Windows { get; private set; }
         public ModalContainerNode Modals { get; private set; }
         public ClientStore Store { get; private set; }
@@ -61,14 +62,13 @@ namespace StarCourt.UnityDemo
             UI.Register<ShopView>("UI/Shop"); UI.Register<TeamView>("UI/Team");
             UI.Register<QuestsView>("UI/Quests"); UI.Register<SettingsView>("UI/Settings");
             UI.Register<GraphicsView>("UI/Graphics"); UI.Register<RewardView>("UI/Reward");
-            UI.Register<CompareView>("UI/Compare", windowMode: WindowInstanceMode.Multiple);
+            CardSlide = new CompareView.Slide();
             UI.Register<PurchaseView>("UI/Purchase");
             UI.Register<ConfirmView>("UI/Confirm", cacheMode: NodeCacheMode.KeepAlive);
             Pages = await UI.Root.CreateContainerAsync<StackContainerNode>("Client", PageMount);
             Windows = await UI.Root.CreateContainerAsync<PanelContainerNode>("Comparison", WindowMount);
             Modals = await UI.Root.CreateContainerAsync<ModalContainerNode>("Dialogs", ModalMount);
             Pages.ChildTransition = ClientTransitions.Page();
-            Windows.ChildTransition = EngineUI.Transitions.ScaleFade();
             Modals.ChildTransition = EngineUI.Transitions.ScaleFade(targetPath: "Panel");
             UI.DefaultBackdropFactory = EngineUI.Backdrops.Dim(Track, duration: .2);
             foreach (var button in Navigation.GetComponentsInChildren<Button>(true))
@@ -112,7 +112,7 @@ namespace StarCourt.UnityDemo
             if (route == "Settings") { await Modals.OpenAsync<SettingsView>(); return; }
             if (Windows.Children.Count > 0)
             {
-                await Task.WhenAll(Windows.Children.Reverse().Select(window => Windows.CloseAsync(window)));
+                await CloseComparisonsAsync();
                 ((ItemView)Pages.Current).RefreshComparison();
             }
             if (route == "Home") { if (!ReferenceEquals(Pages.Current, Home)) await Pages.PopToAsync(Home); return; }
@@ -133,10 +133,17 @@ namespace StarCourt.UnityDemo
         public Task OpenPurchaseAsync(int id) => RunAsync(async () => { await Modals.OpenAsync<PurchaseView>(id); });
         public Task CompareAsync(int id) => RunAsync(async () =>
         {
-            await Windows.OpenAsync<CompareView>(new CompareArgs(id, Windows.Children.Count));
+            await Windows.OpenAsync(CompareView.Definition, new CompareArgs(id, Windows.Children.Count));
             ((ItemView)Pages.Current).RefreshComparison();
         });
-        public Task CloseComparisonAsync(CompareView view) => RunAsync(async () =>
+        private async Task CloseComparisonsAsync()
+        {
+            var closing = Windows.Children.Cast<CompareView.Card>().Select(card => Windows.CloseAsync(card.Self)).ToArray();
+            foreach (var operation in closing)
+                await operation;
+        }
+
+        public Task CloseComparisonAsync(WindowRef view) => RunAsync(async () =>
         {
             await Windows.CloseAsync(view);
             ((ItemView)Pages.Current).RefreshComparison();
@@ -146,7 +153,7 @@ namespace StarCourt.UnityDemo
         {
             if (Modals.Current != null) { await Modals.RequestDismissAsync(); return; }
             if (Windows.Children.Count > 0)
-            { await Task.WhenAll(Windows.Children.Reverse().Select(window => Windows.CloseAsync(window))); ((ItemView)Pages.Current).RefreshComparison(); return; }
+            { await CloseComparisonsAsync(); ((ItemView)Pages.Current).RefreshComparison(); return; }
             if (!ReferenceEquals(Pages.Current, Home) && !(Pages.Current is LoginView)) { await Pages.PopAsync(playAnimation: true); return; }
             if (ReferenceEquals(Pages.Current, Home) && await AskAsync("返回标题？本地档案已保存。"))
             { await Pages.PopAsync(playAnimation: true); Navigation.SetActive(false); }

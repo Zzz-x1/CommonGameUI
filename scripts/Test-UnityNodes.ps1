@@ -26,4 +26,4 @@ $taskResults = Join-Path $taskWorkspace 'artifacts/unity-native-results.xml'
 if ($LASTEXITCODE -ne 0) { throw "Native node tests failed; see $taskResults" }
 [xml]$taskReport = Get-Content -LiteralPath $taskResults
 $taskReport.'test-run' | Select-Object result, total, passed, failed
-if ($taskReport.'test-run'.result -ne 'Passed' -or [int]$taskReport.'test-run'.total -ne 11) { throw "Unexpected native test result; see $taskResults" }
+if ($taskReport.'test-run'.result -ne 'Passed' -or [int]$taskReport.'test-run'.total -ne 12) { throw "Unexpected native test result; see $taskResults" }

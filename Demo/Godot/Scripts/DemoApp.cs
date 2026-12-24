@@ -11,6 +11,11 @@ using UIFramework.Mvvm.Godot;
 namespace HierarchyDemo;
 public partial class DemoApp : Control
 {
+    [ExportGroup("Comparison cards")]
+    [Export(PropertyHint.Range, "0,2,0.01,or_greater,suffix:s")] public float CardOpenSeconds { get; set; }
+    [Export(PropertyHint.Range, "0,2,0.01,or_greater,suffix:s")] public float CardCloseSeconds { get; set; }
+    [Export(PropertyHint.Range, "0,200,1,or_greater,suffix:px")] public float CardDistancePixels { get; set; }
+
     public static DemoApp Instance { get; private set; } = null!;
 
     private readonly List<Task> _tasks = new();
@@ -58,6 +63,11 @@ public partial class DemoApp : Control
         _ui.DefaultTransition = EngineUI.Transitions.Fade(.18);
         _shells = await _ui.Root.CreateContainerAsync<PanelContainerNode>("Client", GetNode<Control>("ShellMount"));
         Floating = await _ui.Root.CreateContainerAsync<PanelContainerNode>("Comparison", GetNode<Control>("FloatingMount"));
+        var slide = new CardSlide();
+        var cards = Transitions.Pair(
+            open: slide.WithArgs(new CardSlide.Settings(CardOpenSeconds, CardDistancePixels)),
+            close: slide.WithArgs(new CardSlide.Settings(CardCloseSeconds, CardDistancePixels)));
+        Floating.DefaultTransition = cards;
         Modals = await _ui.Root.CreateContainerAsync<ModalContainerNode>("Dialogs", GetNode<Control>("ModalMount"));
         _ui.DefaultBackdropFactory = EngineUI.Backdrops.Dim(Track, duration: .2);
         _login = await _shells.OpenAsync<LoginView>();

@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace UIFramework.Godot;
 
 /// <summary>Owned scene root or borrowed embedded Control. All access belongs to the scene thread.</summary>
-public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider
+public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider, ITransitionLayout
 {
     private sealed class WindowButton(BaseButton button) : IWindowButtonGate
     {
@@ -57,6 +57,18 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
             Defaults.GetValue(child, c => new ControlState(c, c.MouseFilter, c.FocusMode));
     }
 
+
+    public void PrepareLayout()
+    {
+        VerifyAlive();
+        // A newly shown page can still have deferred container sorts before its first draw.
+        foreach (var control in Enumerate(Control))
+        {
+            if (control is not global::Godot.Container container) continue;
+            container.Notification((int)global::Godot.Container.NotificationPreSortChildren);
+            container.Notification((int)global::Godot.Container.NotificationSortChildren);
+        }
+    }
 
     public void BindWindowLifetime(WindowViewBase view)
     {

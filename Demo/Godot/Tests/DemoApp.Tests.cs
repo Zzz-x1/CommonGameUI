@@ -426,7 +426,8 @@ public partial class DemoApp
         pending = windows.OpenAsync<RewardView>(new PresentationArgs("原始动画错误"));
         while (SkipCinematic == null)
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        windows.Children.Single().GetRoot().GetNode<AnimationPlayer>("AnimationPlayer").Stop();
+        // An external stop completes early. Invalid speed is a real playback failure.
+        windows.Children.Single().GetRoot().GetNode<AnimationPlayer>("AnimationPlayer").SpeedScale = 0;
         Exception original;
         try
         {

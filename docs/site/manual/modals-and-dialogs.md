@@ -4,7 +4,7 @@
 
 ## UI 线程上的强类型弹窗
 
-设置页需要当场确认是否恢复默认值时，用 `ShowDialogAsync`。窗口定义、参数和结果类型应与 View 一致。下面使用 Godot 控件并引入 `using UIFramework.Godot;`。Unity 项目改用预制体地址及对应的文本控件。强类型路径当前不播放转场。
+设置页需要当场确认是否恢复默认值时，用 `ShowDialogAsync`。窗口定义、参数和结果类型应与 View 一致。下面使用 Godot 控件并引入 `using UIFramework.Godot;`。Unity 项目改用预制体地址及对应的文本控件。需要动画时可在 View 的 `OnCreate` 中设置 [`Transition`](transitions.md)，也可在本次显示时传入 `transition`。
 
 ```csharp
 public sealed class ConfirmView : Dialog<string, bool>

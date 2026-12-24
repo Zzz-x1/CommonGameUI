@@ -56,7 +56,7 @@ Hiding keeps the opening and its token. Each card processes its own requests in 
 
 Closing normally destroys the View. With `cacheMode: NodeCacheMode.KeepAlive`, the container can reuse an idle closed instance. Reopening creates a new reference and token. Access through the old reference fails. If a registered callback is still running, reopening creates a fresh instance. Use `await cards.ClearCacheAsync<ItemView>()` to evict the cached card. A busy instance releases when its callback ends.
 
-Typed operations run without transitions. The following examples use registered nodes.
+Typed windows support [enter and exit effects](transitions.md). Updating a visible single instance keeps its current presentation. The following examples use registered nodes.
 
 ## Resource structure
 

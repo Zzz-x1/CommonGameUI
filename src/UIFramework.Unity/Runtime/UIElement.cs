@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace UIFramework.Unity
 {
-    public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider
+    public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider, ITransitionLayout
     {
         private sealed class WindowButton : IWindowButtonGate
         {
@@ -67,6 +67,12 @@ namespace UIFramework.Unity
             if (!_group) _group = rect.gameObject.AddComponent<CanvasGroup>();
             _default = Defaults.GetValue(_group, g => new GroupDefaults(g));
             foreach (var group in rect.GetComponentsInChildren<CanvasGroup>(true)) Defaults.GetValue(group, item => new GroupDefaults(item));
+        }
+
+        public void PrepareLayout()
+        {
+            VerifyAlive();
+            UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(Rect);
         }
 
         public void BindWindowLifetime(WindowViewBase view)

@@ -2,6 +2,33 @@
 
 Fade inventory in from the lobby, slide it in from the shop, and use a short return animation.
 
+## Typed windows and embedded tabs
+
+Open an item from inventory. Fade the inventory, slide in the details and move the item icon beside the title. On return, fade out the details. Configure the individual effects in your project and combine them with `UIFramework.Transitions`.
+
+```csharp
+var open = UIFramework.Transitions.Group(
+    exit: fadeInventory, enter: slideDetails, shared: flyIcon);
+var pair = UIFramework.Transitions.Pair(open, close: fadeDetails);
+await pages.PushAsync(itemDetails, itemId, transition: pair,
+    origin: () => inventory.FindBoundIcon(itemId));
+await pages.PopAsync();
+```
+
+The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. Use `UIFramework.Transitions.None` to skip playback. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination. A single closing effect plays on the departing page. A group can animate both endpoints. The origin callback resolves the current control after layout. Capture a stable item key and return null if it no longer matches. A missing origin skips only the shared segment. Tab effects can read declaration order through `context.SourceIndex` and `context.TargetIndex`.
+
+### Share a custom effect
+
+Two cards in one UIContext can share a single `TransitionSystem<TState, TArgs>`. Bind a settings struct implementing `ITransitionTiming` with `slide.WithArgs(settings)` and reuse that effect. Duration is in seconds. Each playback has its own state.
+
+1. Once content is applied and both endpoints have layout, capture the target and its initial values in `Prepare`.
+2. Update the display in `Process(float progress, ref TState state, in TArgs args)`. Override `Evaluate` to apply a curve. A zero duration samples only the end.
+3. A finished segment receives no more samples. Once every writer has stopped, `Cleanup` runs before the window commits. Check for partial initialization because preparation can fail.
+
+See `Demo/Godot/Scripts/CompareView.cs` and `Demo/Unity/Assets/Scripts/CompareView.cs` in the repository. For async players, use `UIFramework.Transitions.Async(play, cleanup)`. Observe `context.CancellationToken` in `play` and wait until the player has stopped writing.
+
+## Registered nodes
+
 ## Usage
 
 Priority: node Transition → direct container ChildTransition → Context.DefaultTransition. The default is Instant; configuration does not cross descendant containers.

@@ -199,13 +199,13 @@ Layered modals; lower windows remain visible and only the top receives input. Se
 **Typed windows**
 
 ```csharp
-UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default)
-UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default)
-UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default)
-UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default)
-UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default)
-UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default)
-UIOperation CloseCurrentAsync(CancellationToken cancellationToken = default)
+UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
+UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
+UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
+UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
+UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation CloseCurrentAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 bool RequestDismiss(DismissSource source)
 ```
 
@@ -276,6 +276,21 @@ ValueTask DisposeAsync(UINode node)
 Select is synchronous/read-only; Create produces a run and Restore always executes after a run is successfully created. Progress is monotonic 0..1. UIResourceLease.Dispose releases ownership synchronously. Secondary failures do not wrap the primary. ConsoleUILog.Exception(Exception exception, string context) provides basic console logging.
 
 ```csharp
+IUITransition? ContainerNode.DefaultTransition { get; set; }
+IUITransition Transitions.None { get; }
+IUITransition Transitions.Pair(IUITransition open, IUITransition close)
+IUITransition Transitions.Group(IUITransition? exit = null, IUITransition? enter = null, IUITransition? shared = null)
+IUITransition Transitions.Async(Func<TransitionContext, Task> play, Action<TransitionContext>? cleanup = null)
+object? TransitionContext.Origin { get; }
+int? TransitionContext.SourceIndex { get; }
+int? TransitionContext.TargetIndex { get; }
+CancellationToken TransitionContext.CancellationToken { get; }
+float ITransitionTiming.DurationSeconds { get; }
+IUITransition TransitionSystem<TState, TArgs>.WithArgs(in TArgs args)
+UIFrameClock IUIFrameHost.Clock { get; }
+TimeSpan UIFrameClock.PrewarmBudget { get; set; }
+int UIFrameClock.PrewarmOverruns { get; }
+void UIFrameClock.Advance(float deltaSeconds)
 IUITransition Transitions.Select(Func<TransitionContext, IUITransition> select)
 IUITransitionRun IUITransition.Create(TransitionContext context)
 Task IUITransitionRun.PlayAsync(CancellationToken cancellationToken)
