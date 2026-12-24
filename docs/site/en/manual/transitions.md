@@ -4,18 +4,38 @@ Fade inventory in from the lobby, slide it in from the shop, and use a short ret
 
 ## Typed windows and embedded tabs
 
-Open an item from inventory. Fade the inventory, slide in the details and move the item icon beside the title. On return, fade out the details. Configure the individual effects in your project and combine them with `UIFramework.Transitions`.
+Open an item from inventory. Fade the inventory, slide in the details and move the item icon beside the title. On return, fade out the details and fly the icon back if it still matches. Configure the individual effects in your project and combine them with `UIFramework.Transitions`.
+
+Define project arguments for the icon effect. Read the duration in seconds from editable settings.
 
 ```csharp
+public readonly struct IconArgs : ITransitionTiming
+{
+    public int ItemId { get; }
+    public float DurationSeconds { get; }
+
+    public IconArgs(int itemId, float seconds)
+    {
+        ItemId = itemId;
+        DurationSeconds = seconds;
+    }
+}
+```
+
+Here `flyIcon` is a project `TransitionSystem<IconState, IconArgs>`. Its `Prepare` can use the inventory page and the item ID to resolve the current icon. Check again on return, when the inventory is the target.
+
+```csharp
+var args = new IconArgs(itemId, settings.FlightSeconds);
+var flight = flyIcon.WithArgs(args);
 var open = UIFramework.Transitions.Group(
-    exit: fadeInventory, enter: slideDetails, shared: flyIcon);
-var pair = UIFramework.Transitions.Pair(open, close: fadeDetails);
-await pages.PushAsync(itemDetails, itemId, transition: pair,
-    origin: () => inventory.FindBoundIcon(itemId));
+    exit: fadeInventory, enter: slideDetails, shared: flight);
+var close = UIFramework.Transitions.Group(exit: fadeDetails, shared: flight);
+var pair = UIFramework.Transitions.Pair(open, close);
+await pages.PushAsync(itemDetails, itemId, transition: pair);
 await pages.PopAsync();
 ```
 
-The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. Use `UIFramework.Transitions.None` to skip playback. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination. A single closing effect plays on the departing page. A group can animate both endpoints. The origin callback resolves the current control after layout. Capture a stable item key and return null if it no longer matches. A missing origin skips only the shared segment. Tab effects can read declaration order through `context.SourceIndex` and `context.TargetIndex`.
+The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. Use `UIFramework.Transitions.None` to skip playback. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination. A single closing effect plays on the departing page. A group can animate both endpoints. A configured `shared` segment runs with the actual `context.Source` and `context.Target`. Either can be null. Use `context.Entering` to choose the direction. If the item is gone, let the project skip drawing and cleaning up that icon, or select `Transitions.None` for that segment. Omit `shared` when no icon effect is needed. Tab effects can read declaration order through `context.SourceIndex` and `context.TargetIndex`.
 
 ### Share a custom effect
 

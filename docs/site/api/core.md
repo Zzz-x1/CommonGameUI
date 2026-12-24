@@ -159,6 +159,8 @@ ClearCache 只清理已关闭缓存，不关闭活跃或隐藏窗口；Context �
 独立窗口；隐藏保留，关闭按注册策略销毁或缓存；没有返回历史。场景与代码见 [Panel 指南](../manual/panels.md)。
 
 ```csharp
+UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 bool TryGet<T>(out T? node) where T : class, IUINode
 Task HideAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
@@ -171,11 +173,20 @@ Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cance
 单窗口历史；隐藏被覆盖窗口，返回恢复原实例；最后一项可 Pop 至空栈。场景与代码见 [Stack 指南](../manual/stacks.md)。
 
 ```csharp
+UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 IReadOnlyList<IUINode> History { get; }
 IUINode? Current { get; }
 Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task PopAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
 Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
+```
+
+### `EmbeddedTabs`
+
+```csharp
+UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 ```
 
 ### `TabContainerNode`
@@ -199,10 +210,12 @@ Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = 
 **强类型窗口**
 
 ```csharp
-UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
-UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
-UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
-UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
+UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> ShowDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> EnqueueDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseCurrentAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
@@ -275,13 +288,16 @@ ValueTask DisposeAsync(UINode node)
 
 Select 同步只读；每次 Create 产生执行对象，成功创建执行对象后，Restore 总会执行。进度单调 0..1。UIResourceLease.Dispose 同步归还持有；附加失败不包装主异常。ConsoleUILog.Exception(Exception exception, string context) 可用作基础控制台日志。
 
+配置了 `shared` 就会执行该段，即使其中一端为空。`Source` 和 `Target` 表示实际参与的页面。项目通过进度系统的 `WithArgs(in TArgs args)` 提供业务数据。普通转场可以省略 `shared`，找不到物品时项目也可选择 `Transitions.None`。
+
 ```csharp
 IUITransition? ContainerNode.DefaultTransition { get; set; }
 IUITransition Transitions.None { get; }
 IUITransition Transitions.Pair(IUITransition open, IUITransition close)
 IUITransition Transitions.Group(IUITransition? exit = null, IUITransition? enter = null, IUITransition? shared = null)
 IUITransition Transitions.Async(Func<TransitionContext, Task> play, Action<TransitionContext>? cleanup = null)
-object? TransitionContext.Origin { get; }
+IUINode? TransitionContext.Source { get; }
+IUINode? TransitionContext.Target { get; }
 int? TransitionContext.SourceIndex { get; }
 int? TransitionContext.TargetIndex { get; }
 CancellationToken TransitionContext.CancellationToken { get; }

@@ -159,6 +159,8 @@ ClearCache releases closed cached instances without closing open or hidden windo
 Independent windows; hide retains, while close destroys or caches according to registration. No return history. See the [Panel guide](../manual/panels.md) for scenarios and code.
 
 ```csharp
+UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 bool TryGet<T>(out T? node) where T : class, IUINode
 Task HideAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
@@ -171,11 +173,20 @@ Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cance
 One current window with history; covered windows are hidden and Back restores their instances. Popping the last item leaves an empty stack. See the [Stack guide](../manual/stacks.md).
 
 ```csharp
+UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 IReadOnlyList<IUINode> History { get; }
 IUINode? Current { get; }
 Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task PopAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
 Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
+```
+
+### `EmbeddedTabs`
+
+```csharp
+UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 ```
 
 ### `TabContainerNode`
@@ -199,10 +210,12 @@ Layered modals; lower windows remain visible and only the top receives input. Se
 **Typed windows**
 
 ```csharp
-UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
-UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
-UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
-UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null, Func<object?>? origin = null)
+UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> ShowDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> EnqueueDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseCurrentAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
@@ -275,13 +288,16 @@ ValueTask DisposeAsync(UINode node)
 
 Select is synchronous/read-only; Create produces a run and Restore always executes after a run is successfully created. Progress is monotonic 0..1. UIResourceLease.Dispose releases ownership synchronously. Secondary failures do not wrap the primary. ConsoleUILog.Exception(Exception exception, string context) provides basic console logging.
 
+A configured `shared` segment runs even if one endpoint is absent. `Source` and `Target` describe the actual pages. Supply project data with `WithArgs(in TArgs args)` on a progress system. Omit `shared` for ordinary transitions or select `Transitions.None` when the project cannot resolve its item.
+
 ```csharp
 IUITransition? ContainerNode.DefaultTransition { get; set; }
 IUITransition Transitions.None { get; }
 IUITransition Transitions.Pair(IUITransition open, IUITransition close)
 IUITransition Transitions.Group(IUITransition? exit = null, IUITransition? enter = null, IUITransition? shared = null)
 IUITransition Transitions.Async(Func<TransitionContext, Task> play, Action<TransitionContext>? cleanup = null)
-object? TransitionContext.Origin { get; }
+IUINode? TransitionContext.Source { get; }
+IUINode? TransitionContext.Target { get; }
 int? TransitionContext.SourceIndex { get; }
 int? TransitionContext.TargetIndex { get; }
 CancellationToken TransitionContext.CancellationToken { get; }

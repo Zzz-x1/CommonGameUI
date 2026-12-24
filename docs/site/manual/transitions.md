@@ -4,18 +4,38 @@
 
 ## 强类型窗口和内嵌 Tab
 
-背包进入详情时，背包淡出，详情滑入，物品图标飞到标题旁。返回时只淡出详情。以下效果由项目预先配置。使用 `UIFramework.Transitions` 组合不同来源的效果。
+背包进入详情时，背包淡出，详情滑入，物品图标飞到标题旁。返回时详情淡出，物品仍匹配时图标飞回。以下效果由项目预先配置。使用 `UIFramework.Transitions` 组合不同来源的效果。
+
+给图标效果定义项目参数。时长从可编辑配置读取，单位为秒。
 
 ```csharp
+public readonly struct IconArgs : ITransitionTiming
+{
+    public int ItemId { get; }
+    public float DurationSeconds { get; }
+
+    public IconArgs(int itemId, float seconds)
+    {
+        ItemId = itemId;
+        DurationSeconds = seconds;
+    }
+}
+```
+
+这里的 `flyIcon` 是项目实现的 `TransitionSystem<IconState, IconArgs>`。在 `Prepare` 中根据背包页面和物品 ID 查找当前图标。返回时背包是目标页，需要重新核对。
+
+```csharp
+var args = new IconArgs(itemId, settings.FlightSeconds);
+var flight = flyIcon.WithArgs(args);
 var open = UIFramework.Transitions.Group(
-    exit: fadeInventory, enter: slideDetails, shared: flyIcon);
-var pair = UIFramework.Transitions.Pair(open, close: fadeDetails);
-await pages.PushAsync(itemDetails, itemId, transition: pair,
-    origin: () => inventory.FindBoundIcon(itemId));
+    exit: fadeInventory, enter: slideDetails, shared: flight);
+var close = UIFramework.Transitions.Group(exit: fadeDetails, shared: flight);
+var pair = UIFramework.Transitions.Pair(open, close);
+await pages.PushAsync(itemDetails, itemId, transition: pair);
 await pages.PopAsync();
 ```
 
-本次覆盖优先，其次是目标 View 的 `Transition`，最后是容器的 `DefaultTransition`。用 `UIFramework.Transitions.None` 显式跳过。打开成功后，直接返回同一次打开的来源时沿用原组合，可用本次返回参数覆盖。跨层返回时按实际目标页重新选择。单个关闭效果作用于离开的页面，组中的两端各自作用于对应页面。来源回调在布局后重新定位控件。没有回调或返回 null 时只省略关联段。请捕获稳定的物品键，避免复用格子指向其他物品。Tab 动画可读 `context.SourceIndex` 和 `context.TargetIndex` 获取声明顺序。
+本次覆盖优先，其次是目标 View 的 `Transition`，最后是容器的 `DefaultTransition`。用 `UIFramework.Transitions.None` 显式跳过。打开成功后，直接返回同一次打开的来源时沿用原组合，可用本次返回参数覆盖。跨层返回时按实际目标页重新选择。单个关闭效果作用于离开的页面，组中的两端各自作用于对应页面。配置了 `shared` 就会执行该段。`context.Source` 与 `context.Target` 表示实际两端，任一端都可能为空。使用 `context.Entering` 区分方向。若物品已移除，项目可以跳过该图标的绘制和恢复，或为该段选择 `Transitions.None`。不需要图标效果时省略 `shared`。Tab 动画可读 `context.SourceIndex` 和 `context.TargetIndex` 获取声明顺序。
 
 ### 共用一个自定义效果
 
