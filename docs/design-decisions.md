@@ -3736,11 +3736,43 @@ protected override void OnCreate()
 }
 ```
 
+#### 公开 API · 可替换的绑定来源
+
+**已确认两种替换方式。** 业务主动换人或复用列表行时用 `BindingSource<TVm>`。窗口通过打开请求接收 VM 时用 `this.ArgsSource()`。两者与固定实例的 `AsSource()` 共用后续路径与 `Bind.Apply`。普通 C# 绑定直接指定来源，无需额外声明包装 VM、生成 `Sources` 表或按名称登记、查找 VM。窗口和绑定借用这些 VM，提供者保留释放责任。
+
+| 业务场景 | 绑定时的写法 | 根实例由谁替换 |
+| --- | --- | --- |
+| 持有固定玩家 | `playerVm.AsSource()` | 始终指向传入实例 |
+| 自由切换选中玩家 | `_selected.AsSource()` | 业务写入 `_selected.Value` |
+| `WindowView<PlayerVm>` | `this.ArgsSource()` | 窗口参数更新成功后切换 |
+
+**显式替换。** 在 UI 线程上为选中对象保留一个稳定的引用。只在 `OnCreate` 绑定一次。例中首次显示前提供初始玩家，之后选择变化时调用 `Select`。同一实例重复赋值保留订阅。显式写入独立于窗口参数，取消打开请求不会撤销业务写入。
+
+```csharp
+private readonly BindingSource<PlayerVm> _selected = new();
+
+protected override void OnCreate()
+{
+    Bind.Text(nameLabel, _selected.AsSource().Name);
+}
+
+private void Select(PlayerVm player)
+{
+    _selected.Value = player;
+}
+```
+
+**窗口参数。** `WindowView<PlayerVm>` 的 `this.ArgsSource()` 返回 `PlayerSource`。在 `OnCreate` 记录路径，此时参数还未交付。无需手写 `OnSetArgs` 转发 VM。业务仍可在 `OnSetArgs` 中处理本次实际参数。直接对一个已经取出的 VM 调用 `AsSource()` 只会固定该实例。
+
+**结构体参数方案（待评审）。** 对 `WindowView<EquipmentArgs>` 生成只读的 `EquipmentArgsSource`。它保存当前窗口的绑定来源引用，按参数中公开可读的 VM 字段和属性提供强类型路径。生成的读取器在交付时从同一份 `in EquipmentArgs` 读取各根引用，常规刷新沿当前 VM 读取叶值。无需给参数加特性、拆成多个 `BindingSource` 或把结构体转成 `object`。`BindingSource<TVm>` 仍可约束为引用类型。即使两个成员都是 `WeaponVm`，也按成员区分路径。始终由 VM 的属性通知驱动后续变化。修改调用方的局部结构体不会替换窗口保存的参数。
+
+**窗口更新边界。** [SetArgs 与 FinishArgs](../src/UIFramework.Core/WindowView.cs#L373) 在回调前写入待处理的 `Parameters`，失败时恢复上一次参数。首次打开按首显顺序准备绑定和布局。已有单实例 Panel 原位更新时，绑定继续使用上次成功的根引用，不能在回调或等待准备期间直接透读临时的 `Parameters`。准备成功并提交时先切换全部变化的根，再按绑定去重并按各自时机刷新，包括即时绑定。失败或取消时保留原连接，不撤销业务对 VM 内部数据的修改。此规则只应用于容器已经允许的参数更新。
+
 #### 公开 API · 单向绑定（阶段 6 设计，阶段 7 接入运行时）
 
 **已确认。** 可选 MVVM 模块为每个 View 提供 `Binder` 类型的 `Bind`。单向绑定统一调用 `Bind.Apply`。引擎和项目用扩展方法实现 `Text`、`Visible`、`Value` 等快捷写法。目标可以是原生控件、业务对象或 View 本身，无需实现接口。Core 保持独立。以下为新版 API 设计，尚未实现。
 
-**装备预览。** 玩家可以更换武器或卸下装备。面板在没有武器时隐藏伤害条，空路径时将数值清零。对比文本同时使用当前装备和商店选中的候选武器。假定 UIContext 已登记玩家，页面在首显前提供候选武器。示例使用 Unity 控件。
+**装备预览。** 玩家可以更换武器或卸下装备。面板在没有武器时隐藏伤害条，空路径时将数值清零。对比文本同时使用当前装备和商店选中的候选武器。以下展示结构体参数方案。调用方把玩家和候选武器一起交给单实例 Panel。示例使用 Unity 控件。
 
 ```csharp
 [ViewModel]
@@ -3765,12 +3797,26 @@ public class PlayerVm
 ```
 
 ```csharp
-public PlayerVm Player => GetViewModel<PlayerVm>();
-public WeaponVm Preview => GetViewModel<WeaponVm>();
+public readonly struct EquipmentArgs
+{
+    public PlayerVm Player { get; }
+    public WeaponVm Preview { get; }
 
+    public EquipmentArgs(PlayerVm player, WeaponVm preview)
+    {
+        Player = player;
+        Preview = preview;
+    }
+}
+```
+
+在 `EquipmentView : WindowView<EquipmentArgs>` 中，`args.Player` 的类型是 `PlayerSource`，`args.Preview` 的类型是 `WeaponSource`。它们与 `OnSetArgs(EquipmentArgs args)` 中实际的 VM 引用用途不同。
+
+```csharp
 protected override void OnCreate()
 {
-    var player = Sources.Player;
+    var args = this.ArgsSource();
+    var player = args.Player;
     var damage = player.Weapon.Damage.WhenNull(0);
 
     Bind.Text(nameLabel, player.Name);
@@ -3778,7 +3824,7 @@ protected override void OnCreate()
     Bind.Apply(damageBar, damage,
         static (bar, value) => bar.SetValueWithoutNotify(value));
 
-    Bind.Apply(deltaLabel, damage, Sources.Preview.Damage,
+    Bind.Apply(deltaLabel, damage, args.Preview.Damage,
         static (label, equipped, preview) =>
         {
             label.text = (preview - equipped).ToString("+0;-0;0");
@@ -3786,11 +3832,13 @@ protected override void OnCreate()
 }
 ```
 
+例如从 `new EquipmentArgs(playerA, sword)` 切换到 `new EquipmentArgs(playerA, axe)` 时，仅更换候选武器的连接，保留玩家及当前装备的监听。再切换到 `new EquipmentArgs(playerB, bow)` 时，伤害差值绑定只读到同一次交付的玩家和候选武器。若新请求准备失败，仍显示玩家 A 与斧头的比较。
+
 **来源的寿命。** 生成的 `PlayerSource` 和 `WeaponSource` 都是只读结构体。`PropertyRef<TOwner, TValue>` 保留从根到叶的路径，`TOwner` 指声明叶属性的 VM。下面三条路径的结果类型都是 `PropertyRef<WeaponVm, int>`。
 
 | 写法 | 跟随哪些替换 |
 | --- | --- |
-| `Sources.Player.Weapon.Damage` | 跟随具名玩家和当前武器 |
+| `this.ArgsSource().Player.Weapon.Damage` | 跟随窗口传入的玩家和当前武器 |
 | `playerVm.AsSource().Weapon.Damage` | 固定玩家实例，跟随其当前武器 |
 | `weaponVm.AsSource().Damage` | 固定武器实例，仅观察该武器的伤害 |
 
@@ -3859,90 +3907,19 @@ Bind.Text(title, "Item.Name");
 
 **错误与性能。** 来源类型已知时由编辑器校验。只能在运行时获得的数据，在实际连接时校验。来源缺失、成员改名、类型和方向不匹配均明确报错。C# 重命名不会自动更新序列化资源。建议只在建立绑定或解析条件变化时处理名称，常规刷新不拆分路径。首次解析成本、生成代码量和后续刷新成本需要分别测量。
 
-#### 公开 API · 声明和登记数据来源
+#### 页面局部数据与跨页面共享
 
-**来源名要区分不同实例。** [购买页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L103)同时使用 `Order.Quantity` 和 `Player.Gold`。[区间输入测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/CallbackInputTests.cs#L96)里 `Low` 和 `High` 甚至具有相同类型。`Item` 在每个物品行的范围内指向当前物品，不能只凭 VM 类型查找。
+**直接传递实例。** 购买页可以把 `OrderVm` 保存为字段，经 `_order.AsSource()` 绑定。大厅、商店和弹窗可以接收同一个玩家实例，或共享同一个由业务持有的 `BindingSource<PlayerVm>` 来跟随账号替换。虚拟列表行通过自己的可替换来源指向当前物品，点击时读取当前实例。局部变量和构造时缓存的 VM 引用保持原意，不会自动改写。
 
-**显式调用 `GetViewModel`，业务按需缓存成员。** 使用 `public OrderVm Order => GetViewModel<OrderVm>();` 这样的只读属性，可以在每次访问时取得当前实例。普通字段和自动属性由业务管理。框架不改写 View 的 getter，也不自动向业务成员写入或更新 VM 引用。
-
-**强类型声明与读取。** 建议生成器只识别在只读属性中直接调用 `GetViewModel<T>()` 的明确声明，用属性名定位来源，并为其生成 `Sources.Order` 等绑定成员信息。`Order` 返回当前 VM，`Sources.Order.Quantity` 引用绑定成员。`Order.Quantity` 仍可读写和双向绑定。动态名称使用 `GetViewModel<OrderVm>("Order")`，无需为每个来源编写属性。
-
-**动态来源。** 可在运行时调用 `SetOutterViewModel("Player", app.PlayerVm)` 或 `SetOwnedViewModel("Order", new OrderVm())`。编辑器配置和字符串路径按 `Player.Gold`、`Order.Quantity` 取值。对只在运行时登记的来源，编辑器可根据业务提供的类型信息列出成员，无需实例化 VM。
-
-**来源登记和业务缓存分开。** 框架按来源维护当前实例，强类型绑定和同名字符串绑定使用同一记录。替换前先校验类型。业务字段持有当时取到的对象，之后替换来源不会改写该字段。业务保存引用不延长框架负责的释放时机。固定实例可用 `AsSource()`，需要跟随替换时用具名来源上的绑定成员。
-
-**固定订单可以自己保存。** [Godot 背包](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L42)将页面 VM 保存为字段供后续处理。购买页也可在创建时保存订单实例，随后每次打开只写本次购买数量。无需为了缓存再查询一次来源。
-
-```csharp
-private OrderVm _order = null!;
-
-protected override void OnCreate()
-{
-    _order = new OrderVm();
-    SetOwnedViewModel("Order", _order);
-}
-
-protected override void OnSetArgs(OrderArgs args)
-{
-    _order.Quantity = args.Quantity;
-}
-```
-
-**虚拟列表的当前行会变。** `Item` 从 A 换成 B，按来源建立的标题和点击绑定立即切到 B。需要手写事件时，处理函数通过 `GetViewModel<ItemVm>("Item")` 取当前物品。若业务把 A 保存为字段，框架不会替换该字段。原有 `Item` 的所有权和释放规则仍然适用。
-
-#### 公开 API · 设置页面自有和借用的 VM
-
-**一个购买页有两种寿命的数据。** [Godot 商品详情](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L103)创建局部 `Order` 记录购买数量，借用 `Player` 读取余额。[Unity 商店](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ShopView.cs#L16)也使用共享玩家数据。关闭一个购买页不应影响其他页面显示的余额。
-
-**先完成准备，再允许首次读取。** [旧实现](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L134)创建来源后立即通知。[确认购买](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L40)随后才用 `Initialize` 传入商店和订单。此时若已有即时绑定，[购买资格](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L32)可能被提前读取。这是源码时序上的风险，尚未在 Demo 中复现。建议无论来源如何创建，都待本次参数交付、`OnOpen` 和必需的 `Prepare` 完成后再首次读取或恢复绑定。
-
-**设置来源时显式选择释放责任。** `SetOwnedViewModel` 将实例交给登记它的 View 或 UIContext 管理，`SetOutterViewModel` 让提供实例的外部持有者继续负责清理。购买页可以独立创建 `Order`，并从 UIContext 读取共享的 `Player`。以下示例使用按需读取的 getter。
-
-```csharp
-public OrderVm Order => GetViewModel<OrderVm>();
-public PlayerVm Player => GetViewModel<PlayerVm>();
-
-protected override void OnCreate()
-{
-    SetOwnedViewModel(Sources.Order, new OrderVm());
-    Bind.Text(walletText, Sources.Player.Wallet);
-}
-
-protected override void OnSetArgs(OrderArgs args)
-{
-    Order.Quantity = args.Quantity;
-}
-```
-
-**清理规则。** View 销毁时解除两类来源的界面绑定，仅对自有实例执行所需的清理。比如[详情 VM](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L13)自行订阅 `Store.Changed`，需要在 `Dispose` 中取消订阅。共享玩家 VM 则可以继续服务其他页面。休眠缓存保留当前自有实例，重开时复用。
-
-**替换自有 VM 时立即解绑，待正在使用旧实例的操作结束后自动释放。** 详情页从 A 切换到 B 时，框架立刻解除 A 对应的界面订阅，B 接管显示和交互。没有操作使用 A 时即可清理，有受管操作仍在执行时推迟清理。新来源无需等待旧实例释放。借用实例由原持有者负责清理。
+**绑定与 VM 的寿命分开。** 框架负责绑定的监听、重接和释放。项目负责其 VM 的创建与清理。比如[详情 VM](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientItemVm.cs#L13)自行订阅了 `Store.Changed`，提供者须在最后一次使用结束后解除订阅。关闭一个页面不能销毁其他页面仍在使用的实例。
 
 **旧操作收尾只影响原绑定。** 例如订单 A 的购买命令进行中，页面已换为订单 B。A 结束时不得改写 B 的按钮状态，也不能解除 B 正在进行的输入保护。旧任务的错误仍需被观察。框架能隔离自身管理的绑定写入，业务代码自行修改外部状态仍需遵守该业务的规则。
 
-**实现提案。** 按实例记录框架仍在使用它的操作，按绑定身份判断结果是否可以更新控件。重复设置同一实例、所有权不变时不重复连接或释放。最后一项关联操作结束后，对已被替换的自有实例执行一次清理。若原调用正等待自己触发的关闭，关闭流程不能反过来等待该回调。
-
-#### 公开 API · 通过 UIContext 跨页面共享 VM
-
-**玩家余额跨页共享，订单数量由页面保存。** 现有 [Godot 商店](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L54)和[购买弹窗](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L104)分别登记同一个 `Player`，还要映射给商品行。新版在所属 UIContext 登记一次，商店、商品行与弹窗都能访问 `Player.Gold`。购买弹窗的 `Order` 仅在当前页可见。
-
-**UIContext 统一提供共享 VM，页面 VM 默认局部。** 视图可以读取本页的来源与所属 UIContext 共享的来源。逻辑父级的局部 VM 不自动传给子页，需要复用时由父页面明确注入。容器引用与 VM 来源分别由项目传入和登记。共享来源的接口由可选 MVVM 模块提供，Core 不依赖 VM 类型。
-
-```csharp
-// 游戏初始化时登记一次，外部继续持有该实例
-ui.SetOutterViewModel("Player", playerVm);
-
-// 商店或购买弹窗中按需读取
-var player = GetViewModel<PlayerVm>("Player");
-```
-
-**同名来源提案。** 与[已有测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L176)一致，先查本页已登记的来源，本页未登记时再查所属 UIContext。同名局部实例类型错误直接报错。明确需要由列表注入的当前项缺失时，不能误用同名共享数据。强类型、字符串、可视化配置与 `GetViewModel` 使用相同的查找规则。
-
-**替换和清理提案。** 同一 UIContext 更换 `Player` 后，只重新连接实际使用该共享来源的绑定。可见页面按刷新规则更新，完全隐藏的页面记录变化，休眠实例重开后读取最新来源。旧实例的通知和异步回执失效。业务自行缓存的字段、构造函数收到的 VM 引用仍需业务更新。上下文接管的实例按自有 VM 规则清理，外部实例仍由提供者负责。不同 UIContext 不自动共享实例。
+**可视化配置另行评审。** 编辑器需要把稳定名称关联到实际来源。保留编辑器路径与类型校验需求，具名来源的具体登记方式留待阶段 9。普通强类型绑定不依赖该入口。
 
 #### 编辑器样本与运行时 VM
 
-**运行时统一使用普通 C# VM。** 页面、可复用组件、列表条目和 UIContext 的共享来源都遵守相同规则。业务构造普通对象，按归属交给 UIContext 或页面。新版不再提供基于 Unity ScriptableObject 或 Godot Resource 的运行时 VM 模板、克隆与初始化流程。引擎适配器仍负责控件引用、编辑器资源及原生控件写入。
+**运行时统一使用普通 C# VM。** 页面、可复用组件、列表条目和共享来源都遵守相同规则。业务构造普通对象并提供给使用方。新版不再提供基于 Unity ScriptableObject 或 Godot Resource 的运行时 VM 模板、克隆与初始化流程。引擎适配器仍负责控件引用、编辑器资源及原生控件写入。
 
 **编辑器独立保存预览数据。** 可视化配置保留来源名与类型、成员、控件及绑定规则。编辑器根据类型信息校验配置，用独立样本显示预览。运行时只读取业务提供的实例，缺少来源时明确报错。两种制作方式使用相同的绑定规则。
 
