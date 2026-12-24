@@ -34,6 +34,37 @@ public sealed class IndexedNotificationTests
         }
     }
 
+    [ViewModel]
+    public class PriceVm
+    {
+        [FieldNotify] public int Price { get; set; }
+        [FieldNotify(nameof(Price))] public virtual int Total => Price;
+    }
+
+    [ViewModel]
+    public sealed class OrderVm : PriceVm
+    {
+        [FieldNotify] public int Quantity { get; set; }
+        [FieldNotify(nameof(Price), nameof(Quantity))] public override int Total => Price * Quantity;
+    }
+
+    [Fact]
+    public async Task ReadOnlyOverrideUsesConcreteDependenciesWithoutChangingBaseDispatch()
+    {
+        await using var runtime = new MvvmRuntime();
+        var order = new OrderVm { Quantity = 2 };
+        var single = new PriceVm();
+        var totals = new List<int>();
+        var first = runtime.Subscribe((IMvvmObject)(object)order, "Total", () => totals.Add(order.Total));
+        var second = runtime.Subscribe((IMvvmObject)(object)single, "Total", () => totals.Add(single.Total));
+        order.Price = 3;
+        single.Price = 7;
+        order.Quantity = 4;
+        Assert.Equal(new[] { 6, 7, 12 }, totals);
+        runtime.Unsubscribe(first);
+        runtime.Unsubscribe(second);
+    }
+
     [Fact]
     public void MutatingSetterKeepsOriginalFailureAndStillNotifiesDependents()
     {

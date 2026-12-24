@@ -95,7 +95,14 @@ public sealed partial class ViewModelWeaver
                     var derived = properties.FirstOrDefault(p => p.Name == property.Name);
                     if (derived == null) properties.Add(property);
                     else if (Attribute(property, "FieldNotifyAttribute"))
-                        throw new InvalidOperationException($"{derived.FullName} cannot hide or override inherited [FieldNotify] property {property.FullName}.");
+                    {
+                        // An explicitly declared computed override owns its dependency graph.
+                        // A writable override can enter both woven setters via a base call.
+                        if (property.SetMethod == null && derived.SetMethod == null &&
+                            derived.GetMethod.IsVirtual && !derived.GetMethod.IsNewSlot &&
+                            Attribute(derived, "FieldNotifyAttribute")) continue;
+                        throw new InvalidOperationException($"{derived.FullName} conflicts with inherited [FieldNotify] property {property.FullName}. Only a read-only override with explicit [FieldNotify] dependencies is supported.");
+                    }
                 }
                 commands.AddRange(baseType.Methods.Where(m => Attribute(m, "CommandAttribute") && commands.All(x => x.Name != m.Name)));
             }
