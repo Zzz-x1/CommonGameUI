@@ -3571,7 +3571,7 @@ public sealed class EquipmentView : TabView
 
 ```csharp
 [Window("UI/Item")]
-public sealed class ItemDetailsView : View<int>
+public sealed class ItemDetailsView : WindowView<int>
 
 [Window("UI/Confirm")]
 public sealed class ConfirmView : Dialog<string, bool>
@@ -3764,9 +3764,11 @@ private void Select(PlayerVm player)
 
 **窗口参数。** `WindowView<PlayerVm>` 的 `this.ArgsSource()` 返回 `PlayerSource`。在 `OnCreate` 记录路径，此时参数还未交付。无需手写 `OnSetArgs` 转发 VM。业务仍可在 `OnSetArgs` 中处理本次实际参数。直接对一个已经取出的 VM 调用 `AsSource()` 只会固定该实例。
 
-**结构体参数方案（待评审）。** 对 `WindowView<EquipmentArgs>` 生成只读的 `EquipmentArgsSource`。它保存当前窗口的绑定来源引用，按参数中公开可读的 VM 字段和属性提供强类型路径。生成的读取器在交付时从同一份 `in EquipmentArgs` 读取各根引用，常规刷新沿当前 VM 读取叶值。无需给参数加特性、拆成多个 `BindingSource` 或把结构体转成 `object`。`BindingSource<TVm>` 仍可约束为引用类型。即使两个成员都是 `WeaponVm`，也按成员区分路径。始终由 VM 的属性通知驱动后续变化。修改调用方的局部结构体不会替换窗口保存的参数。
+**结构体参数（已确认）。** 对 `WindowView<EquipmentArgs>` 生成只读的 `EquipmentArgsSource`。窗口提供稳定的引用身份，参数结构体无需 `[ViewModel]` 或 `[FieldNotify]`。公开的可读实例字段与属性可直接绑定。例如 `args.ItemId` 是以窗口为所有者的只读 `PropertyRef<WindowView<EquipmentArgs>, int>`。`args.Player` 和 `args.Preview` 分别提供通向 VM 的强类型路径。两个同类型的 VM 按参数成员区分。生成的访问器直接读强类型参数，避免反射、装箱和每个字段各自的来源对象。修改调用方的局部副本不会改变窗口参数。参数本身只读，VM 内部可写属性仍可用于双向绑定。
 
-**窗口更新边界。** [SetArgs 与 FinishArgs](../src/UIFramework.Core/WindowView.cs#L373) 在回调前写入待处理的 `Parameters`，失败时恢复上一次参数。首次打开按首显顺序准备绑定和布局。已有单实例 Panel 原位更新时，绑定继续使用上次成功的根引用，不能在回调或等待准备期间直接透读临时的 `Parameters`。准备成功并提交时先切换全部变化的根，再按绑定去重并按各自时机刷新，包括即时绑定。失败或取消时保留原连接，不撤销业务对 VM 内部数据的修改。此规则只应用于容器已经允许的参数更新。
+**整组参数共用一次通知（已确认）。** 每次带参请求成功提交后，仅标记该窗口依赖参数的所有绑定，重复引用多个参数的同一绑定只入队一次。即使只换了一个字段，其他依赖参数的绑定也会重读。沿用现有刷新队列，禁止生成逐字段差异比较、字段通知、专用订阅系统或 `ArgumentChanges` 缓冲。刷新时按引用身份重接实际变化的 VM 路径。普通 VM 属性变化继续使用实例与成员编号精确定位，固定来源和独立的 `BindingSource<TVm>` 不受窗口换参影响。
+
+**窗口更新边界。** [SetArgs 与 FinishArgs](../src/UIFramework.Core/WindowView.cs#L373) 在回调前写入待处理的 `Parameters`，失败时恢复上一次参数。首次打开时按首显顺序准备绑定与布局，避免提交时重复首读。已有单实例 Panel 准备更新时，绑定仍读上一次成功交付的参数。成功提交后先让所有路径看到同一份新参数，再按时机运行处理函数，包括即时绑定。失败、取消和过期的请求均不发布新参数或触发换参刷新。框架无法撤销业务对 VM 的直接修改。
 
 #### 公开 API · 单向绑定（阶段 6 设计，阶段 7 接入运行时）
 
@@ -3801,11 +3803,13 @@ public readonly struct EquipmentArgs
 {
     public PlayerVm Player { get; }
     public WeaponVm Preview { get; }
+    public int ItemId { get; }
 
-    public EquipmentArgs(PlayerVm player, WeaponVm preview)
+    public EquipmentArgs(PlayerVm player, WeaponVm preview, int itemId)
     {
         Player = player;
         Preview = preview;
+        ItemId = itemId;
     }
 }
 ```
@@ -3820,6 +3824,8 @@ protected override void OnCreate()
     var damage = player.Weapon.Damage.WhenNull(0);
 
     Bind.Text(nameLabel, player.Name);
+    Bind.Apply(itemIdLabel, args.ItemId,
+        static (label, id) => label.text = id.ToString());
     Bind.Visible(damageBar.gameObject, player.HasWeapon);
     Bind.Apply(damageBar, damage,
         static (bar, value) => bar.SetValueWithoutNotify(value));
@@ -3832,9 +3838,9 @@ protected override void OnCreate()
 }
 ```
 
-例如从 `new EquipmentArgs(playerA, sword)` 切换到 `new EquipmentArgs(playerA, axe)` 时，仅更换候选武器的连接，保留玩家及当前装备的监听。再切换到 `new EquipmentArgs(playerB, bow)` 时，伤害差值绑定只读到同一次交付的玩家和候选武器。若新请求准备失败，仍显示玩家 A 与斧头的比较。
+例如从 `new EquipmentArgs(playerA, sword, 1)` 切换到 `new EquipmentArgs(playerA, axe, 2)` 时，所有参数绑定重新读取，沿用未变化的玩家和装备连接，仅重接候选武器。随后只修改斧头的 `Damage` 时，上例只刷新差值文本。若接下来的窗口换参失败，仍显示玩家 A 与斧头的比较。
 
-**来源的寿命。** 生成的 `PlayerSource` 和 `WeaponSource` 都是只读结构体。`PropertyRef<TOwner, TValue>` 保留从根到叶的路径，`TOwner` 指声明叶属性的 VM。下面三条路径的结果类型都是 `PropertyRef<WeaponVm, int>`。
+**来源的寿命。** 生成的 `PlayerSource` 和 `WeaponSource` 都是只读结构体。`PropertyRef<TOwner, TValue>` 保留从根到叶的路径，`TOwner` 是提供叶值的引用类型，VM 成员使用所属 VM，参数标量使用窗口。下面三条路径的结果类型都是 `PropertyRef<WeaponVm, int>`。
 
 | 写法 | 跟随哪些替换 |
 | --- | --- |

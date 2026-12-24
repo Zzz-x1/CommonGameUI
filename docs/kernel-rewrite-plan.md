@@ -293,6 +293,16 @@ node scripts/Check-Docs.mjs
 
 **验收。** 同一报价和按钮用强类型、字符串分别绑定，逐项核对结果。缺失成员、类型错误和依赖环必须暴露。用 [跨程序集样例](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.ProviderFixture)覆盖玩家 VM 在独立程序集、页面在主工程的情况。验证增量重编译不重复织入、各引擎注册不丢失、Core 独立项目不加载 Weaver。
 
+### 阶段 6 实施顺序与验收
+
+依据[设计决策 47.11 和 47.13](design-decisions.md#4713-mvvm-的数据来源与刷新)。阶段 6 交付可编译、可执行的生成与织入链路。每项先在对应测试项目重现缺口，再完成最小改动、复测并提交。复用已有运行时验证绑定，完整的刷新调度与可见性管理在阶段 7 验收。
+
+- [ ] **独立窗口生成。** 在 `tests/UIFramework.Tests/GeneratorTests.cs` 编译无参、带参和结果弹窗的消费代码。扩展 `src/UIFramework.Generators`，由 `[Window("UI/Item")]` 生成与手写定义相同的 `Views.Item`。无 MVVM、无 Weaver 的项目也能独立使用，验证资源、签名及调用。
+- [ ] **生成绑定来源。** 在 `tests/UIFramework.Mvvm.Generators.Tests` 编译使用方，覆盖 `vm.AsSource()`、`BindingSource<TVm>`、`this.ArgsSource()`、嵌套 VM 和无特性的结构体。扩展 `src/UIFramework.Mvvm.Generators` 与 `src/UIFramework.Mvvm`，验证一至三个输入的 `Bind.Apply`、只读标量 `args.ItemId`、同类型的两个 VM 和错误类型拒绝。运行时禁用反射、动态委托调用和按字段装箱。
+- [ ] **通知与依赖。** 在 `tests/UIFramework.Mvvm.Tests` 和 `tests/UIFramework.Mvvm.ProviderFixture` 验证强类型与字符串访问一致。更新 `src/UIFramework.Mvvm.Weaver`，织入显式依赖、通知和静态注册，检查跨程序集、重复织入、依赖环、成员缺失及相等但引用不同的 VM。
+- [ ] **窗口交付。** 在现有窗口参数提交边界验证整组通知。一次成功换参只让该窗口的参数绑定失效一次，包含未变化字段的绑定，多个路径共用一个处理函数。失败或取消不发布。只改 VM 内部成员仍按成员通知。禁止参数逐字段比较、逐成员通知、独立队列或 `ArgumentChanges`。Core 不引用 MVVM。
+- [ ] **交付验证。** 运行下文的 Core、MVVM 与生成器测试，检查 Unity 与 Godot 的实际生成和织入链路、同步程序集、两端示例以及双语指南。记录真实执行结果、未覆盖项和审查修复。
+
 ## 阶段 7 按变化刷新控件并管理 VM 寿命
 
 **依赖 3、6。** 从 [运行时](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/MvvmRuntime.cs)、[绑定作用域](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs)、[刷新逻辑](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingUpdates.cs) 和 [帧入口](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/MvvmFrameDriver.cs)改造。按[第 47.13 节](design-decisions.md#4713-mvvm-的数据来源与刷新)接入固定实例、`BindingSource<TVm>` 与 `this.ArgsSource()`。普通 C# 绑定直接指定来源，业务维护 VM 实例。窗口参数更新沿用既有准备与提交边界。
@@ -585,7 +595,7 @@ private async Task OpenItemAsync(string itemId)
 
 - **绑定成员选择。** 用强类型 C#、字符串重载和可视化配置分别绑定同一个物品标题和点击动作。验证三者首次显示、局部刷新和换绑后的点击结果一致。修改名称时只刷新标题。改名后，旧强类型引用编译失败，旧配置在预览或绑定时明确报错。检查来源缺失、目标类型不符、错误成员种类。分别统计同型行首次创建与后续更新时的路径解析次数、耗时及分配。
 - **来源声明、缓存与替换。** 对照固定实例与显式可替换来源。业务字段保存 A，来源切换为 B。固定实例继续跟随 A，可替换绑定和输入改用 B。虚拟行换绑后首次点击操作新物品。
-- **窗口参数。** 对照[失败和取消的参数更新](../tests/UIFramework.Tests/WindowKernelTests.cs#L253)。首次绑定在参数可用后读取。单实例 Panel 更新准备期间仍响应原 VM，成功时跟随新 VM，失败、取消和迟到结果不能串到新绑定。结构体方案待评审，验证两个同类型成员、只换一个成员、同时替换两个成员、互换左右及指向同一实例。即时和普通组合绑定都不应读到新旧混合的参数。
+- **窗口参数。** 对照[失败和取消的参数更新](../tests/UIFramework.Tests/WindowKernelTests.cs#L253)。首次绑定在参数可用后读取。单实例 Panel 更新准备期间仍响应原 VM，成功时跟随新 VM，失败、取消和迟到结果不能串到新绑定。结构体只换一个字段时所有参数绑定均刷新一次，独立来源保持不变。验证只读标量、两个同类型成员、同时替换两个成员、互换左右及指向同一实例。即时和普通组合绑定都不应读到新旧混合的参数。
 - **VM 所有权。** 对照[共享来源替换](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L176)和[缓存重开](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L207)。替换来源后，旧操作完成不改变新按钮状态。覆盖失败、取消、重复设置、缓存重开和销毁。绑定释放时只解除其订阅，业务 VM 仍由提供者管理。
 - **跨页面共享。** 让商店、商品行与购买弹窗共享一个玩家实例或可替换来源。核对余额同步、不同订单互相独立、替换账号、隐藏恢复及休眠重开。页面销毁不释放共享实例，未显式共享的页面保持隔离。
 - **静态样本与运行时隔离。** Unity 和 Godot 两端用样本展示“可购买”和“余额不足”。验证预览期间业务 VM 的构造、getter、setter 和命令调用次数均为零，退出时恢复控件及列表。实际玩家余额为 0、样本为 12,000 时，游戏首帧必须显示 0。缺失运行时来源时明确报错。实时预览不作为验收条件。
