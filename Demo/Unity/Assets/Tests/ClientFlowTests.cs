@@ -73,16 +73,26 @@ namespace StarCourt.UnityDemo.Tests
         private async Task QueuedNativeWindowsAsync()
         {
             await _app.EnterAsync();
-            var first = _app.Windows.OpenAsync<CompareView>(new CompareArgs(0, 0));
-            var second = _app.Windows.OpenAsync<CompareView>(new CompareArgs(1, 1));
+            var first = _app.Windows.OpenAsync(CompareView.Definition, new CompareArgs(0, 0));
+            var second = _app.Windows.OpenAsync(CompareView.Definition, new CompareArgs(1, 1));
             Assert.That(second.IsCompleted, Is.False);
-            var windows = await Task.WhenAll(first, second);
-            var close = _app.Windows.CloseAsync(windows[0]);
-            var duplicate = _app.Windows.CloseAsync(windows[0]);
-            var closeOther = _app.Windows.CloseAsync(windows[1]);
-            await Task.WhenAll(close, duplicate, closeOther);
+            var left = await first;
+            var right = await second;
+            var a = left.View;
+            var b = right.View;
+            var offset = b.GetControl<RectTransform>("Panel").anchoredPosition -
+                a.GetControl<RectTransform>("Panel").anchoredPosition;
+            Assert.That(offset.x, Is.EqualTo(370).Within(.01f));
+            var close = _app.Windows.CloseAsync(left);
+            var duplicate = _app.Windows.CloseAsync(left);
+            var closeOther = _app.Windows.CloseAsync(right);
+            Assert.That(duplicate, Is.SameAs(close));
+            await close;
+            await duplicate;
+            await closeOther;
             Assert.That(_app.Windows.Children, Is.Empty);
-            Assert.That(windows.All(window => window.State == NodeState.Disposed), Is.True);
+            Assert.That(a.State, Is.EqualTo(NodeState.Disposed));
+            Assert.That(b.State, Is.EqualTo(NodeState.Disposed));
             var inventory = await _app.Pages.PushAsync<InventoryView>();
             Assert.That(await _app.Pages.PushAsync<InventoryView>(), Is.SameAs(inventory));
             await _app.Pages.PushAsync<CharactersView>();
@@ -424,7 +434,13 @@ namespace StarCourt.UnityDemo.Tests
             var item = _app.Pages.Current;
             await ClickAndWait(item, "Panel/Compare"); await ClickAndWait(item, "Panel/Compare");
             Assert.That(_app.Windows.Children.Count, Is.EqualTo(2)); Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.False);
-            await ClickAndWait(_app.Windows.Children[1], "Panel/Close"); Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.True);
+            var right = _app.Windows.Children[1];
+            await ClickAndWait(_app.Windows.Children[0], "Panel/Close");
+            Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.True);
+            await ClickAndWait(item, "Panel/Compare");
+            var reopened = _app.Windows.Children.Single(card => card != right);
+            Assert.That(reopened.GetControl<RectTransform>("Panel").anchoredPosition.x,
+                Is.LessThan(right.GetControl<RectTransform>("Panel").anchoredPosition.x));
             await Route("Characters"); Assert.That(_app.Windows.Children, Is.Empty);
             await _app.BackAsync(); Assert.That(_app.Pages.Current, Is.SameAs(item));
             Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.True);

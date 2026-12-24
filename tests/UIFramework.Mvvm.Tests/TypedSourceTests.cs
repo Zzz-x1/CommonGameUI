@@ -175,7 +175,7 @@ public sealed class TypedSourceTests
         var host = new UIFramework.Tests.ManualHost();
         var loader = new Loader();
         await using var ui = new UIContext(host, loader, host);
-        ui.PrewarmBudget = TimeSpan.FromSeconds(1);
+        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(1);
         var panel = new PanelContainerNode();
         await panel.AttachAsync(ui.Root, "Shop");
         var shop = new Shop { Warm = warm };

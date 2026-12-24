@@ -54,10 +54,11 @@ public class TabView : PageView
 
 public sealed class EmbeddedTabs : ContainerNode
 {
-    internal sealed class Page(EmbeddedTabs group, string name, IWindowElement display)
+    internal sealed class Page(EmbeddedTabs group, string name, IWindowElement display, int index)
     {
         internal readonly EmbeddedTabs Group = group;
         internal readonly string Name = name;
+        internal readonly int Index = index;
         internal readonly IWindowElement Display = display;
         internal Func<TabView>? Create;
         internal TabView? View;
@@ -80,7 +81,7 @@ public sealed class EmbeddedTabs : ContainerNode
         {
             if (string.IsNullOrWhiteSpace(pair.Key) || _pages.ContainsKey(pair.Key))
                 throw new InvalidOperationException($"Expected unique page names under '{path}', found '{pair.Key}'.");
-            _pages.Add(pair.Key, new Page(this, pair.Key, pair.Value));
+            _pages.Add(pair.Key, new Page(this, pair.Key, pair.Value, _pages.Count));
         }
         Initial = Find(initial);
         foreach (var page in _pages.Values)
@@ -121,23 +122,25 @@ public sealed class EmbeddedTabs : ContainerNode
         page.Warm = true;
     }
 
-    public UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default)
+    public UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default,
+        IUITransition? transition = null)
     {
-        return Select(Find(name), cancellationToken);
+        return Select(Find(name), cancellationToken, transition);
     }
 
-    public UIOperation HideAsync(CancellationToken cancellationToken = default)
+    public UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
     {
-        return Select(null, cancellationToken);
+        return Select(null, cancellationToken, transition);
     }
 
-    private UIOperation Select(Page? page, CancellationToken token)
+    private UIOperation Select(Page? page, CancellationToken token, IUITransition? transition)
     {
         VerifyWindowHost();
-        if (!IsVisible || ParentView.Window.Self.Closing != null)
+        if (!IsVisible || ParentView.Window.Self.Closing != null || Context.Kernel.IsExiting(ParentView))
             throw new InvalidOperationException("Only an open, visible page can switch tabs.");
         var result = new UIOperation();
-        Context.Kernel.Enqueue(new WindowRequest(this, page, warm: false), result, token);
+        Context.Kernel.Enqueue(new WindowRequest(this, page, warm: false)
+            { Transition = transition }, result, token);
         return result;
     }
 

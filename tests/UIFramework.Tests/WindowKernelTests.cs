@@ -4,6 +4,34 @@ namespace UIFramework.Tests;
 
 public sealed class WindowKernelTests
 {
+    private sealed class Animation : IUITransition, IUITransitionRun
+    {
+        internal TaskCompletionSource<bool> End = new();
+        internal int Starts, Cleanups;
+        internal TransitionContext? Context;
+        internal CancellationToken Token;
+        internal Action? OnCleanup;
+
+        public IUITransitionRun Create(TransitionContext context)
+        {
+            Context = context;
+            return this;
+        }
+
+        public Task PlayAsync(CancellationToken token)
+        {
+            Starts++;
+            Token = token;
+            return End.Task;
+        }
+
+        public void Restore()
+        {
+            Cleanups++;
+            OnCleanup?.Invoke();
+        }
+    }
+
     private sealed class Button : IWindowButton
     {
         public event Action? Clicked;
@@ -415,5 +443,167 @@ public sealed class WindowKernelTests
         Assert.True(view.Token.IsCancellationRequested);
         Assert.Equal(1, loader.Resources.Single().Releases);
         Assert.Same(error, Assert.Single(host.Errors));
+    }
+
+    [Fact]
+    public async Task AnimationSeesReadyContentAndCleansBeforePublication()
+    {
+        await using var ui = await Create();
+        var data = new TaskCompletionSource<int>();
+        var animation = new Animation();
+        var view = new Item { Load = _ => data.Task, Transition = animation };
+        animation.OnCleanup = () => view.Trace.Add($"cleanup {view.IsInteractive}");
+        var definition = new Window<Item, int>("Item", () => view);
+        var open = windows.OpenAsync(definition, 5);
+        host.Tick();
+        var native = Assert.Single(loader.Resources).Element;
+        Assert.False(native.Visible);
+        Assert.Equal(0, animation.Starts);
+        data.SetResult(42);
+        host.Tick();
+        Assert.Equal(1, animation.Starts);
+        Assert.Equal(42, view.Shown);
+        Assert.True(native.Visible);
+        Assert.False(native.Interactive || open.IsCompleted || view.HasEntered);
+        host.Tick();
+        Assert.Equal(1, animation.Starts);
+        animation.End.SetResult(true);
+        Assert.Equal(0, animation.Cleanups);
+        host.Tick();
+        var opening = open.GetResult();
+        Assert.Equal(new[] { "cleanup False", "active 42", "entered True" }, view.Trace.TakeLast(3));
+        Assert.True(native.Interactive);
+        var update = windows.OpenAsync(definition, 6);
+        host.Tick();
+        Assert.Same(opening, update.GetResult());
+        Assert.Equal(1, animation.Starts);
+
+        animation.End = new();
+        var close = windows.CloseAsync(opening);
+        host.Tick();
+        Assert.False(close.IsCompleted || view.Token.IsCancellationRequested || native.Interactive);
+        Assert.True(native.Visible);
+        Assert.False(animation.Context!.Entering);
+        animation.End.SetResult(true);
+        host.Tick();
+        close.GetResult();
+        Assert.True(view.Token.IsCancellationRequested);
+        Assert.Equal("close True", view.Trace.Last());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisposalWaitsForTheLastNativeWriteEvenWhenTheFramePumpHasStopped(bool shutdown)
+    {
+        var ui = await Create();
+        var view = new Item();
+        var animation = new Animation();
+        var open = windows.OpenAsync(new Window<Item, int>("Item", () => view), 3, transition: animation);
+        host.Tick();
+        var native = loader.Resources.Single().Element;
+        var disposal = shutdown ? ui.DisposeAsync() : view.DisposeAsync();
+        if (!shutdown) host.Tick();
+        Assert.True(animation.Token.IsCancellationRequested);
+        Assert.False(open.IsCompleted || disposal.IsCompleted);
+        Assert.Equal(0, native.Disposals + animation.Cleanups);
+        animation.End.SetResult(true);
+        if (shutdown) host.Pump();
+        else host.Tick();
+        Assert.True(disposal.IsCompleted);
+        await disposal;
+        Assert.Throws<ObjectDisposedException>(() => open.GetResult());
+        Assert.Equal(1, native.Disposals);
+        Assert.Equal(1, animation.Cleanups);
+        Assert.DoesNotContain(view.Trace, item => item.StartsWith("entered"));
+        if (!shutdown) await ui.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task FailedAndRetriedReturnReusesTheOpeningButCacheReopenUsesFreshConfiguration()
+    {
+        await using var ui = await Create();
+        var page = new Settings();
+        var definition = new Window<Settings>("Settings", () => page, cacheMode: NodeCacheMode.KeepAlive);
+        var configured = new Animation();
+        page.Transition = configured;
+        var once = new Animation();
+        var open = windows.OpenAsync(definition, transition: Transitions.Pair(Transitions.None, once));
+        host.Tick();
+        var original = open.GetResult();
+        var failed = windows.CloseAsync(original);
+        host.Tick();
+        var error = new Exception("failed exit");
+        once.End.SetException(error);
+        host.Tick();
+        Assert.Same(error, Assert.Throws<Exception>(failed.GetResult));
+        Assert.True(original.View.IsInteractive);
+        once.End = new();
+        var retry = windows.CloseAsync(original);
+        host.Tick();
+        once.End.SetResult(true);
+        host.Tick();
+        retry.GetResult();
+        Assert.Equal(2, once.Starts);
+        var next = windows.OpenAsync(definition);
+        host.Tick();
+        Assert.Equal(1, configured.Starts);
+        Assert.True(configured.Context!.Lifecycle.IsCacheReuse);
+        configured.End.SetResult(true);
+        host.Tick();
+        Assert.NotSame(original, next.GetResult());
+        Assert.Same(page, next.GetResult().View);
+    }
+
+    [Fact]
+    public async Task ShutdownDrainsSimultaneousFailureAndCancellationReceiptsOnce()
+    {
+        var ui = await Create();
+        var enter = new Animation();
+        var shared = new Animation();
+        using var cancel = new CancellationTokenSource();
+        var open = windows.OpenAsync(settings, cancel.Token, Transitions.Group(enter: enter, shared: shared));
+        host.Tick();
+        cancel.Cancel();
+        var first = new Exception("enter");
+        var second = new Exception("shared");
+        enter.End.SetException(first);
+        shared.End.SetException(second);
+        host.Pump();
+        var shutdown = ui.DisposeAsync();
+        Assert.True(shutdown.IsCompleted);
+        await shutdown;
+        var failure = Assert.Throws<ObjectDisposedException>(() => open.GetResult());
+        Assert.Contains(first, UIFailure.GetSecondaryExceptions(failure));
+        Assert.Contains(second, UIFailure.GetSecondaryExceptions(failure));
+        Assert.Equal(1, enter.Cleanups);
+        Assert.Equal(1, shared.Cleanups);
+        Assert.Equal(1, Assert.Single(loader.Resources).Releases);
+    }
+
+    [Fact]
+    public async Task ShowingAHiddenPanelPlaysOnceVisibleShowsDoNotReplay()
+    {
+        await using var ui = await Create();
+        var open = windows.OpenAsync(settings);
+        host.Tick();
+        var original = open.GetResult();
+        var hide = windows.HideAsync(original);
+        host.Tick();
+        hide.GetResult();
+        Assert.False(original.View.IsVisible);
+        var animation = new Animation();
+        var show = windows.ShowAsync(original, transition: animation);
+        host.Tick();
+        Assert.Equal(1, animation.Starts);
+        Assert.False(show.IsCompleted || original.View.IsInteractive);
+        animation.End.SetResult(true);
+        host.Tick();
+        show.GetResult();
+        Assert.True(original.View.IsInteractive);
+        var again = windows.ShowAsync(original, transition: animation);
+        host.Tick();
+        again.GetResult();
+        Assert.Equal(1, animation.Starts);
     }
 }

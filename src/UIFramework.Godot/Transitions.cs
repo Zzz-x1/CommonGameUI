@@ -35,9 +35,9 @@ public static class Transitions
         Tween.EaseType ease = Tween.EaseType.InOut) =>
         UI.Configure(() => new Recipe(duration, delay, targetPath, transition, ease, Effect.Custom, from: from, to: to));
 
-    /// <summary>Project restoration must restore all animation-owned tracks; method/audio tracks remain project responsibilities.</summary>
+    /// <summary>Optional project cleanup runs after all writers in the transition group have stopped.</summary>
     public static IUITransition Animation(string playerPath, string enterAnimation, string exitAnimation,
-        Action<Control> restore) => UI.Configure(() => new AnimationRecipe(playerPath, enterAnimation, exitAnimation, restore));
+        Action<Control>? restore = null) => UI.Configure(() => new AnimationRecipe(playerPath, enterAnimation, exitAnimation, restore));
 
     private enum Effect { Fade, Slide, Scale, Custom }
     private static Control Display(TransitionContext context) => context.Element is UIElement element
@@ -171,12 +171,12 @@ public static class Transitions
     private sealed class AnimationRecipe : IUITransition
     {
         private readonly string _path, _enter, _exit;
-        private readonly Action<Control> _restore;
-        public AnimationRecipe(string path, string enter, string exit, Action<Control> restore)
+        private readonly Action<Control>? _restore;
+        public AnimationRecipe(string path, string enter, string exit, Action<Control>? restore)
         {
             if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(enter) || string.IsNullOrWhiteSpace(exit))
                 throw new ArgumentException("Animation player path and clip names are required.");
-            _path = path; _enter = enter; _exit = exit; _restore = restore ?? throw new ArgumentNullException(nameof(restore));
+            _path = path; _enter = enter; _exit = exit; _restore = restore;
         }
         public IUITransitionRun Create(TransitionContext context)
         {
@@ -194,7 +194,7 @@ public static class Transitions
             return new AnimationRun(root, player, name, _restore, context, player.GetAnimation(name).Length);
         }
     }
-    private sealed class AnimationRun(Control root, AnimationPlayer player, string name, Action<Control> restore,
+    private sealed class AnimationRun(Control root, AnimationPlayer player, string name, Action<Control>? restore,
         TransitionContext context, double length) : IUITransitionRun
     {
         public async Task PlayAsync(CancellationToken token)
@@ -215,24 +215,38 @@ public static class Transitions
                     await ((UIHost)context.Node.Context.Host).NextFrameAsync();
                     token.ThrowIfCancellationRequested();
                     if (finished) break;
-                    if (!player.IsPlaying() || player.CurrentAnimation != name)
-                        throw new InvalidOperationException("Transition animation was stopped or replaced during playback.");
+                    if (!GodotObject.IsInstanceValid(player) || player.IsQueuedForDeletion())
+                        throw new ObjectDisposedException(nameof(AnimationPlayer));
+                    if (!player.IsPlaying()) break;
+                    if (player.CurrentAnimation != name)
+                        throw new InvalidOperationException("Transition animation was replaced during playback.");
                     if (!double.IsFinite(player.SpeedScale) || player.SpeedScale <= 0)
                         throw new InvalidOperationException("Transition AnimationPlayer speed must remain finite and positive.");
                     context.ReportProgress(length > 0 ? (float)Math.Min(1, player.CurrentAnimationPosition / length) : 0);
                 }
                 context.ReportProgress(1);
             }
-            catch (Exception ex) { primary = ex; throw; }
-            finally { if (!Destroyed(context, player)) UI.Cleanup(primary, () => player.AnimationFinished -= Finished); }
+            catch (Exception ex)
+            {
+                primary = ex;
+                throw;
+            }
+            finally
+            {
+                if (GodotObject.IsInstanceValid(player))
+                {
+                    UI.Cleanup(primary, () => player.AnimationFinished -= Finished);
+                    // Do not wait for a slower group member while the native player is still writing.
+                    if (primary != null && player.IsPlaying() && player.CurrentAnimation == name)
+                        UI.Cleanup(primary, () => player.Stop(keepState: true));
+                }
+            }
         }
+
         public void Restore()
         {
-            Exception? primary = null;
-            try { if (!Destroyed(context, player)) player.Stop(keepState: true); }
-            catch (Exception ex) { UI.Report(ex, "Stop transition animation"); primary = ex; }
-            if (!Destroyed(context, root)) UI.Cleanup(primary, () => restore(root));
-            if (primary != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();
+            if (restore != null && !Destroyed(context, root))
+                restore(root);
         }
     }
 }

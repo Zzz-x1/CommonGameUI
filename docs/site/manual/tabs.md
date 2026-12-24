@@ -32,7 +32,7 @@ public sealed class EquipmentView : TabView
 
 缺失挂载点、重名、选择不存在的名称或重复绑定 View 都会报错。父页与初选子树一起准备并提交。Materials 无需脚本。每个 View 实例执行一次 `OnCreate`，每次父窗口打开中首次准备时执行 `OnOpen`。子页可在 `OnOpen` 中登记 `Prepare(load, apply)`。切回复用已准备的页面，重复选择当前项不重复通知。等待期间 `CurrentName` 仍是已提交的选择。`HideAsync()` 清空选择。关闭父窗口会取消未完成的准备，并对每个已成功准备的子页调用一次 `OnClose`。
 
-需要提前准备时，在 `OnCreate` 声明 `tabs.Prewarm("Materials")`。父页显示后才开始准备，子页保持隐藏。`ui.PrewarmBudget` 限制每帧开始下一项后台准备的时间，设为零时等用户选中才推进。选中正在预热的页会接续已有准备。
+需要提前准备时，在 `OnCreate` 声明 `tabs.Prewarm("Materials")`。父页显示后才开始准备，子页保持隐藏。同一帧泵上的所有上下文先处理当前请求，再共用剩余时间。通过 `((IUIFrameHost)ui.Host).Clock.PrewarmOverruns` 查看超出剩余预算的创建次数。用 `((IUIFrameHost)ui.Host).Clock.PrewarmBudget` 限制每帧开始下一项后台准备的时间，设为零时等用户选中才推进。选中正在预热的页会接续已有准备。
 
 以下示例使用显式绑定的注册式节点。
 

@@ -8,7 +8,8 @@ namespace UIFramework.Unity
     // Completion runs in Update on Unity's thread; no worker-thread polling or async void.
     public sealed class FramePump : MonoBehaviour
     {
-        internal event Action Frame;
+        private UIFrameClock _clock;
+        internal UIFrameClock Clock => _clock ??= new UIFrameClock();
         private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _signals =
             new System.Collections.Concurrent.ConcurrentQueue<Action>();
 
@@ -33,7 +34,7 @@ namespace UIFramework.Unity
             foreach (var completion in pending) completion.SetResult(true);
             while (_signals.TryDequeue(out var signal))
                 signal();
-            Frame?.Invoke();
+            Clock.Advance(Time.unscaledDeltaTime);
         }
         private void OnDisable()
         {

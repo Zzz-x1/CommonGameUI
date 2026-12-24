@@ -72,8 +72,14 @@ internal sealed class LifetimeRunner
     private readonly List<LifetimeBinding> _bindings = new();
     private readonly List<Task> _pending = new();
     private readonly List<TaskCompletionSource<bool>> _frames = new();
-    internal event Action? Frame;
-    private LifetimeRunner(SceneTree tree) => tree.ProcessFrame += Tick;
+    private readonly SceneTree _tree;
+    internal UIFrameClock Clock { get; } = new();
+
+    private LifetimeRunner(SceneTree tree)
+    {
+        _tree = tree;
+        tree.ProcessFrame += Tick;
+    }
     internal static LifetimeRunner Get(SceneTree tree) => Runners.GetValue(tree, value => new LifetimeRunner(value));
     internal Task NextFrameAsync()
     {
@@ -93,7 +99,7 @@ internal sealed class LifetimeRunner
         foreach (var binding in _bindings.ToArray())
             if (binding.IsConnected && (!GodotObject.IsInstanceValid(binding.Owner) || binding.Owner.IsQueuedForDeletion() || binding.Node.State is NodeState.Disposing or NodeState.Disposed)) binding.End();
         foreach (var frame in frames) frame.SetResult(true);
-        Frame?.Invoke();
+        Clock.Advance((float)_tree.Root.GetProcessDeltaTime());
         foreach (var task in _pending.ToArray())
         {
             if (!task.IsCompleted) continue;

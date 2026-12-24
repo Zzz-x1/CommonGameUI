@@ -56,7 +56,7 @@
 
 **先打通 Core。** 按 0 → 1 → 2 → 3 → 4 → 5 的顺序推进。阶段 1 先证明时序，阶段 2 让同一份普通 View 在两个引擎工作。转换 API 时同步修改受影响的调用方、测试和引擎使用的程序集。
 
-**再接可选模块。** 阶段 6 依赖 2 的类型契约，7 汇合 3 和 6，8 汇合 5 和 7，9 依赖 8。阶段 10 可先验证基础包。阶段号表示依赖与验收顺序，跨程序集不可分割的修改合并交付。
+**再接可选模块。** 阶段 6 依赖 2 的类型契约，7 汇合 3 和 6，8 依赖 7，9 依赖 8。阶段 10 可先验证基础包。阶段号表示依赖与验收顺序，跨程序集不可分割的修改合并交付。
 
 **变更边界。** 每阶段先写出应保留的业务结果、要替换的旧断言和可复现的失败路径。每次修改使用一套有效的公开 API 和驱动。对照旧版时用独立基线数据，不在产品中保留旧入口、双驱动或开关。以下链接指向重写前的定位入口，文件可按新职责重组。
 
@@ -273,7 +273,7 @@ node scripts/Check-Docs.mjs
 
 ## 阶段 5 转场与宿主调度
 
-**依赖 3、4。** 将 [转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs)与[效果声明](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Transitions.cs)分开。容器默认、页面配置、调用覆盖逐层决定一组效果，项目自行提供效果参数。保留直接返回所需的覆盖和来源身份。Tab 只提供声明顺序。按设计决策第 47.16 节，每个进度转场系统用自己的类型化数组保存并行播放的状态和参数。View 共享系统，组持有可校验代次的句柄。
+**依赖 3、4。** 将 [转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs)与[效果声明](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Transitions.cs)分开。容器默认、页面配置、调用覆盖逐层决定一组效果，显式配置的 `shared` 段随组执行。项目通过 `WithArgs` 提供类型化参数或读取实际的 `Source` 和 `Target`，自行判断是否跳过表现。保留直接返回所需的覆盖和打开身份。Tab 只提供声明顺序。按设计决策第 47.16 节，每个进度转场系统用自己的类型化数组保存并行播放的状态和参数。View 共享系统，组持有可校验代次的句柄。
 
 **验证转场时序。** 在阶段 2 的同一用例中加入转场。让数据准备、动画结束、转场清理和交付落在不同帧。首帧内容和布局正确，播放期间输入受保护，整组清理结束后再提交并通知进入。重复带参打开同一可见 Panel 只更新数据。退场成功提交后才取消令牌并调用 `OnClose()`。覆盖入场失败和取消，核对没有成功进入通知。
 
@@ -282,6 +282,22 @@ node scripts/Check-Docs.mjs
 **两端验收。** 在 [Unity 时间线](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/TimelineTransitions.cs)和 [Godot 转场](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Transitions.cs)验证跨页来源、不同播放顺序、单段失败、外部停播、父页关闭与迟到完成。未停写前不回收参与对象。父页退场前先恢复子树已提交状态。取消期间不重复释放遮罩、实例或输入保护。
 
 **预算。** 在同一 UI 线程优先满足当前需要，剩余时间才做预热。按需用宿主的一个时间预算限制下一项创建，沿用已有进度。记录单次实例化超时。必要提交、清理和结果交付不受预热预算限制。先验证 Tab，再按需加入列表。
+
+### 阶段 5 实施与验证
+
+**接入范围。** 阶段 1 至 4 的强类型 Panel、Stack、Modal、结果弹窗和内嵌 Tab 共用 [WindowRequest](../src/UIFramework.Core/WindowRequest.Transitions.cs)。同一次打开保存选定效果和来源打开记录。导航 API 与转场上下文均不保存关联控件或定位回调。直接返回按打开记录比较，跨层或跳过已过期弹窗时重新选择。重复带参打开可见 Panel 只更新参数。注册式节点和原焦点路径留待整体迁移。
+
+**帧与寿命。** 每个帧泵共享 [UIFrameClock](../src/UIFramework.Core/UIFrameClock.cs)，先推进全部上下文的当前工作，再按剩余时间预热 Tab。默认预算 1 毫秒，可用 `PrewarmBudget` 修改，`PrewarmOverruns` 记录超时步骤。当前选择接管预热进度。父页退出前撤销子请求，等待停写、清理及预览回滚。退出期间拒绝新的子切换，包括跨层关闭的中间弹窗。整组启动或取消期间同步收到的异步回执仍留到下一次收集。
+
+| 验证环境 | 结果 |
+| --- | --- |
+| .NET SDK 11.0.100，Release | Core 387 项、MVVM 154 项、MVVM 生成器 10 项通过。覆盖嵌套退出、销毁来源、同组回执重入、过期目标、失败重试和共享预算 |
+| [生产代码测量](../tests/UIFramework.Tests/ProgressSystemTests.cs) | 32 段扩容分配 3552 B。容量稳定后 3200 次预留与释放共 0 B，单段连续 512 帧含采样共 0 B。未计入创建窗口和效果配置 |
+| [独立原型](../tests/TransitionSystemProbe/Probe.cs) | 32 段预热后 0 B。三轮各 100000 次播放、300000 次 Process，均为 0 B |
+| Godot 4.7.2 .NET | 本次无头原生套件通过。此前客户端 166 项、寿命 19 项通过 |
+| Unity | 6000.3.24f1 引用编译 0 错误，保留已有 `preferredFocus` 的 CS0649。未安装对应编辑器。隔离项目使用 2022.3.62f3，原生 Play Mode 12 项、客户端 5 项通过。仅客户端测试副本使用匹配 Mono.Cecil 0.11.4 的 Weaver |
+
+移除导航定位参数后，[共享段回归](../tests/UIFramework.Tests/TypedContainerTests.cs)用结构体携带物品 ID，验证直接返回保留参数、换绑后跳过绘制，以及取消后重试。方法组转换检查实际签名。两端原生用例用 AnimationPlayer 和 PlayableDirector 验证主动停播、异步段迟到、取消、失败、直接返回和父页退出。两端对比卡共用进度系统，关闭左卡后再打开会复用空位。
 
 ## 阶段 6 可选 MVVM 的生成和织入
 
@@ -381,6 +397,8 @@ node scripts/Check-Docs.mjs
 - PR 依赖 #3（含 #2）。阶段 5 为单独评审，未合并。只读合并预检发现设计文档及 Core DLL/PDB 重叠，集成时需协调文档并重新生成二进制。
 
 ## 阶段 9 两端可视化制作与静态预览
+
+**待定。** 以下范围仅供讨论，本次集成不实施。
 
 **依赖 7、8。** 在 [Unity 编辑器](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Unity/Editor) 用 UI Toolkit 和 UXML 描述布局，用 C# 处理绑定与交互，在 [Godot 插件](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Godot/Editor)提供同等配置。用独立样本保存预览值。移除运行时 ScriptableObject 与 Resource VM 实例来源和克隆流程，保留引擎资源对控件和样本的描述。
 
@@ -619,17 +637,19 @@ BindClick(saveButton, saves.SaveAsync);
 | 打开背包 | 声明默认分类、条目模板和绑定 | 准备初选 Tab 和进入首批的物品，按身份等待就绪 |
 | 筛选或排序 | 提供最新业务结果和稳定物品 ID | 复用匹配条目，更新可见范围的绑定 |
 | 滚动 | 点击动作只使用当前物品 ID | 优先换绑离开屏幕的格子，按统一预算补建控件 |
-| 打开详情 | 传入物品 ID，按需查询当前行 | 列表照常更新，行被复用时旧绑定失效 |
+| 打开详情 | 传入物品 ID，按需选择带项目参数的效果 | 保护关联区域，内容和布局就绪后启动转场 |
 | 在详情中取消收藏 | 业务修改收藏状态 | 已完全隐藏的列表只记录变化，重新显示前再同步 |
 | 返回原列表 | 保留分类与筛选条件 | 按最新顺序核对物品身份并恢复滚动位置 |
 | 打开另一件物品 | `OnSetArgs` 选择新物品 | 空闲时复用缓存详情，旧实例忙时新建，首次可见内容必须属于新物品 |
 
-**仅在点击时打开详情。** 项目提供页面栈和物品列表。若需等待服务校验，在 UI 线程恢复后核对物品和绑定。
+**仅在点击时打开详情。** 项目通过效果参数传递物品 ID。若需等待服务校验，恢复到 UI 线程后核对物品和绑定。普通转场省略共享段。
 
 ```csharp
-private async Task OpenItemAsync(string itemId)
+private async Task OpenItemAsync(int itemId)
 {
-    await pages.PushAsync(Views.ItemDetails, itemId);
+    var args = new IconArgs(itemId, settings.FlightSeconds);
+    var open = Transitions.Group(enter: slideDetails, shared: flyIcon.WithArgs(args));
+    await pages.PushAsync(Views.ItemDetails, itemId, transition: Transitions.Pair(open, fadeDetails));
 }
 ```
 
@@ -689,12 +709,12 @@ private async Task OpenItemAsync(string itemId)
 ### 转场与焦点
 
 - **转场选择与输入范围。** 分别验证只有容器默认、页面提供配置、调用时覆盖三种情况。离开页和进入页同时配置时只选择目标页整组效果。将详情页换到另一容器，确认页面配置随页面复用。覆盖不改变下一次独立打开，资源错误不得触发默认动画。奖励窗与背包返回同批提交时，背景页不能响应确认输入。
-- **返回转场。** 检查项目效果在等待后重新核验行身份。以详情页配置图标展开、某次打开改用淡入淡出为例，验证直接回原页面使用淡出，返回请求显式指定其他效果优先。覆盖单实例自动返回、原引用返回、取消后重试、缓存重开与同类型不同打开记录。跨层返回只涉及实际首尾页面，不能播放中间页的关联动画。原物品被筛掉、格子换绑或中途取消时清理临时表现。
+- **返回转场。** 验证项目参数、等待后复核绑定和省略共享段。以详情页配置图标展开、某次打开改用淡入淡出为例，验证直接回原页面使用淡出，返回请求显式指定其他效果优先。覆盖单实例自动返回、原引用返回、取消后重试、缓存重开与同类型不同打开记录。跨层返回只涉及实际首尾页面，不能播放中间页的关联动画。原物品被筛掉、格子换绑或中途取消时清理临时表现。
 - **Tab 转场。** 装备、材料、礼包按序声明。打乱初始化完成顺序，验证从装备直接切到礼包时只提供 `0 → 2`。继续排入切到材料的操作，前一次成功时为 `2 → 1`，失败且当前项保持装备时为 `0 → 1`。明确覆盖本次切换后，再次切换仍按目标页和容器配置重新选择。只在项目动画测试中判断左右方向。
 - **原生动画与整组清理。** 验证适配器解除自身订阅，框架不回写项目动画属性。先完成飞行图标，再让详情淡入分别成功、提前停止、取消或失败。在剩余段确认停写前不执行转场清理。再注入清理异常、对象销毁和迟到回执，核对每项清理只执行一次，失败不跳过其他清理，错误保留原始身份。验证保留原生终态、移除临时图标和停止粒子由项目控制。
 - **混合驱动与独立播放状态。** 用可控时钟把进度回调和异步播放放入同一组，交换结束顺序。核对每段有独立状态、进度段每帧最多采样一次、异步段只启动一次、整组停写后才清理。模拟准备中途失败，验证部分创建的临时对象得到清理，原始异常可见。扩展[共用配置先后打开两个窗口的测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionBackdropTests.cs#L311)，让两张对比卡并行入场。取消左卡并重开，注入旧回执，检查右卡和新左卡的画面、完成结果与清理次数。直接返回和缓存重开时复核目标和初值。准备或清理抛错也要释放播放行，下一次播放不得读到上次的状态和引用。
 - **系统持有播放数组。** 用同一系统同时播放 32 段，覆盖扩容、中间行停止、多段同帧完成和槽位复用。验证换入行不漏采、不重复采样，已结束的行等待整组清理期间不再更新，旧句柄不能停止或释放新播放。验证不同系统互不干扰，回调期间不能重入修改数组，释放后不持有控件。分别记录扩容与预热后的托管分配。
-- **原型验证范围。** 在仓库根目录运行 `dotnet run -c Release --project tests/TransitionSystemProbe`，查看[独立测试](../tests/TransitionSystemProbe/Probe.cs)的正确性和分配结果。阶段 5 接入 Core 后还需验证不同入退场效果交替播放、曲线采样、整组取消及按受理顺序提交。
+- **原型验证范围。** 在仓库根目录运行 `dotnet run -c Release --project tests/TransitionSystemProbe`，查看[独立测试](../tests/TransitionSystemProbe/Probe.cs)的正确性和分配结果。阶段 5 的 Core 集成测试另行验证不同入退场效果交替播放、曲线采样、整组取消及按受理顺序提交。
 - **原生焦点与项目自定义。** 验证 Core 与适配器没有自动选中、搜索或恢复控件的调用。用两端项目回调验证确认框可自主选择取消按钮，原生导航仍工作。只在 Demo 中断言具体按钮，区分原生行为和框架调用。验证项目控件操作抛错时按回调隔离。
 
 ### 提交、首显与性能

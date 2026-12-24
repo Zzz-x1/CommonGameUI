@@ -2852,7 +2852,7 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 | 记录 | 主要字段 | 访问与释放 |
 | --- | --- | --- |
 | 节点实例 `UINode` | 父子关系、原生对象、已提交的显隐和激活状态、实例资源 | 结构变化时访问受影响的分支。缓存休眠时保留实例 |
-| 打开记录 `OpenEntry` | 所属容器、实例、本次参数、按需创建的本次打开取消源、来源打开身份、转场组引用、来源控件定位信息及弹窗结果 | 新建窗口或关闭后重开时创建。隐藏与覆盖期间保留。关闭提交后只供原操作收尾和识别原结果 |
+| 打开记录 `OpenEntry` | 所属容器、实例、本次参数、按需创建的本次打开取消源、来源打开身份、转场组引用及弹窗结果 | 新建窗口或关闭后重开时创建。隐藏与覆盖期间保留。关闭提交后只供原操作收尾和识别原结果 |
 | 操作记录 `Operation` | 操作类型、受理顺序、串行队列、目标、阶段、未完成依赖数 | 就绪队列保存操作标识。参数、完成任务、异常和临时资源按需访问。通知后让出队列，必要清理结束后释放记录 |
 
 **容器队列负责先后顺序，就绪队列负责本帧执行。** Stack、Modal、Tab 各有一条先进先出的结构操作队列，Panel 以窗口身份分别排队。只有可执行的队首进入就绪队列，同一操作在队中最多出现一次。挂起时保留对应的串行顺序，其他队列仍可推进。登记跨容器依赖时检查循环等待。
@@ -4104,6 +4104,16 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 打开详情只需 `await pages.PushAsync(Views.ItemDetails, itemId);`。需要效果时，项目可通过行查询获得当前图标或保存几何信息，使用自己的效果参数和已有播放能力。阶段 8 不修改导航接口，不添加动画来源参数、自动跟随或转场组与列表之间的协调。以下阶段 5 的独立转场设计不构成列表依赖。
 
+阶段 5 接入强类型窗口与内嵌 Tab。旧注册式节点仍由原转场流程驱动，焦点迁移留待后续工作。以下示例中的效果和物品查找方法由项目提供。
+
+#### 跨页面转场的来源
+
+**同一件物品可以有不同入口。** [物品行](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L187)和[单独的查看按钮](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L265)都能打开物品详情。转场要从触发入口的图标展开。若项目允许鼠标点击时保留手柄焦点，点击盾牌时焦点可能仍在分类按钮上。仅凭详情的物品 ID 或当前焦点都无法唯一确定来源。
+
+**项目决定关联目标。** 导航只接收窗口业务参数和转场配置。项目可以用进度系统的 `WithArgs` 保存物品 ID 和入口标识，或在效果中读取 `TransitionContext.Source` 与 `Target`。这两个属性指向实际参与切换的页面，缺失的一端为空。内核不保存控件、定位委托或焦点作为动画入口。
+
+**等待后重新核对。** 项目在等待服务校验前记录稳定业务键。布局就绪后由项目核对控件仍绑定到同一物品。图标已失效时可以只跳过该段的表现，页面转场照常执行。
+
 #### 引擎与项目管理控件焦点
 
 **通过现有生命周期回调自定义。** 引擎处理具体控件的选择和方向导航。Core 保障受保护区域和被模态遮挡的页面无法响应输入，确定整批最终激活状态后通知页面。页面可以沿用现有的 [Godot 激活回调](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/UINode.cs#L62) 和 [Unity 激活回调](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/UINode.cs#L65) 定制原生焦点。弹窗需要手柄默认选中取消时，可在该弹窗中覆写。普通页面无需写代码。多个节点可能同时激活，项目只在负责该交互的页面主动选中控件。
@@ -4136,9 +4146,9 @@ protected override void OnActivated(StateChangeContext context)
 
 **同一组允许不同播放方式。** 可继续使用原生动画。时长、曲线和其他可调参数放在项目可编辑资源中。[购买后的奖励弹窗](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/RewardView.cs#L28)可在购买页保留显示时单独播放奖励页的 Timeline，普通弹窗可共用缩放淡入。整组只需一次选择，也不要求每次都播放两侧动画。
 
-**操作与表现的关系。** `pages.PushAsync(Views.ItemDetails, itemId)` 仍能直接打开详情。项目自行定位图标并决定怎样播放。原物品消失时按项目配置的无关联效果处理。配置错误、资源缺失或播放失败按原异常契约处理。
+**操作与表现的关系。** `pages.PushAsync(Views.ItemDetails, itemId)` 仍能直接打开详情。只要组内配置了 `shared`，内核就执行该段。省略该段或由项目选择 `Transitions.None` 即可跳过。配置错误、资源缺失或播放失败按原异常契约处理。
 
-#### 阶段 5 评审稿 · 同一窗口的打开与关闭
+#### 同一窗口的打开与关闭
 
 **设置窗滑入、淡出。** 在 `OnCreate` 一次声明两个方向。`Transitions.Pair` 的 `open` 和 `close` 对应同一次打开及其关闭。下例的 `effects` 是项目在当前 UIContext 中共享的进度转场系统集合，`settings` 提供可编辑的参数。
 
@@ -4158,6 +4168,9 @@ protected override void OnCreate()
 **背包与详情配合。** `Transitions.Group` 描述同一次切换中一起播放的效果。`exit` 作用于本次离开的页面，`enter` 作用于本次进入的页面，`shared` 作用于两端关联的控件。组中省略的部分保持不动。下例的各项都是项目已有的效果配置。
 
 ```csharp
+var args = new IconArgs(itemId, settings.FlightSeconds);
+var expandIcon = effects.Expand.WithArgs(args);
+var collapseIcon = effects.Collapse.WithArgs(args);
 var itemDetails = Transitions.Pair(
     open: Transitions.Group(
         exit: inventoryFadeOut, enter: detailsSlideIn, shared: expandIcon),
@@ -4165,18 +4178,17 @@ var itemDetails = Transitions.Pair(
         exit: detailsFadeOut, enter: inventoryFadeIn, shared: collapseIcon));
 ```
 
-玩家选择物品时，使用项目预先声明的 `itemDetails`，项目效果自行选取目标。
+`IconArgs` 是项目定义的结构体，实现 `ITransitionTiming`，携带物品 ID 和以秒为单位的时长。玩家选择物品时传入组合效果。
 
 ```csharp
-await pages.PushAsync(Views.ItemDetails, itemId,
-    transition: itemDetails);
+await pages.PushAsync(Views.ItemDetails, itemId, transition: itemDetails);
 ```
 
-打开时只选 `open`。稍后玩家按返回键，`await pages.PopAsync();` 直接返回背包，使用本次打开保存的 `close`。若返回调用显式指定 `transition`，以本次返回参数为准。没有传入来源或返回时原物品已消失，本例只跳过图标段。配置错误和播放失败仍传播原始异常。独立的 Tab 切换直接用单个效果或一组效果，每次按实际起点与目标选择。
+打开时只选 `open`。稍后玩家按返回键，`await pages.PopAsync();` 直接返回背包，使用本次打开保存的 `close`。若返回调用显式指定 `transition`，以本次返回参数为准。返回时若原物品已消失，由项目跳过图标表现。配置错误和播放失败仍传播原始异常。独立的 Tab 切换直接用单个效果或一组效果，每次按实际起点与目标选择。
 
 #### 转场配置的三层优先级
 
-**同一页面有多种入口。** [背包的两个入口](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L187)打开物品详情都需要关联动画。[购买确认结束后](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L35)购买页仍在，项目可以让奖励窗播放特别演出。若奖励窗也从其他页面进入，就需要区别普通打开和购买成功。项目中的转场资源由编辑器或代码引用。以下方法名及资源名为草案。
+**同一页面有多种入口。** [背包的两个入口](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L187)打开物品详情都需要关联动画。[购买确认结束后](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L35)购买页仍在，项目可以让奖励窗播放特别演出。若奖励窗也从其他页面进入，就需要区别普通打开和购买成功。项目中的转场资源由编辑器或代码引用。
 
 **容器默认 → 页面配置 → 调用时覆盖。** 容器设置通用效果，被打开的页面可携带一整组转场，调用时传入的 `transition` 优先级最高。每次只选一组，来源页和目标页不会各选一次。页面配置随页面资源复用，无需在容器内登记来源页与目标页的组合。
 
@@ -4224,15 +4236,15 @@ var group = request.Transition
 | 直接返回本次打开的单实例背包 | 实际返回对象与来源打开记录一致 | 同样使用淡出 |
 | 之后重新打开详情，未指定转场 | 重新选择当前适用的转场组 | 使用项目配置的图标展开 |
 
-**识别直接返回。** 建议按实际参与的打开记录判断，覆盖[重复打开下层单实例背包](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.FrameworkTests.cs#L22)和指定原引用返回的场景。只在打开成功提交后保留转场组配置引用和来源打开身份。直接返回时先复核绑定及布局，再由框架为本次播放分配独立状态并重新准备。取消返回后仍保留原记录，直至关闭提交。缓存重开不继承旧覆盖。
+**识别直接返回。** 按实际参与的打开记录判断，覆盖[重复打开下层单实例背包](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.FrameworkTests.cs#L22)和指定原引用返回的场景。只在打开成功提交后保留转场组配置引用和来源打开身份。直接返回时框架为本次播放分配独立状态。布局就绪后项目在准备阶段复核绑定。取消返回后仍保留原记录，直至关闭提交。缓存重开不继承旧覆盖。
 
-**跨层返回提案。** 假设栈为大厅、背包、物品详情。直接 `PopToAsync(home)` 时，详情与大厅没有配套打开关系，建议按本次调用、大厅页面配置和容器默认效果的顺序选择一组。只为详情和大厅播放，不借用原背包图标。背包不重新显示，随已移除的历史在提交后清理。延续[只选择当前页与目标页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionSelectionTests.cs#L60)与[跳过中间页后按顺序清理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/WindowStackTests.cs#L188)的行为。
+**跨层返回。** 假设栈为大厅、背包、物品详情。直接 `PopToAsync(home)` 时，详情与大厅没有配套打开关系，按本次调用、大厅页面配置和容器默认效果的顺序选择一组。只为详情和大厅播放，不借用原背包图标。背包不重新显示，随已移除的历史在提交后清理。延续[只选择当前页与目标页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionSelectionTests.cs#L60)与[跳过中间页后按顺序清理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/WindowStackTests.cs#L188)的行为。
 
 #### Tab 切换与方向
 
 **商店切换分类。** [Godot 商店](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scenes/Client/Shop.tscn#L483)的分类按钮依次为装备、材料、礼包。[现有 Tab](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L522)切换当前项，不维护页面返回栈。首显选装备，材料可能在后台提前准备，礼包可在首次选中时才初始化。先后关系不能取决于哪一项先完成初始化。
 
-**切换提案。** 各次 `SwitchAsync` 独立选择效果，优先读取调用参数，其次是目标 Tab 项的转场配置，再看 Tab 容器的默认值。相邻两次恰好切回原项，也没有打开和关闭一对窗口的关系。显式覆盖只用于当前切换。首次声明初选项随父页首显，提前初始化保持隐藏。
+**切换规则。** 各次 `SwitchAsync` 独立选择效果，优先读取调用参数，其次是目标 Tab 项的转场配置，再看 Tab 容器的默认值。相邻两次恰好切回原项，也没有打开和关闭一对窗口的关系。显式覆盖只用于当前切换。首次声明初选项随父页首显，提前初始化保持隐藏。
 
 ```csharp
 // 装备和礼包都未单独配置转场
@@ -4245,9 +4257,9 @@ await tabs.SwitchAsync("礼包", transition: fade);
 await tabs.SwitchAsync("装备");
 ```
 
-**Tab 提供条目声明顺序，转场自行决定表现。** 顺序来自编辑器中排列的条目或代码中的声明次序，与初始化完成顺序无关。建议转场上下文提供起点和目标的序号。横向滑动可把先后关系映射到左右，垂直滑动可映射到上下，淡入淡出可以忽略顺序。内核无需读取原生控件坐标或规定滑动方向。
+**Tab 提供条目声明顺序，转场自行决定表现。** 顺序来自编辑器中排列的条目或代码中的声明次序，与初始化完成顺序无关。转场上下文的 `SourceIndex` 和 `TargetIndex` 提供起点和目标的声明序号，缺失的一端为 null。横向滑动可把先后关系映射到左右，垂直滑动可映射到上下，淡入淡出可以忽略顺序。内核无需读取原生控件坐标或规定滑动方向。
 
-**排队时的起点提案。** 请求受理时保留目标，轮到执行时读取当前已提交项。假设装备页上连续请求礼包和材料。若礼包切换成功，第二次从礼包切到材料。若礼包准备失败且材料请求仍有效，第二次从装备切到材料。两次都只处理实际参与的两项，不为过渡而显示中间分类。
+**排队时的起点。** 请求受理时保留目标，轮到执行时读取当前已提交项。假设装备页上连续请求礼包和材料。若礼包切换成功，第二次从礼包切到材料。若礼包准备失败且材料请求仍有效，第二次从装备切到材料。两次都只处理实际参与的两项，不为过渡而显示中间分类。
 
 | 商店的声明顺序为装备、材料、礼包 | 提供给动画的序号示例 | 项目选用从左到右的横向滑动时 |
 | --- | --- | --- |
@@ -4274,15 +4286,15 @@ await tabs.SwitchAsync("装备");
 | 父页关闭导致取消 | 请求所有仍在播放的段停止，等它们不再写入 | 不提交详情。先恢复已提交的页面结构，再退出父页 |
 | 详情淡入失败 | 停止组内其余活动段。先完成的图标段也要清理 | 不提交详情，保留原始播放异常和后续清理错误 |
 
-**每次播放的清理只执行一次。** [现有转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs#L129)等待参与的播放任务结束才收尾。新版建议将已完成的段移出每帧推进范围，保留本次清理所需的状态。最后一段停写后，在结构提交前统一调用已登记的项目清理。重复或迟到的播放回执不再次触发清理。窗口关闭后可跨帧完成的资源销毁仍按窗口清理规则执行。
+**每次播放的清理只执行一次。** [现有转场流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/TransitionFlow.cs#L129)等待参与的播放任务结束才收尾。强类型内核将已完成的段移出每帧推进范围，保留本次清理所需的状态。最后一段停写后，在结构提交前统一调用已登记的项目清理。重复或迟到的播放回执不再次触发清理。窗口关闭后可跨帧完成的资源销毁仍按窗口清理规则执行。
 
-**故障处理提案。** 一项清理抛错时仍尝试其余各项。播放已经失败则传播首个原始异常并保留清理错误。若播放成功而必要的转场清理失败，建议终止本次提交，按提交前失败处理。已创建临时对象的段即使没来得及播放也要清理。参考[创建第二个效果失败](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionBackdropTests.cs#L302)、[清理错误隔离](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionBackdropTests.cs#L378)及[清理失败不能报告成功](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/AnimationCapabilityTests.cs#L149)的现有测试。
+**故障处理。** 一项清理抛错时仍尝试其余各项。播放已经失败则传播首个原始异常并保留清理错误。若播放成功而必要的转场清理失败，终止本次提交，按提交前失败处理。已创建临时对象的段即使没来得及播放也要清理。参考[创建第二个效果失败](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionBackdropTests.cs#L302)、[清理错误隔离](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/TransitionBackdropTests.cs#L378)及[清理失败不能报告成功](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/AnimationCapabilityTests.cs#L149)的现有测试。
 
 #### 代码自定义转场的公开 API
 
-**已选用类式自定义转场。** 项目继承 `TransitionSystem<TState, TArgs>` 定义进度动画。类实例可供多个 View 共用。每段播放单独保存可写的 `TState` 和只读的 `TArgs`，两者均为结构体。项目只需实现 `Process`，按需重写 `Prepare` 和 `Cleanup`。异步播放器沿用独立的播放接口。
+**已选用类式自定义转场。** 项目继承 `TransitionSystem<TState, TArgs>` 定义进度动画。类实例可供多个 View 共用。每段播放单独保存可写的 `TState` 和只读的 `TArgs`，两者均为结构体。`TArgs` 实现 `ITransitionTiming`，提供以秒为单位的 `DurationSeconds`。系统在准备时采样起点，零时长只采样终点。可重写 `Evaluate` 应用项目曲线。项目只需实现 `Process`，按需重写 `Prepare` 和 `Cleanup`。异步播放器沿用独立的播放接口。
 
-**背包图标展开。** [现有转场](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L54)根据当前进度计算两端矩形并移动图标。[播放方法](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L88)还自行等待下一帧、检查取消、累加时间和报告进度。前一部分由项目定义，后一部分可复用内核的帧调度。以下 API 名称为草案。
+**背包图标展开。** [现有转场](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L54)根据当前进度计算两端矩形并移动图标。[播放方法](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemPartnerTransition.cs#L88)还自行等待下一帧、检查取消、累加时间和报告进度。前一部分由项目定义，后一部分可复用内核的帧调度。
 
 **同时提供进度回调和异步播放接口。** 同一次切换中，图标飞行可以由内核逐帧传入进度，详情页淡入可以由项目播放器完成。每段只使用一种驱动方式，共用所属转场组的取消、失败和清理规则。Unity Timeline 和 Godot AnimationPlayer 继续由适配器接入。
 
@@ -4298,13 +4310,12 @@ public override void Process(float progress, ref FlightState state, in FlightArg
 }
 ```
 
-**异步播放 `PlayAsync`。** 项目播放器返回 `Task`，由适配器在 UI 线程登记结果。每次播放只启动一次，无需逐帧调用该段的 `Process`。项目播放器收到取消请求后应停止写入，确认停写后才能结束操作。下例的 `_player` 是项目已有的播放器，取消令牌的传递方式为提案。
+**异步播放 `Transitions.Async`。** 项目播放器返回 `Task`，由适配器在 UI 线程登记结果。每次播放只启动一次，无需逐帧调用该段的 `Process`。项目播放器收到取消请求后应停止写入，确认停写后才能结束操作。可选的第二个委托在整组停写后执行。
 
 ```csharp
-protected override Task PlayAsync(TransitionContext context)
-{
-    return _player.PlayAsync(context.CancellationToken);
-}
+var reveal = Transitions.Async(
+    context => _player.PlayAsync(context.CancellationToken),
+    context => RestoreIcon(context.Node));
 ```
 
 **两段各自结束，整组统一清理。** 图标先到位就停止采样，淡入先完成就停止跟踪该段播放。临时图标和原图可见性的恢复留到整组停写后执行。单段异步方法的 `finally` 只适合处理该段立即可以释放的资源。
@@ -4315,7 +4326,7 @@ protected override Task PlayAsync(TransitionContext context)
 
 **两张对比卡同时入场。** [对比卡](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/CompareView.cs#L17)按位置选择[入场方向](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientTransitions.cs#L78)。左右卡共用一个滑入系统，分别保存自己的控件、初始位置和偏移量。取消左卡后，右卡继续播放。左卡重新打开即使复用了原来的槽位，旧回执也无法影响新卡。
 
-**[独立原型](../tests/TransitionSystemProbe/TransitionSystem.cs)的存储方式。** 下列布局与方法名供阶段 5 实施时验证。
+**[独立原型](../tests/TransitionSystemProbe/TransitionSystem.cs)的存储方式。** [Core 实现](../src/UIFramework.Core/TransitionSystem.cs)沿用这套布局。
 
 - `Playback[]` 连续保存每段的状态、参数、计时和槽号。前 `ActiveCount` 行参与本帧采样，其余已占用行等待准备或整组清理。数组按需扩容，保留峰值容量到系统释放。
 - `Slot[]` 记录槽位对应的行号和代次，空闲槽串成链表。转场组持有值类型句柄（系统、槽号、代次）。移动行时更新映射，槽位再次分配时使用新代次。组无需持有数组下标或跨帧引用。
@@ -4331,7 +4342,7 @@ protected override Task PlayAsync(TransitionContext context)
 
 **顺序与边界。** 回调期间不得重入修改数组。完成回执只登记结果，内核在既有调度边界处理待办、整组清理及提交。数组遍历顺序随交换而变，独立请求仍按受理顺序提交。准备、采样和清理异常沿用整组的错误处理规则。
 
-**开销边界。** 首次使用及并发量超过容量时会分配数组。分别测量扩容与容量稳定后的预留、采样、停止和释放。独立原型使用线性进度和模拟控件，覆盖上述存储操作。完整调度、曲线、异步播放和引擎表现仍需在集成时单独验证。
+**开销边界。** 首次使用及并发量超过容量时会分配数组。分别测量扩容与容量稳定后的预留、采样、停止和释放。独立原型使用线性进度和模拟控件，覆盖上述存储操作。集成验证与测量边界见[阶段 5](kernel-rewrite-plan.md#阶段-5-转场与宿主调度)。
 
 #### 格子复用期间的效果安全
 

@@ -4,7 +4,7 @@ Use it for windows that temporarily block background input, such as purchase con
 
 ## Typed dialogs on the UI thread
 
-Use `ShowDialogAsync` for a question that the current window must resolve, such as resetting settings. Supply a resource and a View with matching argument and result types. This example uses Godot controls and `using UIFramework.Godot;`. In Unity supply a prefab path and update its label with the Unity adapter. The typed path runs without transitions.
+Use `ShowDialogAsync` for a question that the current window must resolve, such as resetting settings. Supply a resource and a View with matching argument and result types. This example uses Godot controls and `using UIFramework.Godot;`. In Unity supply a prefab path and update its label with the Unity adapter. Set [`Transition`](transitions.md) in the View’s `OnCreate` or pass `transition` to this call.
 
 ```csharp
 public sealed class ConfirmView : Dialog<string, bool>

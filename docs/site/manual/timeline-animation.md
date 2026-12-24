@@ -4,7 +4,7 @@
 
 ## 用法
 
-Godot 使用 AnimationPlayer；Unity 同时支持 Timeline／PlayableDirector 和 legacy Animation／AnimationClip。轨道只写表现，restore 回调恢复所有轨道属性。
+Godot 使用 AnimationPlayer；Unity 同时支持 Timeline／PlayableDirector 和 legacy Animation／AnimationClip。轨道只写表现。项目可在可选的 restore 回调中恢复需要还原的属性。
 
 ```csharp
 Transition = Transitions.Animation("AnimationPlayer", "enter", "exit", root =>
@@ -38,7 +38,7 @@ Transition = Transitions.Timeline("Transitions/Enter", "Transitions/Exit", _ =>
 });
 ```
 
-首次等待前采样起点，按未缩放时间播放。完成、取消或失败后停止播放图、恢复 Director 配置，并执行恢复回调。绑定对象在播放中销毁会取消转场；无关的外部提前停止仍报错。
+Timeline 在首次等待前采样起点，按未缩放时间播放。主动停止 PlayableDirector 或 Godot AnimationPlayer 算本段提前完成。取消时，播放器必须先停写。整组停写后才调用可选的项目清理回调。适配器负责解除订阅并还原自己修改的播放器设置，项目自行决定是否保留控件终态。
 
 `playAnimation: false` 跳过播放。不同来源或简化演出通过 [Transitions.Select](transitions.md) 选择配方。制作资产需安装 `com.unity.timeline`；运行时适配只依赖 Unity 的 Director 模块。轨道只负责表现，不控制框架根节点显隐，不执行购买、保存或发奖。
 

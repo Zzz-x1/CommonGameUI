@@ -55,7 +55,7 @@ IUITransition Transitions.Fade(double duration = 0.15, string? targetPath = null
 IUITransition Transitions.SlideHorizontal(double duration = 0.20, string? targetPath = null, double delay = 0, Tween.TransitionType transition = Tween.TransitionType.Cubic, Tween.EaseType ease = Tween.EaseType.InOut)
 IUITransition Transitions.ScaleFade(double duration = 0.16, float fromScale = 0.94f, string? targetPath = null, double delay = 0, Tween.TransitionType transition = Tween.TransitionType.Cubic, Tween.EaseType ease = Tween.EaseType.InOut)
 IUITransition Transitions.Simple(TransitionFrame from, TransitionFrame to, double duration = 0.20, double delay = 0, string? targetPath = null, Tween.TransitionType transition = Tween.TransitionType.Cubic, Tween.EaseType ease = Tween.EaseType.InOut)
-IUITransition Transitions.Animation(string playerPath, string enterAnimation, string exitAnimation, Action<Control> restore)
+IUITransition Transitions.Animation(string playerPath, string enterAnimation, string exitAnimation, Action<Control>? restore = null)
 IUIBackdropFactory Backdrops.Dim(Action<Task> observe, Color? color = null, double duration = 0.12)
 // TransitionFrame is a sealed record with init properties:
 Vector2 Offset { get; init; } // default Zero
@@ -69,6 +69,7 @@ float Alpha { get; init; } // default 1
 ```csharp
 UIHost(Viewport viewport, Control? rootMount = null)
 Control? RootMount { get; }
+UIFrameClock UIHost.Clock { get; }
 void UIHost.VerifyAccess()
 Task UIHost.NextFrameAsync()
 object? UIHost.CaptureFocus()
