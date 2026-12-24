@@ -3725,7 +3725,7 @@ protected override void OnSetArgs(int itemId)
 
 **C# 默认使用自动生成的强类型绑定成员。** [Unity 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ItemView.cs#L25)和 [Godot 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemDetailsView.cs#L23)目前都写 `"Item.Name"`。新版让业务代码直接选择生成的属性、命令和集合成员，IDE 可以补全，旧成员被删除或改名时由编译器暴露失效引用。
 
-**固定实例的写法草案。** `itemVm.Name` 是当前字符串值。`itemVm.AsSource()` 提供这个实例的强类型成员引用，`item.Name` 表示可以持续订阅的成员。局部变量名 `item` 不会自动注册为编辑器可见的来源。
+**固定实例。** `itemVm.Name` 是当前字符串值。`itemVm.AsSource()` 返回生成的只读结构体 `ItemSource`，`item.Name` 是 `PropertyRef<ItemVm, string>`。创建来源和拼接路径时只描述成员，绑定生效时才订阅和读取。局部变量名 `item` 不会自动注册为编辑器可见的来源。
 
 ```csharp
 protected override void OnCreate()
@@ -3735,6 +3735,113 @@ protected override void OnCreate()
     Bind.Text(description, item.Description);
 }
 ```
+
+#### 公开 API · 单向绑定（阶段 6 设计，阶段 7 接入运行时）
+
+**已确认。** 可选 MVVM 模块为每个 View 提供 `Binder` 类型的 `Bind`。单向绑定统一调用 `Bind.Apply`。引擎和项目用扩展方法实现 `Text`、`Visible`、`Value` 等快捷写法。目标可以是原生控件、业务对象或 View 本身，无需实现接口。Core 保持独立。以下为新版 API 设计，尚未实现。
+
+**装备预览。** 玩家可以更换武器或卸下装备。面板在没有武器时隐藏伤害条，空路径时将数值清零。对比文本同时使用当前装备和商店选中的候选武器。假定 UIContext 已登记玩家，页面在首显前提供候选武器。示例使用 Unity 控件。
+
+```csharp
+[ViewModel]
+public class WeaponVm
+{
+    [FieldNotify]
+    public int Damage { get; set; }
+}
+
+[ViewModel]
+public class PlayerVm
+{
+    [FieldNotify]
+    public string Name { get; set; } = "";
+
+    [FieldNotify]
+    public WeaponVm? Weapon { get; set; }
+
+    [FieldNotify(nameof(Weapon))]
+    public bool HasWeapon => Weapon != null;
+}
+```
+
+```csharp
+public PlayerVm Player => GetViewModel<PlayerVm>();
+public WeaponVm Preview => GetViewModel<WeaponVm>();
+
+protected override void OnCreate()
+{
+    var player = Sources.Player;
+    var damage = player.Weapon.Damage.WhenNull(0);
+
+    Bind.Text(nameLabel, player.Name);
+    Bind.Visible(damageBar.gameObject, player.HasWeapon);
+    Bind.Apply(damageBar, damage,
+        static (bar, value) => bar.SetValueWithoutNotify(value));
+
+    Bind.Apply(deltaLabel, damage, Sources.Preview.Damage,
+        static (label, equipped, preview) =>
+        {
+            label.text = (preview - equipped).ToString("+0;-0;0");
+        });
+}
+```
+
+**来源的寿命。** 生成的 `PlayerSource` 和 `WeaponSource` 都是只读结构体。`PropertyRef<TOwner, TValue>` 保留从根到叶的路径，`TOwner` 指声明叶属性的 VM。下面三条路径的结果类型都是 `PropertyRef<WeaponVm, int>`。
+
+| 写法 | 跟随哪些替换 |
+| --- | --- |
+| `Sources.Player.Weapon.Damage` | 跟随具名玩家和当前武器 |
+| `playerVm.AsSource().Weapon.Damage` | 固定玩家实例，跟随其当前武器 |
+| `weaponVm.AsSource().Damage` | 固定武器实例，仅观察该武器的伤害 |
+
+**公开签名。** 沿用现有一至三个输入的范围。每个来源的 VM 和值类型都由编译器推断。参数顺序为目标、各来源、同步处理函数、可选刷新时机。以下仅列出方法签名。
+
+```csharp
+public IDisposable Apply<TTarget, TOwner, TValue>(
+    TTarget target, PropertyRef<TOwner, TValue> source,
+    Action<TTarget, TValue> handler,
+    BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
+    where TTarget : class
+    where TOwner : class;
+
+public IDisposable Apply<TTarget, TOwner1, T1, TOwner2, T2>(
+    TTarget target, PropertyRef<TOwner1, T1> first, PropertyRef<TOwner2, T2> second,
+    Action<TTarget, T1, T2> handler,
+    BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
+    where TTarget : class
+    where TOwner1 : class
+    where TOwner2 : class;
+
+public IDisposable Apply<TTarget, TOwner1, T1, TOwner2, T2, TOwner3, T3>(
+    TTarget target, PropertyRef<TOwner1, T1> first, PropertyRef<TOwner2, T2> second,
+    PropertyRef<TOwner3, T3> third, Action<TTarget, T1, T2, T3> handler,
+    BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
+    where TTarget : class
+    where TOwner1 : class
+    where TOwner2 : class
+    where TOwner3 : class;
+```
+
+**控件适配。** 例如项目可在静态扩展类中提供以下 Unity 滑杆绑定，调用方只写 `Bind.Value(damageBar, damage)`。它与示例中直接调用 `Apply` 的滑杆绑定任选其一。其他控件同样转发处理函数与刷新时机。使用 `static` 回调避免捕获控件。一个回调可以协调多个目标属性，业务应避免其他绑定重复写入同一属性。
+
+```csharp
+public static IDisposable Value<TOwner>(
+    this Binder bind, UnityEngine.UI.Slider target, PropertyRef<TOwner, int> source,
+    BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
+    where TOwner : class
+{
+    return bind.Apply(target, source,
+        static (bar, value) => bar.SetValueWithoutNotify(value), timing);
+}
+```
+
+**绑定归属和时机。** 在 UI 线程的 `OnCreate` 中声明一次。首显在参数交付、`OnOpen` 和必要的 `Prepare` 完成后读取当前值，首次绘制前执行处理函数。后续任一输入变化都标记同一条绑定。默认 `EndOfFrame` 在绘制前按绑定去重，按声明顺序读取所有最新输入并执行一次。`Immediate` 在独立赋值时同步处理，一次同步输入提交则等最外层提交结束。隐藏期间只记变化，重新可见前补齐。休眠时停止订阅，恢复时重读。View 销毁时统一释放，提前调用返回值的 `Dispose()` 会解除该条绑定的所有监听并使排队刷新失效。
+
+**已确认的路径规则。** 对 `A.B.C` 同时观察 A 的 B 和当前 B 的 C。C 变化只请求刷新。B 按引用身份判断替换，立即使旧分支失效并解除该绑定对旧 C 的观察。保留上游监听，按该绑定的刷新时机接入最终分支，再读取最新 C。只刷新受影响的绑定，不逐帧扫描所有路径。换回旧对象时仍需区分前后两次连接。
+
+**空路径的公开写法。** 建议 `PropertyRef<TOwner, TValue>.WhenNull(TValue value)` 返回带显式空路径显示值的同类型引用，仅用于合法的中间 VM 为空。即使首读为空也应用该值并保留上游监听。未声明空路径值时明确报错。具名根缺失、成员不存在和类型不符始终报错。普通叶值按原类型传递。
+
+**实现边界。** 阶段 6 生成类型化成员和直接访问器，IL Weaver 织入通知和显式依赖。绕过属性 setter 更新数据时可在 UI 线程显式调用 `this.NotifyChanged(nameof(Weapon))`。阶段 7 按实例身份与成员编号定位订阅，复用运行时管理的数组，按绑定去重。运行时禁止反射，强类型值从 getter 直接交给泛型处理函数，避免 `object[]` 和数值装箱。分配和更新成本待实测。双向输入、命令与集合各自保留方向、可用性和寿命规则。暂缓 unsafe 绑定。
 
 **编辑器配置保留成员路径。** [Unity 物品行](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Resources/MVVM/InventoryRow.prefab#L215)保存原生控件引用、目标成员和 `Item.Text`、`Item.Select` 等路径。[Godot 物品行](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scenes/Client/InventoryRow.tscn#L9)也保存 `Item.Title` 等路径。两端当前通过 [BindingScope](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L41) 应用配置，并由 [BindingPlans](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingPlans.cs#L50) 缓存路径拆分、成员和目标解析结果。
 
@@ -3870,7 +3977,7 @@ var player = GetViewModel<PlayerVm>("Player");
 
 #### IL Weaver 与属性通知
 
-**可写属性的变更通知由 IL Weaver 在编译后织入。** 开发者直接编写普通 C# 属性，框架在编译后加入通知逻辑。计算属性的依赖仍全部显式声明。示例沿用 `FieldNotify` 说明写法，最终命名待 API 设计。
+**可写属性的变更通知由 IL Weaver 在编译后织入。** 开发者使用 `[ViewModel]` 标记普通 C# 类，用 `[FieldNotify]` 声明通知属性。计算属性的依赖仍全部显式声明。
 
 ```csharp
 [FieldNotify]
@@ -3908,7 +4015,7 @@ public bool CanBuy => Player.Gold >= Total;
 
 **数据与执行提案。** VM 类型共享依赖路径。运行时按来源实例身份和成员编号定位观察记录，同一来源的观察者共享上游监听，分别保留各自的刷新时机和释放权。参考[现有路径重连](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L294)和[单条绑定内的复用](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.Callbacks.cs#L86)。普通 C# 读取无需建立监听。已打开但隐藏的页面继续记录变化，休眠页面重开时读取当前来源。
 
-**替换时机提案。** [现有 setter 的相等判断](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/Notifications.cs#L17)使用默认值比较。如果新旧 VM 在业务上相等，织入代码可能不发出重连所需的通知。建议普通值按值比较，作为依赖来源的 VM 按引用身份比较。收到替换后先使旧连接失效，再根据新来源安排刷新。通过连接标识区分同帧 A → B → A 的两次 A。
+**替换判断（已确认）。** [现有 setter 的相等判断](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/Notifications.cs#L17)使用默认值比较。新版对普通值保留值比较，作为依赖来源的 VM 使用 `ReferenceEquals`。同帧 A → B → A 时，第一次连接的迟到通知不能影响第二次 A。计算属性与直接绑定共用上述路径规则。
 
 #### 一次双向输入的刷新时序
 
