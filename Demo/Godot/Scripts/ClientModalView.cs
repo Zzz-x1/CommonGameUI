@@ -260,7 +260,10 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
         if (Parameters.Kind == "Team")
             App.Store.SetTeam(Parameters.Id, id);
         else if (Parameters.Kind == "Compare")
-            await App.Floating.OpenAsync(CompareView.Card, new CompareArgs(Catalog.Items[id].Id, 1));
+        {
+            var position = App.Floating.Children.Cast<CompareView>().Any(card => card.Parameters.Position == 0) ? 1 : 0;
+            await App.Floating.OpenAsync(CompareView.Card, new CompareArgs(Catalog.Items[id].Id, position));
+        }
         else
             App.Store.Equip(Parameters.Id, Catalog.Items[id].Id);
         await App.Modals.CloseAsync(this);

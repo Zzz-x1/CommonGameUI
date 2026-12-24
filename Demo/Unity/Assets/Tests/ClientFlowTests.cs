@@ -223,7 +223,13 @@ namespace StarCourt.UnityDemo.Tests
             await ClickAndWait(inventory, "Tabs/装备"); await ClickAndWait(inventory, "Pages/装备/InventoryRow0"); var item = _app.Pages.Current;
             await ClickAndWait(item, "Panel/Compare"); await ClickAndWait(item, "Panel/Compare");
             Assert.That(_app.Windows.Children.Count, Is.EqualTo(2)); Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.False);
-            await ClickAndWait(_app.Windows.Children[1], "Panel/Close"); Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.True);
+            var right = _app.Windows.Children[1];
+            await ClickAndWait(_app.Windows.Children[0], "Panel/Close");
+            Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.True);
+            await ClickAndWait(item, "Panel/Compare");
+            var reopened = _app.Windows.Children.Single(card => card != right);
+            Assert.That(reopened.GetControl<RectTransform>("Panel").anchoredPosition.x,
+                Is.LessThan(right.GetControl<RectTransform>("Panel").anchoredPosition.x));
             await Route("Characters"); Assert.That(_app.Windows.Children, Is.Empty);
             await _app.BackAsync(); Assert.That(_app.Pages.Current, Is.SameAs(item));
             Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.True);

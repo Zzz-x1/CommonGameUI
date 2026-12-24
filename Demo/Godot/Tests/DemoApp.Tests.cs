@@ -156,6 +156,14 @@ public partial class DemoApp
         await item.CompareAsync();
         await ((ClientModalView)Modals.Current!).PickAsync(3);
         Pass(Floating.Children.Count == 2, "multi instance comparison");
+        var left = (CompareView)Floating.Children[0];
+        var right = (CompareView)Floating.Children[1];
+        await Floating.CloseAsync(left.Self);
+        await item.CompareAsync();
+        await ((ClientModalView)Modals.Current!).PickAsync(0);
+        var reopened = Floating.Children.Cast<CompareView>().Single(card => card != right);
+        Pass(reopened.GetControl<Control>("Card").AnchorLeft < right.GetControl<Control>("Card").AnchorLeft,
+            "replacement comparison reuses the free left slot");
         await BackAsync();
         Pass(Floating.Children.Count == 0, "comparison back priority");
         await Shell.Pages.PopAsync(playAnimation: true);

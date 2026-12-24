@@ -133,14 +133,13 @@ namespace StarCourt.UnityDemo
         public Task OpenPurchaseAsync(int id) => RunAsync(async () => { await Modals.OpenAsync<PurchaseView>(id); });
         public Task CompareAsync(int id) => RunAsync(async () =>
         {
-            await Windows.OpenAsync(CompareView.Definition, new CompareArgs(id, Windows.Children.Count));
+            var position = Windows.Children.Cast<CompareView.Card>().Any(card => card.Parameters.Position == 0) ? 1 : 0;
+            await Windows.OpenAsync(CompareView.Definition, new CompareArgs(id, position));
             ((ItemView)Pages.Current).RefreshComparison();
         });
-        private async Task CloseComparisonsAsync()
+        private Task CloseComparisonsAsync()
         {
-            var closing = Windows.Children.Cast<CompareView.Card>().Select(card => Windows.CloseAsync(card.Self)).ToArray();
-            foreach (var operation in closing)
-                await operation;
+            return Task.WhenAll(Windows.Children.Cast<CompareView.Card>().Select(async card => await Windows.CloseAsync(card.Self)));
         }
 
         public Task CloseComparisonAsync(WindowRef view) => RunAsync(async () =>
