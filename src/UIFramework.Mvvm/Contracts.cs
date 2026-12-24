@@ -36,8 +36,20 @@ public sealed class MvvmMember
     public bool Observable { get; }
     public bool Writable { get; }
     public Type? ParameterType => Kind == MvvmMemberKind.Command && Type != typeof(void) ? Type : null;
-    public MvvmMember(string name, Type type, MvvmMemberKind kind, bool observable, bool writable)
-    { Name = name; Type = type; Kind = kind; Observable = observable; Writable = writable; }
+    public string? CanExecute { get; }
+    internal int Id { get; set; }
+    internal int[] Dependents { get; }
+    public MvvmMember(string name, Type type, MvvmMemberKind kind, bool observable, bool writable,
+        string? canExecute = null, int[]? dependents = null)
+    {
+        Name = name;
+        Type = type;
+        Kind = kind;
+        Observable = observable;
+        Writable = writable;
+        CanExecute = canExecute;
+        Dependents = dependents ?? Array.Empty<int>();
+    }
 }
 
 public enum ViewModelCreation { CreateInstance, Manual, SharedAsset }

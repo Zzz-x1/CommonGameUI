@@ -67,7 +67,7 @@ await ui.ClearCacheAsync();
 - Panel Close, Stack Pop/PopTo, and Modal Close/CloseTo share the policy. Each container retains only the last closed instance of each registered type. Instances never move between containers.
 - Cached instances leave TryGet, History, and Current, but remain children owned by their original container. `IsCached` is true throughout their subtree; they are invisible and noninteractive. Hidden windows are still open.
 - Reopening updates arguments and runs entry without repeating initialization. `LifecycleContext.IsCacheReuse` is true and `IsFirstEnter` is false. Embedded tabs, history, VMs, and bindings retain their state.
-- Bindings, collections, and running commands keep working while cached. Close does not cancel Lifetime. Stop display-only tasks or animations in exit/deactivation callbacks. Final disposal releases bindings, tasks, VMs, and resources.
+- Cached views disconnect MVVM listeners and input. On reopen, reactive bindings read the latest values and dynamic collections rebuild. Running commands remain observed. Close does not cancel Lifetime. Stop display-only tasks or animations in exit/deactivation callbacks. Final disposal releases bindings, tasks, VMs, and resources.
 - Each Dialog opening has a separate result session. Closing an unanswered session cancels its wait. Modal backdrops follow normal release rules and are not cached with the window.
 - ClearCache does not close current or hidden windows. Parent, Context, or bound engine-object destruction also releases caches. Failed or canceled reuse preparation disposes that instance and propagates the original error.
 

@@ -179,6 +179,9 @@ public sealed class UIContext : IAsyncDisposable
                 if (source != null && ReferenceEquals(n.Owner, source.Node)) return source.For(node);
             return operation.For(node);
         }
+        foreach (var change in changes)
+            if (change.Visible != change.OldVisible)
+                change.Node.NotifyPresentation(subtree: change.Node.CacheReuse);
         for (var index = changes.Count - 1; index >= 0; index--)
         {
             var c = changes[index];

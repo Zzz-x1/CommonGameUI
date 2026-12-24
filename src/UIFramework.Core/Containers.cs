@@ -128,6 +128,7 @@ public abstract partial class ContainerNode : UINode
             { _cache.Remove(node.RegisteredType!); await previous.DisposeAsync(); }
             node.SetLocalState(false, false); node.Cached = true;
             _cache.Add(node.RegisteredType!, node);
+            node.NotifyPresentation(dormant: true, subtree: true);
         }
         catch (Exception ex) { await Context.CleanupAsync(ex, async () => await node.DisposeAsync()); throw; }
     }

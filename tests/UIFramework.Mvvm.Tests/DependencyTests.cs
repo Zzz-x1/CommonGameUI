@@ -20,6 +20,14 @@ public sealed class DependencyTests
     }
 
     [ViewModel]
+    public sealed class WalletSummary
+    {
+        [FieldNotify] public WalletVm? Player { get; set; }
+        [FieldNotify("Player.Gold")] public int Balance => Player?.Gold ?? 0;
+        [FieldNotify("Player.Gold")] public bool CanBuy => Player?.Gold >= 10;
+    }
+
+    [ViewModel]
     private sealed class ShopVm
     {
         internal int OtherReads;
@@ -72,6 +80,61 @@ public sealed class DependencyTests
         public void Dispose()
         {
         }
+    }
+
+    [Fact]
+    public async Task CrossModelFanOutRendersOneImmediateSummary()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var ui = new UIContext(host, new Loader(), host);
+        var node = new UINode();
+        await node.AttachAsync(ui.Root, "Shop");
+        var wallet = new WalletVm();
+        var source = new WalletSummary { Player = wallet }.AsSource();
+        var summary = new List<(int, bool)>(512);
+        node.GetBinder().Apply(summary, source.Balance, source.CanBuy,
+            static (rows, balance, canBuy) => rows.Add((balance, canBuy)), BindingUpdateTiming.Immediate);
+        wallet.Gold = 12;
+        Assert.Equal(new[] { (0, false), (12, true) }, summary);
+        wallet.Gold++;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 500; i++)
+            wallet.Gold++;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(503, summary.Count);
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public async Task SummaryReplacementInsideRenderCannotReenterOrReviveDetachedCallbacks()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var ui = new UIContext(host, new Loader(), host);
+        var node = new UINode();
+        await node.AttachAsync(ui.Root, "Shop");
+        var wallet = new WalletVm();
+        var model = new WalletSummary { Player = wallet };
+        var source = model.AsSource();
+        var rows = new List<int>();
+        var rendering = false;
+        node.GetBinder().Apply(rows, source.Balance, source.CanBuy, (target, balance, _) =>
+        {
+            Assert.False(rendering);
+            rendering = true;
+            target.Add(balance);
+            if (balance == 12)
+            {
+                model.Player = new WalletVm { Gold = 18 };
+                wallet.Gold++;
+            }
+            rendering = false;
+        }, BindingUpdateTiming.Immediate);
+        var stale = Handlers(wallet)!;
+        wallet.Gold = 12;
+        Assert.Null(Handlers(wallet));
+        stale(wallet, new PropertyChangedEventArgs("Gold"));
+        Assert.Equal(new[] { 0, 12, 18 }, rows);
+        Assert.False(ui.GetMvvm().InNotification);
     }
 
     [Fact]

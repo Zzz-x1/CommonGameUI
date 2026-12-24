@@ -290,6 +290,16 @@ public class UINode : IUINode
         _inputLocked = locked;
     }
 
+    internal void NotifyPresentation(bool dormant = false, bool subtree = false)
+    {
+        foreach (var extension in _initializedExtensions)
+        {
+            if (extension is not INodePresentationExtension listener) continue;
+            try { listener.PresentationChanged(this, dormant, subtree); }
+            catch (Exception error) { Context.Report(error, $"Presentation extension {Name}"); }
+        }
+    }
+
     internal void PublishPageState(bool selected, bool visible, bool active)
     {
         _visible = _committedVisible = _interactive = selected;

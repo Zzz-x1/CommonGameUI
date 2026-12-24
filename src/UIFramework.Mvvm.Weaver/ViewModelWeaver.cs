@@ -89,7 +89,21 @@ public sealed partial class ViewModelWeaver
         {
             for (var baseType = parent; baseType != null && IsViewModel(baseType); baseType = baseType.BaseType?.Resolve())
             {
-                properties.AddRange(baseType.Properties.Where(p => p.GetMethod?.IsPublic == true && !p.HasParameters && properties.All(x => x.Name != p.Name)));
+                foreach (var property in baseType.Properties)
+                {
+                    if (property.GetMethod?.IsPublic != true || property.GetMethod.IsStatic || property.HasParameters) continue;
+                    var derived = properties.FirstOrDefault(p => p.Name == property.Name);
+                    if (derived == null) properties.Add(property);
+                    else if (Attribute(property, "FieldNotifyAttribute"))
+                    {
+                        // An explicitly declared computed override owns its dependency graph.
+                        // A writable override can enter both woven setters via a base call.
+                        if (property.SetMethod == null && derived.SetMethod == null &&
+                            derived.GetMethod.IsVirtual && !derived.GetMethod.IsNewSlot &&
+                            Attribute(derived, "FieldNotifyAttribute")) continue;
+                        throw new InvalidOperationException($"{derived.FullName} conflicts with inherited [FieldNotify] property {property.FullName}. Only a read-only override with explicit [FieldNotify] dependencies is supported.");
+                    }
+                }
                 commands.AddRange(baseType.Methods.Where(m => Attribute(m, "CommandAttribute") && commands.All(x => x.Name != m.Name)));
             }
         }
@@ -99,19 +113,22 @@ public sealed partial class ViewModelWeaver
         {
             var declaring = parent!;
             while (!declaring.Fields.Any(f => f.Name == "__mvvmChanged")) declaring = declaring.BaseType.Resolve();
-            events = _module.ImportReference(declaring.Fields.Single(f => f.Name == "__mvvmChanged"));
+            events = _module.ImportReference(declaring.Fields.Single(f => f.Name == "__mvvmListeners"));
         }
         else
         {
             var eventType = _module.ImportReference(_runtime.GetType(Prefix + "MvvmNotifications").Methods.Single(m => m.Name == "Raise").Parameters[0].ParameterType);
-            var field = new FieldDefinition("__mvvmChanged", FieldAttributes.Family | FieldAttributes.NotSerialized, eventType); type.Fields.Add(field); events = field;
+            var field = new FieldDefinition("__mvvmChanged", FieldAttributes.Family | FieldAttributes.NotSerialized, eventType); type.Fields.Add(field);
+            var listeners = new FieldDefinition("__mvvmListeners", FieldAttributes.Family | FieldAttributes.NotSerialized,
+                Runtime("MvvmNotifications", "RaiseIndexed").Parameters[0].ParameterType);
+            type.Fields.Add(listeners);
+            events = listeners;
             type.Interfaces.Add(new InterfaceImplementation(RuntimeType("IMvvmObject")));
-            Event(type, field, true); Event(type, field, false);
+            Event(type, field, listeners, true); Event(type, field, listeners, false);
         }
         foreach (var property in type.Properties.Where(p => Attribute(p, "FieldNotifyAttribute")))
         {
             if (property.GetMethod?.IsPublic != true || property.GetMethod.IsStatic || property.HasParameters || property.PropertyType.IsByReference || property.PropertyType.IsPointer) throw new InvalidOperationException("Invalid FieldNotify property: " + property.FullName);
-            if (property.SetMethod != null) Setter(type, property);
         }
         ValidateDependencies(properties);
         Notify(type, properties, events, inherited);
@@ -138,15 +155,37 @@ public sealed partial class ViewModelWeaver
         getType.Parameters.Add(new ParameterDefinition(new TypeReference("System", "RuntimeTypeHandle", _module, _module.TypeSystem.CoreLibrary, true)));
         int index = 0;
         foreach (var property in properties) Emit(property.Name, property.PropertyType, 0, Attribute(property, "FieldNotifyAttribute"), property.SetMethod?.IsPublic == true);
-        foreach (var command in commands) Emit(command.Name, command.Parameters.FirstOrDefault(p => p.ParameterType.FullName != "System.Threading.CancellationToken")?.ParameterType ?? _module.TypeSystem.Void, 1, false, false);
+        foreach (var command in commands)
+            Emit(command.Name, command.Parameters.FirstOrDefault(p => p.ParameterType.FullName != "System.Threading.CancellationToken")?.ParameterType ?? _module.TypeSystem.Void, 1, false, false, Condition(command));
         il.Emit(OpCodes.Ret);
-        void Emit(string name, TypeReference valueType, int kind, bool observable, bool writable)
+        void Emit(string name, TypeReference valueType, int kind, bool observable, bool writable, string? condition = null)
         {
             il.Emit(OpCodes.Dup); il.Emit(OpCodes.Ldc_I4, index++); il.Emit(OpCodes.Ldstr, name);
             il.Emit(OpCodes.Ldtoken, _module.ImportReference(valueType)); il.Emit(OpCodes.Call, getType);
             il.Emit(OpCodes.Ldc_I4, kind); il.Emit(OpCodes.Ldc_I4, observable ? 1 : 0); il.Emit(OpCodes.Ldc_I4, writable ? 1 : 0);
+            if (condition == null) il.Emit(OpCodes.Ldnull);
+            else il.Emit(OpCodes.Ldstr, condition);
+            var dependents = observable ? Dependencies(properties, name) : Array.Empty<string>();
+            if (dependents.Length == 0) il.Emit(OpCodes.Ldnull);
+            else
+            {
+                il.Emit(OpCodes.Ldc_I4, dependents.Length);
+                il.Emit(OpCodes.Newarr, _module.TypeSystem.Int32);
+                for (int i = 0; i < dependents.Length; i++)
+                {
+                    il.Emit(OpCodes.Dup);
+                    il.Emit(OpCodes.Ldc_I4, i);
+                    il.Emit(OpCodes.Ldc_I4, properties.FindIndex(p => p.Name == dependents[i]));
+                    il.Emit(OpCodes.Stelem_I4);
+                }
+            }
             il.Emit(OpCodes.Newobj, Runtime("MvvmMember", ".ctor")); il.Emit(OpCodes.Stelem_Ref);
         }
+    }
+    private static string? Condition(MethodDefinition command)
+    {
+        var attribute = command.CustomAttributes.Single(a => a.AttributeType.FullName == Prefix + "CommandAttribute");
+        return attribute.Properties.FirstOrDefault(p => p.Name == "CanExecute").Argument.Value as string;
     }
     private static string[] Dependencies(List<PropertyDefinition> properties, string name)
     {
@@ -161,9 +200,10 @@ public sealed partial class ViewModelWeaver
                     queue.Enqueue(child.Name);
             }
         }
+        found.Remove(name);
         return found.ToArray();
     }
-    private void Event(TypeDefinition type, FieldDefinition field, bool add)
+    private void Event(TypeDefinition type, FieldDefinition field, FieldDefinition listeners, bool add)
     {
         var method = new MethodDefinition((add ? "add_" : "remove_") + "PropertyChanged", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig | MethodAttributes.SpecialName, _module.TypeSystem.Void);
         method.Parameters.Add(new ParameterDefinition("value", ParameterAttributes.None, field.FieldType)); type.Methods.Add(method);
@@ -171,6 +211,8 @@ public sealed partial class ViewModelWeaver
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldflda, field);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldflda, listeners);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, Runtime("MvvmNotifications", add ? "Subscribe" : "Unsubscribe"));
         il.Emit(OpCodes.Ret);
@@ -178,7 +220,7 @@ public sealed partial class ViewModelWeaver
         if (eventDefinition == null) { eventDefinition = new EventDefinition("PropertyChanged", EventAttributes.None, field.FieldType); type.Events.Add(eventDefinition); }
         if (add) eventDefinition.AddMethod = method; else eventDefinition.RemoveMethod = method;
     }
-    private void Setter(TypeDefinition type, PropertyDefinition property)
+    private void Setter(TypeDefinition type, PropertyDefinition property, MethodDefinition notify)
     {
         var setter = property.SetMethod;
         if (!setter.HasBody || setter.IsStatic || setter.Parameters.Count != 1) throw new InvalidOperationException("Unsupported setter: " + setter.FullName);
@@ -191,7 +233,30 @@ public sealed partial class ViewModelWeaver
         var previous = new VariableDefinition(_module.ImportReference(property.PropertyType)); setter.Body.Variables.Add(previous);
         var il = setter.Body.GetILProcessor(); var done = Instruction.Create(OpCodes.Ret);
         il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, _module.ImportReference(property.GetMethod)); il.Emit(OpCodes.Stloc, previous);
-        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Call, original);
+        var failed = new GenericInstanceMethod(Runtime("MvvmNotifications", "SetterFailed"));
+        failed.GenericArguments.Add(_module.ImportReference(property.PropertyType));
+        var error = new VariableDefinition(failed.Parameters[3].ParameterType);
+        setter.Body.Variables.Add(error);
+        var start = Instruction.Create(OpCodes.Ldarg_0);
+        var handler = Instruction.Create(OpCodes.Stloc, error);
+        var committed = Instruction.Create(OpCodes.Nop);
+        il.Append(start);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, original);
+        il.Emit(OpCodes.Leave, committed);
+        il.Append(handler);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldstr, property.Name);
+        il.Emit(OpCodes.Ldloc, previous);
+        il.Emit(OpCodes.Ldloc, error);
+        il.Emit(OpCodes.Call, failed);
+        il.Emit(OpCodes.Rethrow);
+        il.Append(committed);
+        setter.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            CatchType = error.VariableType, TryStart = start, TryEnd = handler,
+            HandlerStart = handler, HandlerEnd = committed
+        });
         il.Emit(OpCodes.Ldloc, previous); il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, _module.ImportReference(property.GetMethod));
         if (!property.PropertyType.IsValueType && !property.PropertyType.IsArray && IsViewModel(property.PropertyType.Resolve()))
             il.Emit(OpCodes.Beq, done);
@@ -202,8 +267,8 @@ public sealed partial class ViewModelWeaver
             il.Emit(OpCodes.Call, different);
             il.Emit(OpCodes.Brfalse, done);
         }
-        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, property.Name);
-        il.Emit(OpCodes.Callvirt, Runtime("IMvvmObject", "NotifyChanged"));
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, notify);
         il.Append(done);
     }
     private void Notify(TypeDefinition type, List<PropertyDefinition> properties, FieldReference events, bool inherited)
@@ -215,26 +280,35 @@ public sealed partial class ViewModelWeaver
         var il = method.Body.GetILProcessor();
         foreach (var property in properties.Where(p => Attribute(p, "FieldNotifyAttribute")))
         {
+            // A base setter must use the concrete model's member ID and dependency graph.
+            var notify = new MethodDefinition("__mvvmNotify_" + property.Name, method.Attributes, _module.TypeSystem.Void);
+            type.Methods.Add(notify);
+            if (property.DeclaringType == type && property.SetMethod != null) Setter(type, property, notify);
             var next = Compare(il, property.Name);
-            foreach (var name in Dependencies(properties, property.Name))
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Callvirt, notify);
+            il.Emit(OpCodes.Ret);
+            il.Append(next);
+
+            var body = notify.Body.GetILProcessor();
+            var done = Instruction.Create(OpCodes.Ret);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, events);
+            body.Emit(OpCodes.Brfalse, done);
+            foreach (var name in Dependencies(properties, property.Name).Prepend(property.Name))
             {
-                if (updates.TryGetValue(name, out var reconnect))
-                {
-                    var skip = Instruction.Create(OpCodes.Nop);
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Ldfld, events);
-                    il.Emit(OpCodes.Brfalse, skip);
-                    foreach (var connect in reconnect)
-                        connect(il);
-                    il.Append(skip);
-                }
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldfld, events);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldstr, name);
-                il.Emit(OpCodes.Call, Runtime("MvvmNotifications", "Raise"));
+                if (!updates.TryGetValue(name, out var reconnect)) continue;
+                foreach (var connect in reconnect)
+                    connect(body);
             }
-            il.Emit(OpCodes.Ret); il.Append(next);
+            var raise = new GenericInstanceMethod(Runtime("MvvmNotifications", "RaiseIndexed"));
+            raise.GenericArguments.Add(type);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, events);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldc_I4, properties.IndexOf(property));
+            body.Emit(OpCodes.Call, raise);
+            body.Append(done);
         }
         il.Emit(OpCodes.Ldstr, $"{type.FullName.Replace('/', '+')} has no [FieldNotify] property named '");
         il.Emit(OpCodes.Ldarg_1);
@@ -268,7 +342,6 @@ public sealed partial class ViewModelWeaver
         }
         else foreach (var command in commands)
         {
-            var attribute = command.CustomAttributes.Single(a => a.AttributeType.FullName == Prefix + "CommandAttribute");
             if (!command.IsPublic || command.IsStatic || command.HasGenericParameters || (command.ReturnType.FullName != "System.Void" && command.ReturnType.FullName != "System.Threading.Tasks.Task")) throw new InvalidOperationException("Unsupported command: " + command.FullName);
             if (command.CustomAttributes.Any(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.AsyncStateMachineAttribute") && command.ReturnType.FullName == "System.Void") throw new InvalidOperationException("async void commands are forbidden.");
             if (command.Parameters.Count(p => p.ParameterType.FullName != "System.Threading.CancellationToken") > 1) throw new InvalidOperationException("Command takes at most one business parameter.");
@@ -276,9 +349,16 @@ public sealed partial class ViewModelWeaver
             var next = Compare(il, command.Name);
             if (name == "CanExecute")
             {
-                var condition = attribute.Properties.FirstOrDefault(p => p.Name == "CanExecute").Argument.Value as string;
+                var condition = Condition(command);
                 if (condition == null) il.Emit(OpCodes.Ldc_I4_1);
-                else { var property = properties.Single(p => p.Name == condition && p.PropertyType.FullName == "System.Boolean"); il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Callvirt, _module.ImportReference(property.GetMethod)); }
+                else
+                {
+                    var property = properties.SingleOrDefault(p => p.Name == condition);
+                    if (property?.PropertyType.FullName != "System.Boolean" || !Attribute(property, "FieldNotifyAttribute"))
+                        throw new InvalidOperationException($"{command.FullName} requires CanExecute '{condition}' to be a public [FieldNotify] bool property.");
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Callvirt, _module.ImportReference(property.GetMethod));
+                }
             }
             else
             {

@@ -10,6 +10,8 @@
 
 `Binder.Apply(target, source1, …, handler, timing)` 接收一至三个 `PropertyRef<TOwner, TValue>`。处理函数依次接收目标和强类型值。默认在 `EndOfFrame` 合并刷新，`Immediate` 同步处理。提前释放返回的句柄可解除监听。`Binder.Command(target, command, parameter)` 接受 `ICommandTarget` 和生成的 `CommandRef<TVm>`。引擎扩展 `Text`、`Visible` 和 `Value` 转发到 Apply。参见[强类型报价](../manual/mvvm.md)。
 
+`Binder.TwoWay(target, source1, …, apply, subscribe[, commit], timing)` 返回 `IDisposable`，默认 `Immediate`。传入一至三个生成的属性。`apply` 接收控件和各值，`subscribe` 接收控件与 `Action<TEdit>` 并返回解除操作。`commit` 按顺序接收当前叶成员的所有者，最后接收编辑值。仅单个可写成员且编辑类型与显示类型一致时可省略。字符串输入保留原有的默认时机。见[编辑价格区间](../manual/mvvm.md#编辑价格区间)。
+
 ## Runtime
 
 ```csharp
@@ -82,7 +84,7 @@ IDisposable Bind<T1, T2, T3, TResult>(this IUINode node, string path1, string pa
     BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame);
 ```
 
-来源须可通知；输入按路径顺序传入，计算结果须可赋给目标。用任一来源的完整路径暂停整条绑定，用同一路径恢复时只刷新一次。释放绑定或销毁节点会解除全部订阅；隐藏或进入关闭缓存时保留。
+来源须可通知；输入按路径顺序传入，计算结果须可赋给目标。用任一来源的完整路径暂停整条绑定，用同一路径恢复时只刷新一次。释放绑定或销毁节点会解除全部订阅；隐藏时记录变化，关闭进入缓存时解除订阅，重开再连接。
 
 ## 自定义控件双向输入
 
@@ -108,9 +110,9 @@ IDisposable BindTwoWay<T1, T2, T3, TEdit>(this IUINode node, string path1, strin
 | 标记 | 作用 |
 |---|---|
 | `[ViewModel]` | 明确指定需织入的类 |
-| `[FieldNotify]` | setter 成功且值改变后通知 |
+| `[FieldNotify]` | 实际值改变即通知，写入后抛错仍通知并传播原始异常 |
 | `[FieldNotify(nameof(Gold))]` | 计算属性依赖，支持传递依赖 |
-| `[Command(CanExecute = nameof(CanBuy))]` | 业务方法及可用条件 |
+| `[Command(CanExecute = nameof(CanBuy))]` | 业务方法及标有 `[FieldNotify]` 的公开布尔资格属性 |
 | `[Converter]` | 公共静态单参数转换函数 |
 
 ```csharp

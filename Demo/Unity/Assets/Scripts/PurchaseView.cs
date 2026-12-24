@@ -18,15 +18,18 @@ namespace StarCourt.UnityDemo
             var purchase = this.CreateViewModel<ClientPurchaseVm>("Purchase");
             purchase.Initialize(App, Parameters, () => App.Modals.CloseAsync(this));
             var quantityPicker = this.GetControl<Dropdown>("Panel/Quantity");
-            this.BindTwoWay<int>("Purchase.Quantity",
-                apply: quantity => quantityPicker.SetValueWithoutNotify(quantity - 1),
-                subscribe: edited =>
+            this.GetBinder().TwoWay(quantityPicker, purchase.AsSource().Quantity,
+                apply: static (picker, quantity) => picker.SetValueWithoutNotify(quantity - 1),
+                subscribe: static (picker, edited) =>
                 {
-                    void SelectQuantity(int index) => edited(index + 1);
-                    var changed = quantityPicker.onValueChanged;
+                    void SelectQuantity(int index)
+                    {
+                        edited(index + 1);
+                    }
+                    var changed = picker.onValueChanged;
                     changed.AddListener(SelectQuantity);
                     return () => changed.RemoveListener(SelectQuantity);
-                }, timing: BindingUpdateTiming.Immediate);
+                });
             int unitPrice = ClientStore.Prices[Parameters];
             this.Bind("Purchase.Quantity", "Player.Gold", this.GetControl<Text>("Panel/Text").Bindable().Text,
                 (int quantity, int gold) =>
@@ -36,7 +39,7 @@ namespace StarCourt.UnityDemo
                     return $"数量 {quantity} · 合计 {total} 金币\n\n{detail}";
                 });
             this.BindCommand("Purchase.Close", this.GetControl<Button>("Panel/Close").Bindable().Click);
-            this.BindCommand("Purchase.Buy", this.GetControl<Button>("Panel/Buy").Bindable().Click);
+            this.GetBinder().Command(this.GetControl<Button>("Panel/Buy"), purchase.AsSource().Buy);
             DismissRequested = _ => App.Modals.CloseAsync(this);
             return Task.CompletedTask;
         }

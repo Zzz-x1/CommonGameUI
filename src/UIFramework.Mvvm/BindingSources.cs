@@ -9,12 +9,23 @@ public sealed class BindingSource<TVm> : IReplaceableSource where TVm : class
 {
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private TVm? _value;
-    private event Action? Changed;
+    private Action? _changed;
+    private Delegate[]? _listeners;
 
     event Action IReplaceableSource.Changed
     {
-        add { VerifyAccess(); Changed += value; }
-        remove { VerifyAccess(); Changed -= value; }
+        add
+        {
+            VerifyAccess();
+            _changed += value;
+            _listeners = null;
+        }
+        remove
+        {
+            VerifyAccess();
+            _changed -= value;
+            _listeners = null;
+        }
     }
 
     public TVm? Value
@@ -25,14 +36,8 @@ public sealed class BindingSource<TVm> : IReplaceableSource where TVm : class
             VerifyAccess();
             if (ReferenceEquals(_value, value)) return;
             _value = value;
-            if (Changed == null) return;
-            Exception? first = null;
-            foreach (Action notify in Changed.GetInvocationList())
-            {
-                try { notify(); }
-                catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-            }
-            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+            if (_changed == null) return;
+            MvvmNotifications.Replace(_listeners ??= _changed.GetInvocationList());
         }
     }
 
@@ -101,9 +106,10 @@ public readonly struct SourcePath<T> where T : class
         });
     }
 
-    public PropertyRef<T, TValue> Property<TValue>(string name, Func<T, TValue> read)
+    public PropertyRef<T, TValue> Property<TValue>(string name, Func<T, TValue> read,
+        Action<T, TValue>? write = null)
     {
-        return new(this, name, read);
+        return new(this, name, read, write);
     }
 
     public CommandRef<T> Command(string name)
@@ -124,38 +130,76 @@ public readonly struct CommandRef<T> where T : class
     }
 }
 
+// Lives only on the stack during one apply. A typed identity delegate reuses a
+// matching value across different generic inputs without boxing value types.
+internal readonly struct Reading<T>(object? owner, string name, T value)
+{
+    private static readonly Func<T, T> Identity = static item => item;
+    internal readonly T Value = value;
+
+    internal bool TryReuse<U>(object model, string member, out U result)
+    {
+        if (ReferenceEquals(owner, model) && name == member && Identity is Func<T, U> copy)
+        {
+            result = copy(Value);
+            return true;
+        }
+        result = default!;
+        return false;
+    }
+}
+
 public readonly struct PropertyRef<TOwner, TValue> where TOwner : class
 {
     private readonly SourcePath<TOwner> _path;
     private readonly Func<TOwner, TValue> _read;
+    internal readonly Action<TOwner, TValue>? Write;
     private readonly bool _hasFallback;
     private readonly TValue _fallback;
     internal readonly string Name;
 
     internal PropertyRef(SourcePath<TOwner> path, string name, Func<TOwner, TValue> read,
-        bool hasFallback = false, TValue fallback = default!)
+        Action<TOwner, TValue>? write, bool hasFallback = false, TValue fallback = default!)
     {
         _path = path;
         Name = name;
         _read = read;
+        Write = write;
         _hasFallback = hasFallback;
         _fallback = fallback;
     }
 
     public PropertyRef<TOwner, TValue> WhenNull(TValue fallback)
     {
-        return new(_path, Name, _read, true, fallback);
+        return new(_path, Name, _read, Write, true, fallback);
     }
 
-    internal TValue Read(BindingScope.TypedConnection binding)
+    internal TOwner Owner()
+    {
+        return _path.Resolve(null) ?? throw new InvalidOperationException("Null binding path: " + Name);
+    }
+
+    internal Reading<TValue> Read(BindingScope.TypedConnection binding)
+    {
+        return Read<TValue, TValue>(binding, default, default);
+    }
+
+    internal Reading<TValue> Read<A>(BindingScope.TypedConnection binding, in Reading<A> first)
+    {
+        return Read<A, A>(binding, first, default);
+    }
+
+    internal Reading<TValue> Read<A, B>(BindingScope.TypedConnection binding, in Reading<A> first, in Reading<B> second)
     {
         var owner = _path.Resolve(binding);
         if (owner == null)
         {
-            if (!binding.Ready || _hasFallback) return _fallback;
+            if (!binding.Ready || _hasFallback) return new(null, Name, _fallback);
             throw new InvalidOperationException("Null binding path: " + Name);
         }
         binding.WatchProperty(owner, Name, typeof(TValue), _path.Resolve);
-        return _read(owner);
+        if (!first.TryReuse(owner, Name, out TValue value) && !second.TryReuse(owner, Name, out value))
+            value = _read(owner);
+        return new(owner, Name, value);
     }
 }

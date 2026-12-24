@@ -1,6 +1,6 @@
 using System.Collections;
 using System.Collections.Specialized;
-using System.ComponentModel;
+using System.Runtime.ExceptionServices;
 
 namespace UIFramework.Mvvm;
 
@@ -11,7 +11,8 @@ internal sealed partial class BindingScope : IAsyncDisposable
     private readonly Dictionary<string, object> _sources = new(StringComparer.Ordinal);
     private readonly List<(object Value, IViewModelAssets? Assets)> _owned = new();
     private readonly List<IDisposable> _bindings = new();
-    private readonly List<Task> _tasks = new();
+    private readonly HashSet<Task> _tasks = new();
+    private Exception? _taskFailure;
     private readonly List<Task> _initialCollections = new();
     private readonly List<CommandExecution> _commands = new();
     private IViewBindingConfiguration? _configuration;
@@ -115,14 +116,18 @@ internal sealed partial class BindingScope : IAsyncDisposable
         if (_dispose != null) throw new ObjectDisposedException(nameof(BindingScope));
         if (_assets is IViewModelAssetPolicy policy) policy.ValidateBorrowed(value, _runtime.OwnsShared(value));
         if (value is not IMvvmObject) throw new InvalidOperationException("VM must be woven: " + value.GetType().FullName);
-        _sources[name] = value; SourceChanged?.Invoke(name);
+        if (_sources.TryGetValue(name, out var previous) && ReferenceEquals(previous, value)) return;
+        _sources[name] = value;
+        PublishSource(name);
     }
     public object Get(string name, Type? requestedType = null)
     {
         Node.Context.Host.VerifyAccess();
         if (_dispose != null) throw new ObjectDisposedException(nameof(BindingScope));
+        if (_sources.TryGetValue(name, out var value) && (requestedType == null || requestedType.IsInstanceOfType(value)))
+            return value;
         var request = $"node '{Node.Name}' ({Node.Owner.GetType().FullName}), source '{name}', requested type '{requestedType?.FullName ?? typeof(object).FullName}'";
-        if (!_sources.TryGetValue(name, out var value))
+        if (value == null)
         {
             if (name == "Item") throw new KeyNotFoundException($"Missing collection-injected VM source 'Item'; requested by {request}.");
             value = _runtime.GetGlobalViewModel<object>(name, request);
@@ -137,7 +142,18 @@ internal sealed partial class BindingScope : IAsyncDisposable
         if (_dispose != null) throw new ObjectDisposedException(nameof(BindingScope));
         if (_sources.ContainsKey(name)) throw new ArgumentException("Duplicate VM source: " + name);
         var value = (T)_runtime.Create(typeof(T), template, _assets, false, (item, adapter) => _owned.Add((item, adapter)));
-        _sources.Add(name, value); SourceChanged?.Invoke(name); return value;
+        _sources.Add(name, value);
+        PublishSource(name);
+        return value;
+    }
+    private void PublishSource(string name)
+    {
+        if (SourceChanged == null) return;
+        _runtime.EnterInput();
+        Exception? first = null;
+        foreach (Action<string> notify in SourceChanged.GetInvocationList())
+            try { notify(name); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+        _runtime.ExitInput(first);
     }
     public IDisposable Bind(string path, IBindingTarget target, BindingOptions options) => BindProperty(path, target, options);
     private IDisposable BindProperty(string path, IBindingTarget target, BindingOptions options, bool preview = false, CompiledBinding? plan = null)
@@ -198,19 +214,27 @@ internal sealed partial class BindingScope : IAsyncDisposable
     public IDisposable Command(string path, ICommandTarget target, CommandBindingOptions options) => Own(new CommandBinding(this, path, target, options));
     public IDisposable Collection(string path, ICollectionTarget target, bool oneTime) => Own(new CollectionBinding(this, path, target, oneTime));
     private T Own<T>(T binding) where T : IDisposable { _bindings.Add(binding); return binding; }
-    internal void Observe(Task task) { RemoveCompletedTasks(); _tasks.Add(task); _runtime.Observe(task); }
+    internal void Observe(Task task)
+    {
+        if (_tasks.Add(task)) _runtime.Observe(task, this);
+    }
     internal void ObserveCollection(Task task)
     {
         Observe(task);
         if (Node.State == NodeState.Initializing) _initialCollections.Add(task);
     }
     internal void Add(CommandExecution command) => _commands.Add(command);
-    internal void RemoveCompletedTasks() => _tasks.RemoveAll(task => task.IsCompletedSuccessfully);
+    internal void Forget(Task task)
+    {
+        _tasks.Remove(task);
+        MvvmRuntime.CollectResult(task, ref _taskFailure);
+    }
     internal void Remove(CommandExecution command)
     {
         _commands.Remove(command);
-        // Preserve failures for cleanup independently of active command tracking.
-        if (!command.Completion.IsCompletedSuccessfully) _tasks.Add(command.Completion);
+        // Window commands belong to the original operation, even after a cached reopen.
+        if (!command.Completion.IsCompletedSuccessfully && !InWindow())
+            MvvmRuntime.CollectResult(command.Completion, ref _taskFailure);
     }
     internal bool HasCaller => _commands.Any(command => command.IsCaller);
     internal Task Run(IMvvmObject vm, string command, object? parameter) => _runtime.Execute(this, vm, command, parameter);
@@ -221,20 +245,23 @@ internal sealed partial class BindingScope : IAsyncDisposable
             var closed = new TaskCompletionSource<Task>();
             var released = new TaskCompletionSource<Task>();
             _dispose = closed.Task.Unwrap(); _release = released.Task.Unwrap();
-            if (HasCaller) _runtime.ObserveRelease(_release);
+            // Multiple commands can await the same window close, delivered by a later frame.
+            _deferCommands = _commands.Count != 0 && InWindow();
+            if (_deferCommands || HasCaller) _runtime.ObserveRelease(_release);
             closed.SetResult(CloseAsync()); released.SetResult(ReleaseAsync());
         }
-        return new ValueTask(HasCaller ? _dispose : _release!);
+        return new ValueTask(_deferCommands || HasCaller ? _dispose : _release!);
     }
     private async Task CloseAsync()
     {
-        Exception? first = null;
+        Exception? first = _taskFailure;
         foreach (var binding in _bindings.AsEnumerable().Reverse())
             try { binding.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
         var others = _commands.Where(command => !command.IsCaller).ToArray();
         foreach (var command in others)
             try { command.Cancel(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-        first = await MvvmRuntime.WaitForTasksAsync(others.Select(command => command.Completion).Concat(_tasks), first);
+        first = await MvvmRuntime.WaitForTasksAsync(
+            _deferCommands ? _tasks : others.Select(command => command.Completion).Concat(_tasks), first);
         _sources.Clear(); _bindings.Clear();
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
@@ -252,32 +279,28 @@ internal sealed partial class BindingScope : IAsyncDisposable
     {
         private readonly BindingScope _scope;
         private readonly string[] _parts;
-        private readonly List<(IMvvmObject Model, PropertyChangedEventHandler? Handler)> _subscriptions = new();
-        private readonly CallbackBinding? _group;
+        private readonly List<(IMvvmObject Model, int Edge, int Guard)> _subscriptions = new();
         private readonly bool _observe;
         private readonly bool _command;
-        private readonly bool _deferWatch;
         private bool _disposed;
         internal event Action? Changed;
-        internal Path(BindingScope scope, string path, bool observe, bool command = false, CallbackBinding? group = null, bool deferWatch = false)
+
+        internal Path(BindingScope scope, string path, bool observe, bool command = false)
         {
-            _scope = scope; _parts = scope._runtime.Plans.Path(path); _observe = observe; _command = command; _group = group; _deferWatch = deferWatch;
-            if (group == null) scope.SourceChanged += OnSourceChanged;
-            try { if (_observe && !deferWatch) Watch(1, scope.Get(_parts[0])); }
-            catch (Exception error)
-            {
-                try { Dispose(); } catch (Exception cleanup) { UIFailure.AddSecondary(error, cleanup); }
-                throw;
-            }
+            _scope = scope;
+            _parts = scope._runtime.Plans.Path(path);
+            _observe = observe;
+            _command = command;
+            if (observe) scope.SourceChanged += OnSourceChanged;
         }
+
         internal (IMvvmObject? Owner, string Member) Resolve(bool reconnect = false)
         {
             object? value = _scope.Get(_parts[0]);
             for (int i = 1; i < _parts.Length && value != null && !_disposed; i++)
             {
                 var model = (IMvvmObject)value;
-                if (reconnect && _deferWatch && !_disposed &&
-                    (i > _subscriptions.Count || !ReferenceEquals(_subscriptions[i - 1].Model, model)))
+                if (reconnect && _observe && (i > _subscriptions.Count || !ReferenceEquals(_subscriptions[i - 1].Model, model)))
                 {
                     UnsubscribeFrom(i);
                     Subscribe(i, model);
@@ -286,86 +309,74 @@ internal sealed partial class BindingScope : IAsyncDisposable
             }
             return (_disposed ? null : (IMvvmObject?)value, _parts[_parts.Length - 1]);
         }
-        internal object? Read() { var (owner, member) = Resolve(); return owner?.Read(member); }
+
+        internal object? Read(bool reconnect = false)
+        {
+            var (owner, member) = Resolve(reconnect);
+            return owner?.Read(member);
+        }
+
         private void OnSourceChanged(string name)
         {
-            if (SourceReplaced(name)) Changed?.Invoke();
+            if (_disposed || _scope.Dormant || name != _parts[0]) return;
+            UnsubscribeFrom(1);
+            Changed?.Invoke();
         }
-        internal bool SourceReplaced(string name)
-        {
-            if (_disposed || name != _parts[0]) return false;
-            if (_deferWatch) UnsubscribeFrom(1);
-            else if (_observe) Watch(1, _scope.Get(name));
-            return true;
-        }
-        private bool MemberChanged(int index, IMvvmObject model, string? property)
-        {
-            if (_disposed || index >= _subscriptions.Count || !ReferenceEquals(_subscriptions[index].Model, model)) return false;
-            var member = _parts[index + 1];
-            if (!string.IsNullOrEmpty(property) && property != member) return false;
-            if (index + 2 < _parts.Length)
-            {
-                if (_deferWatch) UnsubscribeFrom(index + 2);
-                else Watch(index + 2, model.Read(member));
-            }
-            return true;
-        }
-        internal bool MemberChanged(IMvvmObject model, string? property)
-        {
-            bool changed = false;
-            for (int i = 0; i < _subscriptions.Count; i++) changed |= MemberChanged(i, model, property);
-            return changed;
-        }
-        private void Watch(int start, object? value)
-        {
-            if (_subscriptions.Count >= start && ReferenceEquals(value, _subscriptions[start - 1].Model)) return;
-            UnsubscribeFrom(start);
-            for (int i = start; i < _parts.Length && value != null && !_disposed; i++)
-            {
-                var model = (IMvvmObject)value;
-                Subscribe(i, model);
-                if (!_disposed && i + 1 < _parts.Length) value = model.Read(_parts[i]);
-            }
-        }
+
         private void Subscribe(int part, IMvvmObject model)
         {
-            var member = _parts[part];
+            var name = _parts[part];
             var leaf = part + 1 == _parts.Length;
-            if (leaf && _command) return;
-            if (!_scope._runtime.Plans.Member(model, member, MvvmMemberKind.Property).Observable)
+            var command = leaf && _command;
+            var runtime = _scope._runtime;
+            var member = runtime.Plans.Member(model, name, command ? MvvmMemberKind.Command : MvvmMemberKind.Property);
+            if (!command && !member.Observable)
             {
-                if (!leaf) throw new InvalidOperationException("Reactive path requires FieldNotify: " + member);
+                if (!leaf) throw new InvalidOperationException("Reactive path requires FieldNotify: " + name);
                 return;
             }
             if (_disposed) return;
-            PropertyChangedEventHandler? handler = null;
-            if (_group == null)
+            void Notify()
             {
-                handler = (_, e) => { if (MemberChanged(part - 1, model, e.PropertyName)) Changed?.Invoke(); };
-                model.PropertyChanged += handler;
+                if (_disposed || _scope.Dormant) return;
+                if (!leaf) UnsubscribeFrom(part + 1);
+                Changed?.Invoke();
             }
-            else _group.WatchModel(model);
-            if (_disposed) Unsubscribe(model, handler);
-            else _subscriptions.Add((model, handler));
+            int edge = runtime.Subscribe(model, name, Notify);
+            int guard = 0;
+            try
+            {
+                if (command && member.CanExecute != null) guard = runtime.Subscribe(model, member.CanExecute, Notify);
+                if (_disposed || _scope.Dormant) return;
+                _subscriptions.Add((model, edge, guard));
+                edge = guard = 0;
+            }
+            finally
+            {
+                runtime.Unsubscribe(guard);
+                runtime.Unsubscribe(edge);
+            }
         }
-        private void Unsubscribe(IMvvmObject model, PropertyChangedEventHandler? handler)
-        {
-            if (_group == null) model.PropertyChanged -= handler;
-            else _group.UnwatchModel(model);
-        }
-        private void UnsubscribeFrom(int firstPart)
+
+        internal void UnsubscribeFrom(int firstPart)
         {
             Exception? first = null;
             for (var i = _subscriptions.Count - 1; i >= firstPart - 1; i--)
             {
-                var (model, handler) = _subscriptions[i];
+                var (_, edge, guard) = _subscriptions[i];
                 _subscriptions.RemoveAt(i);
-                try { Unsubscribe(model, handler); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+                try { _scope._runtime.Unsubscribe(guard); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+                try { _scope._runtime.Unsubscribe(edge); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             }
-            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
+
         public void Dispose()
-        { _disposed = true; _scope.SourceChanged -= OnSourceChanged; UnsubscribeFrom(1); }
+        {
+            _disposed = true;
+            _scope.SourceChanged -= OnSourceChanged;
+            UnsubscribeFrom(1);
+        }
     }
     private sealed class PropertyBinding : PropertyConnection
     {
@@ -374,7 +385,9 @@ internal sealed partial class BindingScope : IAsyncDisposable
         private readonly BindingOptions _options;
         private readonly CompiledBinding? _plan;
         private Type? _validatedOwner;
-        private bool _inputConnected;
+        protected override bool RefreshOnWake => _options.Mode is BindingMode.OneWay or BindingMode.TwoWay && !_options.HasConstantValue;
+        private bool _input;
+        private Action? _listener;
         private string SourcePath { get; }
         internal PropertyBinding(BindingScope scope, string path, IBindingTarget target, BindingOptions options, CompiledBinding? plan)
             : base(scope, options.HasConstantValue ? Array.Empty<string>() : new[] { path }, options.UpdateTiming)
@@ -392,8 +405,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
             if (!_options.HasConstantValue)
             {
                 bool observesValues = twoWay || mode == BindingMode.OneWay;
-                var path = new Path(Scope, SourcePath, mode != BindingMode.OneTime,
-                    deferWatch: observesValues && Timing == BindingUpdateTiming.EndOfFrame);
+                var path = new Path(Scope, SourcePath, observesValues);
                 if (Disposed) { path.Dispose(); return; }
                 _path = path;
                 if (observesValues) path.Changed += SourceUpdated;
@@ -405,22 +417,31 @@ internal sealed partial class BindingScope : IAsyncDisposable
                 var (owner, member) = _path!.Resolve();
                 ValidateMember(owner ?? throw new InvalidOperationException("Cannot write through a null VM path."), member);
             }
-            if (!Disposed && !preview && (twoWay || mode == BindingMode.OneWayToViewModel))
+            _input = !preview && (twoWay || mode == BindingMode.OneWayToViewModel);
+            if (!Disposed && !Scope.Dormant) Resume();
+        }
+        protected override void Resume()
+        {
+            if (!_input) return;
+            Action? current = null;
+            current = () =>
             {
-                Updating = true;
-                try
-                {
-                    try { _target.Changed += Push; }
-                    catch (Exception error)
-                    {
-                        try { _target.Changed -= Push; } catch (Exception cleanup) { UIFailure.AddSecondary(error, cleanup); }
-                        throw;
-                    }
-                    if (Disposed) _target.Changed -= Push;
-                    else _inputConnected = true;
-                }
-                finally { Updating = false; }
+                if (ReferenceEquals(_listener, current)) Push();
+            };
+            try { _target.Changed += current; }
+            catch (Exception error)
+            {
+                try { _target.Changed -= current; } catch (Exception cleanup) { UIFailure.AddSecondary(error, cleanup); }
+                throw;
             }
+            if (Disposed || Scope.Dormant) _target.Changed -= current;
+            else _listener = current;
+        }
+        private void Detach()
+        {
+            var listener = _listener;
+            _listener = null;
+            if (listener != null) _target.Changed -= listener;
         }
         private void SourceUpdated()
         {
@@ -478,8 +499,9 @@ internal sealed partial class BindingScope : IAsyncDisposable
         }
         private void WriteCurrent()
         {
-            if (!Active || Updating) return;
+            if (!Active || Updating || Scope.Hidden) return;
             Scope.Node.Context.Host.VerifyAccess();
+            Scope._runtime.EnterInput();
             Updating = true;
             Exception? first = null;
             try
@@ -494,31 +516,41 @@ internal sealed partial class BindingScope : IAsyncDisposable
                 if (Active) owner.Write(member, value);
             }
             catch (Exception error) { first = error; }
-            finally { Updating = false; }
-            if (_options.Mode == BindingMode.TwoWay)
-                try { RequestRefresh(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+            finally
+            {
+                Updating = false;
+                if (_options.Mode == BindingMode.TwoWay)
+                    try { RequestRefresh(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+                Scope._runtime.ExitInput(first);
+            }
+        }
+        protected override void Suspend()
+        {
+            Exception? first = null;
+            try { Detach(); } catch (Exception error) { first = error; }
+            try { _path?.UnsubscribeFrom(1); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
         protected override void Disconnect()
         {
             Exception? first = null;
             try { _path?.Dispose(); } catch (Exception error) { first = error; }
-            if (_inputConnected)
-                try { _target.Changed -= Push; } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            try { Detach(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             try { _target.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
         }
     }
-    private sealed class CommandBinding : IDisposable
+    private sealed class CommandBinding : PropertyConnection
     {
         private readonly BindingScope _scope; private readonly Path _path; private readonly ICommandTarget? _target; private object? _parameter;
         private readonly Path? _parameterPath;
         private readonly CommandBindingOptions _options;
         private Type? _parameterType;
-        private bool _disposed;
+        private Action? _invoke;
         internal CommandBinding(BindingScope scope, string path, ICommandTarget target, object? parameter)
             : this(scope, path, target, new CommandBindingOptions { Mode = parameter == null ? CommandParameterMode.None : CommandParameterMode.Constant, ConstantValue = parameter }) { }
         internal CommandBinding(BindingScope scope, string path, ICommandTarget? target, CommandBindingOptions options)
+            : base(scope, Array.Empty<string>(), BindingUpdateTiming.Immediate)
         {
             _scope = scope; _target = target; _options = options;
             try
@@ -527,11 +559,13 @@ internal sealed partial class BindingScope : IAsyncDisposable
                 _path = new Path(scope, path, true, true);
                 if (options.Mode == CommandParameterMode.SourcePath) _parameterPath = new Path(scope, options.ParameterPath, false);
                 else _parameter = options.ConstantValue;
-                var (vm, member) = _path.Resolve();
+                var (vm, member) = _path.Resolve(reconnect: true);
                 if (vm == null) throw new InvalidOperationException("Null command source.");
                 ValidateSignature(vm, member);
                 if (target == null) { _path.Dispose(); _parameterPath?.Dispose(); return; }
-                _path.Changed += Update; scope._runtime.CommandStateChanged += Update; target.Invoked += Invoke; Update();
+                _path.Changed += RequestRefresh;
+                Resume();
+                Refresh();
             }
             catch (Exception error)
             { try { Dispose(); } catch (Exception cleanup) { Exception? first = error; MvvmRuntime.Failure(ref first, cleanup); } throw; }
@@ -557,24 +591,29 @@ internal sealed partial class BindingScope : IAsyncDisposable
             }
             _parameterType = type;
         }
-        private IMvvmObject? _model;
-        private void Changed(object? sender, PropertyChangedEventArgs args) => Update();
-        private void Update()
+        protected override void ApplyCurrent()
         {
-            if (_disposed || _scope.Node.State is NodeState.Disposing or NodeState.Disposed) return;
-            var (vm, member) = _path.Resolve();
+            if (_target == null || _scope.Node.State is NodeState.Disposing or NodeState.Disposed) return;
+            var (vm, member) = _path.Resolve(reconnect: true);
+            if (!Active) return;
             if (vm == null) throw new InvalidOperationException("Null command source.");
-            if (!ReferenceEquals(_model, vm))
+            ValidateSignature(vm, member);
+            _target.SetEnabled(!_scope._runtime.IsRunning(vm, member) && vm.CanExecute(member));
+        }
+        protected override void Resume()
+        {
+            if (_target == null) return;
+            Action? current = null;
+            current = () =>
             {
-                ValidateSignature(vm, member);
-                if (_model != null) _model.PropertyChanged -= Changed;
-                _model = vm;
-                _model.PropertyChanged += Changed;
-            }
-            _target!.SetEnabled(!_scope._runtime.IsRunning(vm, member) && vm.CanExecute(member));
+                if (ReferenceEquals(_invoke, current)) Invoke();
+            };
+            _invoke = current;
+            _target.Invoked += current;
         }
         private void Invoke()
         {
+            if (!Active || Scope.Hidden) return;
             try
             {
                 var (vm, member) = _path.Resolve();
@@ -585,16 +624,24 @@ internal sealed partial class BindingScope : IAsyncDisposable
             }
             catch (Exception error) { _scope._runtime.Report(error, "MVVM command parameter"); throw; }
         }
-        public void Dispose()
+        protected override void Suspend()
         {
-            if (_disposed) return; _disposed = true;
-            if (_path != null) { _path.Changed -= Update; _path.Dispose(); }
-            _scope._runtime.CommandStateChanged -= Update;
-            _parameterPath?.Dispose(); if (_model != null) _model.PropertyChanged -= Changed;
-            if (_target != null) { _target.Invoked -= Invoke; _target.Dispose(); }
+            var invoke = _invoke;
+            _invoke = null;
+            _path?.UnsubscribeFrom(1);
+            if (_target != null && invoke != null) _target.Invoked -= invoke;
+        }
+        protected override void Disconnect()
+        {
+            Exception? first = null;
+            try { Suspend(); } catch (Exception error) { first = error; }
+            _path?.Dispose();
+            _parameterPath?.Dispose();
+            try { _target?.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
     }
-    private sealed class CollectionBinding : IDisposable
+    private sealed class CollectionBinding : IDisposable, ILifetimeBinding
     {
         private readonly BindingScope _scope; private readonly Path _path; private readonly ICollectionTarget _target; private readonly bool _oneTime;
         private IEnumerable? _items;
@@ -603,7 +650,8 @@ internal sealed partial class BindingScope : IAsyncDisposable
         { _scope = scope; _target = target; _oneTime = oneTime; try { _path = new Path(scope, path, !oneTime); _path.Changed += Reload; Reload(); } catch (Exception error) { try { Dispose(); } catch (Exception cleanup) { Exception? first = error; MvvmRuntime.Failure(ref first, cleanup); } throw; } }
         private void Reload()
         {
-            var items = _path.Read() as IEnumerable ?? throw new InvalidOperationException("Collection source is null or not enumerable.");
+            if (_disposed || _scope.Hidden) { _dirty = true; return; }
+            var items = _path.Read(true) as IEnumerable ?? throw new InvalidOperationException("Collection source is null or not enumerable.");
             if (ReferenceEquals(items, _items)) return;
             if (!_oneTime && items is not INotifyCollectionChanged) throw new InvalidOperationException("Dynamic collections require INotifyCollectionChanged.");
             if (!_oneTime && _items is INotifyCollectionChanged old) old.CollectionChanged -= Changed;
@@ -618,6 +666,8 @@ internal sealed partial class BindingScope : IAsyncDisposable
         }
         private void Changed(object? sender, NotifyCollectionChangedEventArgs e)
         {
+            if (_disposed || !ReferenceEquals(sender, _items)) return;
+            if (_scope.Hidden) { _dirty = true; return; }
             switch (e.Action)
             {
                 case NotifyCollectionChangedAction.Add: for (int i = 0; i < e.NewItems!.Count; i++) _target.Insert(e.NewStartingIndex + i, e.NewItems[i]!); break;
@@ -630,6 +680,27 @@ internal sealed partial class BindingScope : IAsyncDisposable
                 case NotifyCollectionChangedAction.Replace: for (int i = 0; i < e.OldItems!.Count; i++) _target.Remove(e.OldStartingIndex); for (int i = 0; i < e.NewItems!.Count; i++) _target.Insert(e.NewStartingIndex + i, e.NewItems[i]!); break;
                 case NotifyCollectionChangedAction.Reset: Rebuild(_items!); break;
             }
+        }
+        private bool _dirty;
+        public void Sleep()
+        {
+            if (_disposed || _oneTime) return;
+            _path.UnsubscribeFrom(1);
+            if (_items is INotifyCollectionChanged old) old.CollectionChanged -= Changed;
+            _items = null;
+            _dirty = true;
+        }
+        public void Wake()
+        {
+            Show();
+        }
+        public void Show()
+        {
+            if (_disposed || !_dirty || _scope.Hidden) return;
+            _dirty = false;
+            var previous = _items;
+            Reload();
+            if (_items != null && ReferenceEquals(previous, _items)) Rebuild(_items);
         }
         public void Dispose() { if (_disposed) return; _disposed = true; if (_path != null) { _path.Changed -= Reload; _path.Dispose(); } if (!_oneTime && _items is INotifyCollectionChanged collection) collection.CollectionChanged -= Changed; _items = null; if (_target is IAsyncDisposable asyncTarget) _scope.Observe(asyncTarget.DisposeAsync().AsTask()); else _target.Dispose(); }
     }

@@ -4,6 +4,7 @@ using EngineUI = global::UIFramework.Godot;
 using Godot;
 using UIFramework;
 using UIFramework.Mvvm;
+using UIFramework.Mvvm.Godot;
 using UIFramework.Godot;
 
 namespace HierarchyDemo;
@@ -167,6 +168,20 @@ public partial class DemoApp
         await OpenAsync("Shop");
         await ModalAsync(new ModalArgs("Shop", 0, 3));
         var detail = (ClientModalView)Modals.Current!;
+        var input = new LineEdit();
+        try
+        {
+            var draft = new ClientInventoryItemVm { Title = "Potion" };
+            using (detail.GetBinder().TwoWay(input, draft.AsSource().Title))
+            {
+                Pass(input.Text == "Potion", "text field reads initial value");
+                input.EmitSignal(LineEdit.SignalName.TextChanged, "Stone");
+                Pass(draft.Title == "Stone", "text field edits typed member");
+            }
+            input.EmitSignal(LineEdit.SignalName.TextChanged, "Detached");
+            Pass(draft.Title == "Stone", "text field disconnects");
+        }
+        finally { input.Free(); }
         var quantityPicker = detail.GetControl<SpinBox>("Center/Pages/Shop/Quantity");
         int wallet = Store.State.Gold;
         int total = Catalog.Items[0].Price * 2;

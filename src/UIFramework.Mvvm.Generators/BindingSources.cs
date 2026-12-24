@@ -133,6 +133,8 @@ public sealed partial class ControlAdapterGenerator
                 {
                     var leaf = value.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
                         SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
+                    if (!args && member is IPropertySymbol { SetMethod: { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } })
+                        getter += $", static (v, value) => v.@{member.Name} = value";
                     body.AppendLine($"    public {Qualified}PropertyRef<{owner}, {leaf}> @{member.Name} => _path.Property<{leaf}>({getter});");
                 }
             }

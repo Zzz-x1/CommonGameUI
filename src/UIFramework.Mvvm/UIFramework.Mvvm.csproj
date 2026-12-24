@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
   <ItemGroup><ProjectReference Include="../UIFramework.Core/UIFramework.Core.csproj" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="UIFramework.Mvvm.Tests" /></ItemGroup>
 </Project>

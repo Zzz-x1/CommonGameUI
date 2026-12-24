@@ -10,6 +10,8 @@ Projects do not construct, enable or dispose a Runtime. Core invokes the module 
 
 `Binder.Apply(target, source1, …, handler, timing)` accepts one to three `PropertyRef<TOwner, TValue>` inputs. The handler receives the target followed by typed values. The default is `EndOfFrame`. Use `Immediate` for synchronous updates. Dispose the returned handle to disconnect early. `Binder.Command(target, command, parameter)` uses an `ICommandTarget` and a generated `CommandRef<TVm>`. Engine extensions `Text`, `Visible` and `Value` forward to Apply. See [typed price display](../manual/mvvm.md).
 
+`Binder.TwoWay(target, source1, …, apply, subscribe[, commit], timing)` returns `IDisposable` and defaults to `Immediate`. Pass one to three generated properties. `apply` receives the control and each value. `subscribe` receives the control and an `Action<TEdit>` and returns an unsubscribe action. `commit` receives the current leaf owners in source order followed by the edit. Omit it only for a single writable member with matching edit and display types. String-based inputs retain their existing timing defaults. See [editing a price range](../manual/mvvm.md#editing-a-price-range).
+
 ## Runtime
 
 ```csharp
@@ -82,7 +84,7 @@ IDisposable Bind<T1, T2, T3, TResult>(this IUINode node, string path1, string pa
     BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame);
 ```
 
-Sources must support change notification. Arguments follow path order, and the result must be assignable to the target. Pause with any participating path, then resume with that same path for a single refresh. Disposing the binding or its node releases all subscriptions. Hiding or caching the window keeps them connected.
+Sources must support change notification. Arguments follow path order, and the result must be assignable to the target. Pause with any participating path, then resume with that same path for a single refresh. Disposing the binding or its node releases all subscriptions. A hidden window tracks changes. A cached window disconnects and reconnects on reopen.
 
 ## Two-way input from custom controls
 
@@ -108,9 +110,9 @@ IDisposable BindTwoWay<T1, T2, T3, TEdit>(this IUINode node, string path1, strin
 | Attribute | Purpose |
 |---|---|
 | `[ViewModel]` | Explicitly selects a class for weaving |
-| `[FieldNotify]` | Notifies after a successful setter changes the value |
+| `[FieldNotify]` | Notifies when the value changes, even if the setter throws after writing. The original error propagates |
 | `[FieldNotify(nameof(Gold))]` | Computed dependencies, including transitive dependencies |
-| `[Command(CanExecute = nameof(CanBuy))]` | Business method and availability condition |
+| `[Command(CanExecute = nameof(CanBuy))]` | Command with a public bool guard marked with `[FieldNotify]` |
 | `[Converter]` | Public static conversion function with one parameter |
 
 ```csharp

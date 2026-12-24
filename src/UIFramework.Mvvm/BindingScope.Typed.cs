@@ -1,68 +1,82 @@
-using System.ComponentModel;
+using System.Runtime.ExceptionServices;
 
 namespace UIFramework.Mvvm;
 
+public sealed partial class MvvmRuntime
+{
+    private sealed class ArgumentWatch
+    {
+        internal Action? Listeners;
+        internal Delegate[]? Snapshot;
+
+        internal void Replace()
+        {
+            if (Listeners != null) MvvmNotifications.Replace(Snapshot ??= Listeners.GetInvocationList());
+        }
+    }
+
+    private readonly Dictionary<WindowViewBase, ArgumentWatch> _arguments = new(ReferenceComparer.Instance);
+
+    internal void WatchArguments(WindowViewBase window, Action replace)
+    {
+        if (!_arguments.TryGetValue(window, out var watch))
+        {
+            watch = new ArgumentWatch();
+            _arguments.Add(window, watch);
+            window.ArgumentsCommitted += watch.Replace;
+        }
+        watch.Listeners += replace;
+        watch.Snapshot = null;
+    }
+
+    internal void UnwatchArguments(WindowViewBase window, Action replace)
+    {
+        var watch = _arguments[window];
+        watch.Listeners -= replace;
+        watch.Snapshot = null;
+        if (watch.Listeners != null) return;
+        window.ArgumentsCommitted -= watch.Replace;
+        _arguments.Remove(window);
+    }
+}
+
 internal sealed partial class BindingScope
 {
-    internal sealed class TypedConnection : PropertyConnection
+    internal sealed partial class TypedConnection : PropertyConnection
     {
-        private sealed class Watch
+        private struct Watch
         {
-            internal readonly IMvvmObject Model;
-            internal readonly List<(string Name, bool Branch, Func<TypedConnection?, object?> Owner)> Members = new();
-            private readonly TypedConnection _binding;
-            private bool _connected = true;
-
-            internal Watch(TypedConnection binding, IMvvmObject model)
-            {
-                _binding = binding;
-                Model = model;
-                model.PropertyChanged += Changed;
-            }
-
-            private void Changed(object? sender, PropertyChangedEventArgs args)
-            {
-                if (!_connected) return;
-                bool changed = _binding._command != null && _binding._model == Model;
-                bool branch = false;
-                foreach (var member in Members)
-                {
-                    if (!string.IsNullOrEmpty(args.PropertyName) && member.Name != args.PropertyName) continue;
-                    changed = true;
-                    branch |= member.Branch;
-                }
-                if (branch) _binding.Replace();
-                else if (changed) _binding.RequestRefresh();
-            }
-
-            internal bool StillUsed()
-            {
-                foreach (var member in Members)
-                    if (ReferenceEquals(member.Owner(null), Model)) return true;
-                return false;
-            }
-
-            internal void Remove()
-            {
-                _connected = false;
-                Model.PropertyChanged -= Changed;
-            }
+            internal IMvvmObject Model;
+            internal string Name;
+            internal Func<TypedConnection?, object?> Resolve;
+            internal int Edge;
+            internal bool Used;
+            internal bool Branch;
         }
 
         private readonly Action<TypedConnection> _apply;
         private readonly List<Watch> _models = new();
         private readonly List<object> _roots = new();
         private readonly ICommandTarget? _command;
-        private IMvvmObject? _model;
+        private readonly Action _replace;
+        private readonly Action _refresh;
+        private Action? _invoke;
         private Func<TypedConnection?, object?>? _commandOwner;
         private object? _parameter;
         private WindowViewBase? _opening;
         private bool _rendered;
-        internal bool Ready { get; private set; }
+        private bool _ready;
+        internal bool Ready
+        {
+            get => _ready && Active;
+            private set => _ready = value;
+        }
 
         internal TypedConnection(BindingScope scope, string[] names, BindingUpdateTiming timing,
             Action<TypedConnection> apply, ICommandTarget? command) : base(scope, names, timing)
         {
+            _replace = Replace;
+            _refresh = RequestRefresh;
             _apply = apply;
             _command = command;
         }
@@ -84,36 +98,43 @@ internal sealed partial class BindingScope
             if (Disposed) return;
             if (_opening != null) _opening.ArgumentsCommitted -= StartAfterOpen;
             _opening = null;
-            if (_command != null)
-            {
-                _command.Invoked += Invoke;
-                Scope._runtime.CommandStateChanged += RequestRefresh;
-            }
+            Resume();
             Refresh();
+        }
+
+        protected override void Resume()
+        {
+            if (_command == null || _invoke != null) return;
+            Action? current = null;
+            current = () =>
+            {
+                if (ReferenceEquals(current, _invoke)) Invoke();
+            };
+            _invoke = current;
+            _command.Invoked += current;
+        }
+
+        private void RemoveAt(int index)
+        {
+            var edge = _models[index].Edge;
+            _models.RemoveAt(index);
+            Scope._runtime.Unsubscribe(edge);
         }
 
         private void Replace()
         {
-            if (!Active) return;
+            if (Disposed || Scope.Dormant) return;
             Scope.Node.Context.Host.VerifyAccess();
-            if (!_rendered && !Updating)
+            MvvmNotifications.Touch(Scope._runtime);
+            // Drop obsolete edges now, including when presentation is paused.
+            for (int i = _models.Count - 1; i >= 0; i--)
             {
-                CancelPending();
-                Refresh();
-                return;
+                var watch = _models[i];
+                if (!ReferenceEquals(watch.Resolve(null), watch.Model) && !Disposed)
+                    RemoveAt(i);
+                if (Disposed) return;
             }
-            // A detached branch must not deliver an old callback after A -> B -> A.
-            // Keep shared owners that are still reached through another input.
-            if (Timing == BindingUpdateTiming.EndOfFrame && !Updating)
-            {
-                for (int i = _models.Count - 1; i >= 0; i--)
-                {
-                    if (_models[i].StillUsed()) continue;
-                    _models[i].Remove();
-                    _models.RemoveAt(i);
-                }
-            }
-            RequestRefresh();
+            Request(!_rendered || Timing == BindingUpdateTiming.Immediate);
         }
 
         internal void WatchRoot(IReplaceableSource root, bool available)
@@ -135,20 +156,28 @@ internal sealed partial class BindingScope
         {
             if (!Tracks(window))
             {
-                window.ArgumentsCommitted += Replace;
+                Scope._runtime.WatchArguments(window, _replace);
                 _roots.Add(window);
             }
             if (!window.HasCommittedArguments) Ready = false;
             return window.HasCommittedArguments;
         }
 
-        private Watch Observe(IMvvmObject model)
+        private void Observe(IMvvmObject model, string name, Func<TypedConnection?, object?> resolve, bool branch)
         {
-            foreach (var watch in _models)
-                if (ReferenceEquals(watch.Model, model)) return watch;
-            var added = new Watch(this, model);
-            _models.Add(added);
-            return added;
+            if (!Active) return;
+            for (int i = 0; i < _models.Count; i++)
+            {
+                var watch = _models[i];
+                if (!ReferenceEquals(watch.Model, model) || watch.Name != name ||
+                    watch.Branch != branch || watch.Resolve != resolve) continue;
+                watch.Used = true;
+                _models[i] = watch;
+                return;
+            }
+            int edge = Scope._runtime.Subscribe(model, name, branch ? _replace : _refresh);
+            if (!Active) Scope._runtime.Unsubscribe(edge);
+            else _models.Add(new Watch { Model = model, Name = name, Resolve = resolve, Edge = edge, Used = true, Branch = branch });
         }
 
         internal void WatchProperty(object owner, string name, Type type,
@@ -159,23 +188,24 @@ internal sealed partial class BindingScope
             var member = Scope._runtime.Plans.Member(model, name, MvvmMemberKind.Property);
             if (!member.Observable) throw new InvalidOperationException("Reactive binding requires FieldNotify: " + name);
             if (member.Type != type) throw new InvalidCastException("Binding type mismatch: " + name);
-            Observe(model).Members.Add((name, branch, resolve));
+            Observe(model, name, resolve, branch);
         }
 
         internal void UpdateCommand(object? owner, string name, object? parameter, Func<TypedConnection?, object?> resolve)
         {
-            _model = owner as IMvvmObject ?? throw new InvalidOperationException("Missing woven command source.");
-            var member = Scope._runtime.Plans.Member(_model, name, MvvmMemberKind.Command);
+            var model = owner as IMvvmObject ?? throw new InvalidOperationException("Missing woven command source.");
+            var member = Scope._runtime.Plans.Member(model, name, MvvmMemberKind.Command);
             CommandParameters.Validate(member.Type, parameter);
             _parameter = parameter;
             _commandOwner = resolve;
-            Observe(_model).Members.Add((name, false, resolve));
-            _command!.SetEnabled(!Scope._runtime.IsRunning(_model, name) && _model.CanExecute(name));
+            Observe(model, name, resolve, false);
+            if (member.CanExecute != null) Observe(model, member.CanExecute, resolve, false);
+            _command!.SetEnabled(!Scope._runtime.IsRunning(model, name) && model.CanExecute(name));
         }
 
         private void Invoke()
         {
-            if (!Active) return;
+            if (!Active || Scope.Hidden) return;
             Scope.Node.Context.Host.VerifyAccess();
             var name = SourcePaths[0];
             try
@@ -197,43 +227,57 @@ internal sealed partial class BindingScope
         protected override void ApplyCurrent()
         {
             Ready = true;
-            _model = null;
-            foreach (var watch in _models)
-                watch.Members.Clear();
+            for (int i = 0; i < _models.Count; i++)
+            {
+                var watch = _models[i];
+                watch.Used = false;
+                _models[i] = watch;
+            }
             try
             {
                 _apply(this);
-                if (!Ready) _command?.SetEnabled(false);
+                if (!Ready && Active) _command?.SetEnabled(false);
                 _rendered |= Ready;
             }
             finally
             {
                 for (int i = _models.Count - 1; i >= 0; i--)
                 {
-                    if (_models[i].Members.Count != 0) continue;
-                    _models[i].Remove();
-                    _models.RemoveAt(i);
+                    if (!_models[i].Used) RemoveAt(i);
                 }
             }
         }
 
-        protected override void Disconnect()
+        protected override void Suspend()
         {
             if (_opening != null) _opening.ArgumentsCommitted -= StartAfterOpen;
-            _model = null;
+            _opening = null;
+            _commandOwner = null;
+            _rendered = false;
+            Ready = false;
             foreach (var root in _roots)
             {
-                if (root is WindowViewBase window) window.ArgumentsCommitted -= Replace;
+                if (root is WindowViewBase window) Scope._runtime.UnwatchArguments(window, _replace);
                 else ((IReplaceableSource)root).Changed -= Replace;
             }
-            foreach (var watch in _models)
-                watch.Remove();
-            if (_command != null)
-            {
-                Scope._runtime.CommandStateChanged -= RequestRefresh;
-                _command.Invoked -= Invoke;
-                _command.Dispose();
-            }
+            _roots.Clear();
+            Exception? first = null;
+            while (_models.Count > 0)
+                try { RemoveAt(_models.Count - 1); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            var invoke = _invoke;
+            _invoke = null;
+            if (_command != null && invoke != null)
+                try { _command.Invoked -= invoke; } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            try { DisconnectInput(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+        }
+
+        protected override void Disconnect()
+        {
+            Exception? first = null;
+            try { Suspend(); } catch (Exception error) { first = error; }
+            try { _command?.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
     }
 

@@ -80,12 +80,63 @@ public class WeaverTests
     [InlineData("[ViewModel] public class Vm { [Command] public void Buy(ref int id) {} }")]
     public void UnsupportedContractsFailTheBuild(string source)
     { using var module = Compile(source); var weaver = Weaver(module, out var runtime); using (runtime) Assert.Throws<InvalidOperationException>(() => weaver.Process()); }
+    [Fact]
+    public void CommandRejectsAnUnobservableCondition()
+    {
+        using var module = Compile("""
+            [ViewModel] public class Shop
+            {
+                [FieldNotify] public int Gold { get; set; }
+                public bool CanBuy => Gold > 10;
+                [Command(CanExecute = nameof(CanBuy))] public void Buy() { }
+            }
+            """);
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => weaver.Process());
+            Assert.Contains("FieldNotify", error.Message);
+            Assert.Contains("CanBuy", error.Message);
+            Assert.Contains("Shop::Buy", error.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData("[FieldNotify] public override int Value { get => base.Value; set => base.Value = value; }")]
+    [InlineData("public new int Value { get; set; }")]
+    [InlineData("public override int Value { get => base.Value; set => base.Value = value; }")]
+    [InlineData("[FieldNotify] public new int Value { get; set; }")]
+    public void InheritedNotificationCannotBeRedirectedToAnotherProperty(string declaration)
+    {
+        using var module = Compile($$"""
+            [ViewModel] public class BaseVm
+            {
+                [FieldNotify] public virtual int Value { get; set; }
+            }
+            [ViewModel] public class DerivedVm : BaseVm
+            {
+                [FieldNotify] public int Other { get; set; }
+                {{declaration}}
+            }
+            """);
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => weaver.Process());
+            Assert.Contains("FieldNotify", error.Message);
+            Assert.Contains("DerivedVm::Value", error.Message);
+        }
+    }
+
     [Fact] public void RepeatedWeavingPreservesPortableSymbolsAndAbstractBase()
     {
         using var module = Compile("[ViewModel] public abstract class Base { [FieldNotify] public int Gold { get; set; } } [ViewModel] public class Vm : Base { [FieldNotify(nameof(Gold))] public bool Rich => Gold > 10; }");
         var weaver = Weaver(module, out var runtime); using (runtime)
         {
             Assert.Equal(2, weaver.Process()); Assert.Equal(0, weaver.Process());
+            var setter = module.GetType("Base").Properties.Single(p => p.Name == "Gold").SetMethod;
+            Assert.DoesNotContain(setter.Body.Instructions, instruction =>
+                instruction.Operand is MethodReference { Name: "NotifyChanged" });
             var original = module.Types.Single(t => t.Name == "Base").Methods.Single(m => m.Name == "__mvvmOriginal_set_Gold"); Assert.NotEmpty(original.DebugInformation.SequencePoints);
             using var pe = new MemoryStream(); using var pdb = new MemoryStream(); module.Write(pe, new WriterParameters { WriteSymbols = true, SymbolStream = pdb, SymbolWriterProvider = new PortablePdbWriterProvider() }); pe.Position = pdb.Position = 0;
             using var reread = ModuleDefinition.ReadModule(pe, new ReaderParameters { ReadSymbols = true, SymbolStream = pdb, SymbolReaderProvider = new PortablePdbReaderProvider() });

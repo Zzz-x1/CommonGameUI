@@ -26,6 +26,55 @@ namespace UIFramework.Mvvm.Unity
             return binder.Apply(slider, value, static (target, amount) => target.SetValueWithoutNotify(amount), timing);
         }
 
+        public static IDisposable TwoWay<T>(this Binder binder, Slider slider, PropertyRef<T, float> value,
+            BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+        {
+            return binder.TwoWay(slider, value, Display, Subscribe, timing);
+        }
+
+        public static IDisposable TwoWay<T>(this Binder binder, Slider slider, PropertyRef<T, float> value,
+            Action<T, float> commit, BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+        {
+            return binder.TwoWay(slider, value, Display, Subscribe, commit, timing);
+        }
+
+        public static IDisposable Command<T>(this Binder binder, Button button, CommandRef<T> command,
+            object parameter = null) where T : class
+        {
+            return binder.Command(ButtonAdapter.CreateClick(button), command, parameter);
+        }
+
+        public static IDisposable TwoWay<T>(this Binder binder, Toggle toggle, PropertyRef<T, bool> value,
+            BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+        {
+            return binder.TwoWay(toggle, value, static (control, on) => control.SetIsOnWithoutNotify(on),
+                static (control, edit) => Listen(control.onValueChanged, edit), timing);
+        }
+
+        public static IDisposable TwoWay<T>(this Binder binder, InputField input, PropertyRef<T, string> value,
+            BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+        {
+            return binder.TwoWay(input, value, static (control, text) => control.SetTextWithoutNotify(text),
+                static (control, edit) => Listen(control.onValueChanged, edit), timing);
+        }
+
+        private static void Display(Slider slider, float value)
+        {
+            slider.SetValueWithoutNotify(value);
+        }
+
+        private static Action Subscribe(Slider slider, Action<float> edit)
+        {
+            return Listen(slider.onValueChanged, edit);
+        }
+
+        private static Action Listen<T>(UnityEvent<T> changed, Action<T> edit)
+        {
+            UnityAction<T> listener = edit.Invoke;
+            changed.AddListener(listener);
+            return () => changed.RemoveListener(listener);
+        }
+
         public static IBindingTarget Property(Component component, string member, BindingMode mode = BindingMode.OneWay) =>
             BindingTargetRegistry.Find(component.GetType(), member).CreateTarget(component, mode);
     }

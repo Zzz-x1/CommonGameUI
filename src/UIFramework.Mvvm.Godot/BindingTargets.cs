@@ -23,6 +23,69 @@ public static class BindingTargets
         return binder.Apply(slider, value, static (target, amount) => target.SetValueNoSignal(amount), timing);
     }
 
+    public static IDisposable TwoWay<T>(this Binder binder, GodotRange slider, PropertyRef<T, float> value,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(slider, value, RangeAdapterDefinition.WriteValue, Subscribe, timing);
+    }
+
+    public static IDisposable TwoWay<T>(this Binder binder, GodotRange slider, PropertyRef<T, float> value,
+        Action<T, float> commit, BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(slider, value, RangeAdapterDefinition.WriteValue, Subscribe, commit, timing);
+    }
+
+    public static IDisposable Command<T>(this Binder binder, BaseButton button, CommandRef<T> command,
+        object? parameter = null) where T : class
+    {
+        return binder.Command(BaseButtonAdapterDefinition.CreateClick(button), command, parameter);
+    }
+
+    public static IDisposable TwoWay<T>(this Binder binder, BaseButton toggle, PropertyRef<T, bool> value,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(toggle, value, static (control, pressed) => control.SetPressedNoSignal(pressed),
+            static (control, edit) =>
+            {
+                BaseButton.ToggledEventHandler listener = edit.Invoke;
+                control.Toggled += listener;
+                return () =>
+                {
+                    if (GodotObject.IsInstanceValid(control)) control.Toggled -= listener;
+                };
+            }, timing);
+    }
+
+    public static IDisposable TwoWay<T>(this Binder binder, LineEdit input, PropertyRef<T, string> value,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate) where T : class
+    {
+        return binder.TwoWay(input, value, static (control, text) =>
+        {
+            if (control.Text != text) control.Text = text;
+        }, static (control, edit) =>
+        {
+            LineEdit.TextChangedEventHandler listener = edit.Invoke;
+            control.TextChanged += listener;
+            return () =>
+            {
+                if (GodotObject.IsInstanceValid(control)) control.TextChanged -= listener;
+            };
+        }, timing);
+    }
+
+    private static Action Subscribe(GodotRange slider, Action<float> edit)
+    {
+        void Changed(double value)
+        {
+            edit((float)value);
+        }
+        slider.ValueChanged += Changed;
+        return () =>
+        {
+            if (GodotObject.IsInstanceValid(slider)) slider.ValueChanged -= Changed;
+        };
+    }
+
     public static IBindingTarget Property(Control control, string member, BindingMode mode = BindingMode.OneWay) =>
         BindingTargetRegistry.Find(control.GetType(), member).CreateTarget(control, mode);
 }

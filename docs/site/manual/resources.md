@@ -67,7 +67,7 @@ await ui.ClearCacheAsync();
 - Panel Close、Stack Pop／PopTo、Modal Close／CloseTo 共用策略。每个容器、每种注册类型只保留最后关闭的一个实例，不跨容器复用。
 - 缓存退出 TryGet、History 和 Current，但仍是原容器拥有的子节点。`IsCached` 对整个子树为 true，窗口不可见、不可交互；隐藏项仍属于已打开窗口。
 - 重开更新参数并执行入场，不重复初始化。`LifecycleContext.IsCacheReuse` 为 true，`IsFirstEnter` 为 false。内部 Tab、历史、VM 与绑定均保留。
-- 缓存期间绑定、集合和已有命令继续工作。关闭不取消 Lifetime；仅显示时运行的任务或动画由退出／失活回调停止。最终销毁才解除绑定、取消任务并释放 VM 和资源。
+- 缓存期间解除 MVVM 监听和输入。重开时响应式绑定读取最新值，动态集合重新构建。已启动命令仍受观察。关闭不取消 Lifetime；仅显示时运行的任务或动画由退出／失活回调停止。最终销毁才解除绑定、取消任务并释放 VM 和资源。
 - Dialog 每次打开有独立结果会话；关闭未回答的会话取消等待。Modal 遮罩按原规则释放，不随窗口缓存。
 - ClearCache 不关闭当前或隐藏窗口。父节点、Context、引擎绑定对象销毁时也释放缓存。重开准备失败或取消时销毁该实例，传播原始错误。
 
