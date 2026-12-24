@@ -10,6 +10,7 @@ namespace StarCourt.UnityDemo
     {
         [JsonProperty(Required = Required.Always)] public int Gold = 12000;
         [JsonProperty(Required = Required.Always)] public int Materials = 24;
+        [JsonProperty] public bool[] Favorites = new bool[8];
         [JsonProperty(Required = Required.Always)] public int[] Inventory = Enumerable.Repeat(2, 8).ToArray();
         [JsonProperty(Required = Required.Always)] public int[] Levels = Enumerable.Repeat(12, 6).ToArray();
         [JsonProperty(Required = Required.Always)] public int[] Equipment = Enumerable.Repeat(-1, 6).ToArray();
@@ -37,6 +38,7 @@ namespace StarCourt.UnityDemo
         private static void Validate(PlayerState s)
         {
             if (s == null || s.Gold < 0 || s.Materials < 0 || s.Purchases < 0 || s.Quality < 0 || s.Quality > 2
+                || s.Favorites == null || s.Favorites.Length != Items.Length
                 || s.Inventory == null || s.Inventory.Length != 8 || s.Inventory.Any(i => i < 0)
                 || s.Levels == null || s.Levels.Length != 6 || s.Levels.Any(i => i < 1)
                 || s.Equipment == null || s.Equipment.Length != 6 || s.Equipment.Any(i => i < -1 || i >= 8)

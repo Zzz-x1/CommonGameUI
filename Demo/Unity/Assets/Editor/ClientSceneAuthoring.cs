@@ -63,6 +63,7 @@ namespace StarCourt.UnityDemo.Editor
                 importer.textureType = TextureImporterType.Sprite; importer.spriteImportMode = SpriteImportMode.Single;
                 importer.alphaIsTransparency = true; importer.mipmapEnabled = false; importer.maxTextureSize = 2048; importer.SaveAndReimport();
             }
+            MvvmRowAuthoring.Build();
             Save("Login", Login()); Save("Lobby", Lobby()); Save("Inventory", Inventory()); Save("Characters", Characters());
             Save("Item", Item()); Save("Hero", Hero()); Save("Shop", Shop()); Save("Team", Team()); Save("Quests", Quests());
             Save("Settings", Settings()); Save("Graphics", Graphics()); Save("Confirm", Confirm()); Save("Purchase", Purchase());
@@ -207,13 +208,38 @@ namespace StarCourt.UnityDemo.Editor
             Curve(clip, "Entries", typeof(CanvasGroup), "m_Alpha", 0, 0, .8f, 0, 1.6f, 1);
             AddPlayer(root, clip, "LobbyExit"); return root;
         }
+        internal static GameObject CreateItemCard()
+        {
+            if (!_font) _font = AssetDatabase.LoadAssetAtPath<Font>("Assets/Fonts/NotoSansSC.otf");
+            return Button("InventoryRow", null, "", 0, 0, 340, 195).gameObject;
+        }
+
+        private static void ItemGrid(RectTransform viewport)
+        {
+            viewport.gameObject.AddComponent<Image>().color = Color.clear;
+            viewport.gameObject.AddComponent<RectMask2D>();
+            var scroll = viewport.gameObject.AddComponent<ScrollRect>();
+            scroll.viewport = viewport;
+            scroll.content = Rect("Content", viewport, 0, 0, 0, 415);
+            scroll.content.anchorMax = Vector2.one;
+            scroll.horizontal = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 48;
+            var list = viewport.gameObject.AddComponent<ListView>();
+            list.RowPrefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Resources/MVVM/InventoryRow.prefab").GetComponent<RectTransform>();
+            list.Lanes = 4;
+            list.CellSize = new Vector2(340, 195);
+            list.Spacing = new Vector2(30, 25);
+        }
+
         private static RectTransform Inventory()
         {
             var root = Page("Inventory", "旅途背包"); var tabs = Rect("Tabs", root, 60, 102, 1480, 60);
             Button("装备", tabs, "装备", 0, 0, 220, 52); Button("材料", tabs, "材料", 240, 0, 220, 52);
+            Button("Favorites", tabs, "只看收藏", 480, 0, 220, 52);
             var pages = Rect("Pages", root, 60, 175, 1480, 510);
             var equipment = Stretch("装备", pages); var materials = Stretch("材料", pages);
-            for (int i = 0; i < 8; i++) Button("C" + i, equipment, "", i % 4 * 370, i / 4 * 220, 340, 195);
+            ItemGrid(equipment);
             Label("Text", materials, "", 45, 30, 1300, 340, 34); return root;
         }
         private static RectTransform Characters()
@@ -231,7 +257,10 @@ namespace StarCourt.UnityDemo.Editor
         {
             var root = Page("Item", "装备详情"); var panel = Box("Panel", root, 200, 140, 1200, 480, new Color(.9f, .91f, .85f));
             Label("Title", panel, "", 55, 35, 1090, 60, 38); Label("Text", panel, "", 55, 120, 1090, 210, 32);
-            Button("Compare", panel, "加入对比", 55, 365, 480, 65); Button("Back", panel, "返回背包", 610, 365, 535, 65); return root;
+            Button("Compare", panel, "加入对比", 55, 365, 340, 65);
+            Button("Favorite", panel, "收藏", 425, 365, 340, 65);
+            Button("Back", panel, "返回背包", 795, 365, 350, 65);
+            return root;
         }
         private static RectTransform Hero()
         {
@@ -246,7 +275,7 @@ namespace StarCourt.UnityDemo.Editor
         private static RectTransform Shop()
         {
             var root = Page("Shop", "星庭工坊"); var cards = Rect("Cards", root, 60, 115, 1480, 520);
-            for (int i = 0; i < 8; i++) Button("C" + i, cards, "", i % 4 * 370, i / 4 * 230, 340, 200);
+            ItemGrid(cards);
             return root;
         }
         private static RectTransform Team()

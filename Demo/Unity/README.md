@@ -102,7 +102,7 @@ Resources/UI 保存业务 Prefab；ClientRoot 用于隔离测试。ClientSceneAu
 
 容器挂载：客户端保留场景中显式配置的内容区和绘制层序。简单全区域容器可用 `await ui.Root.CreateContainerAsync<PanelContainerNode>("Windows")` 自动创建挂载；完整示例见 `docs/examples` 两端入门工程。
 
-Unity MVVM：窗口不再维护 ViewModels 列表。全局 SO VM 放入 GlobalViewModelCatalog，目录资产保存到 Resources/UIFramework/Mvvm；绑定行只保存来源字符串，例如 Player.Wallet。客户端商品条目仍使用自动注入的 Item 和父来源映射，不需要 Creation。全局目录、Context 隔离和编辑器预览示例分别见 MvvmNativeTests、MvvmEditorVerification 与用户指南。
+Unity MVVM：窗口不再维护 ViewModels 列表。全局 SO VM 放入 GlobalViewModelCatalog，目录资产保存到 Resources/UIFramework/Mvvm；绑定行只保存来源字符串，例如 Player.Wallet。背包和商店共用物品卡预制体，各自提供查看和购买操作。全局目录、Context 隔离和编辑器预览示例分别见 MvvmNativeTests、MvvmEditorVerification 与用户指南。
 
 
 全局 SO VM：ClientPlayerVm 继承 GlobalViewModel，通过 Resources/UIFramework/Mvvm/Client.asset 登记。首次获取时 OnInitialize 订阅本地玩家存档变化，Context 释放时 OnDisposeAsync 解除订阅；窗口关闭或缓存不释放玩家状态。独立详情、购买与列表条目继续使用普通 C# VM。缺少目录时可在编辑器执行 ClientSceneAuthoring.PrepareGlobalViewModels，不在运行时补建目录。
@@ -112,3 +112,11 @@ Panel、Stack、Modal 默认 Single，重复打开复用当前实例；再次打
 等待本次窗口关闭：打开返回后调用 `await window.WaitForCloseAsync(token)`。返回或关闭完成（包括进入缓存）后继续，隐藏／覆盖不结束等待；取消等待不关闭窗口。
 
 物品详情通过 `vm.AsSource()` 生成的成员绑定标题和说明。打开背包并选择另一件物品，可检查详情是否随当前数据更新。
+
+### 背包和商店列表
+
+打开背包，点击装备，在详情中点「收藏」并返回。选择「只看收藏」后再次打开这件装备，取消收藏再返回，列表会移除该卡片。「显示全部」恢复完整背包。商店使用同一张卡片，点击打开购买窗口，金币不足的商品会变暗。
+
+在 `UI/Inventory` 的 `Pages/装备` 或 `UI/Shop` 的 `Cards` 上查看 `ScrollRect` 和 `ListView`。指定独立的 Content 子节点和物品卡根 `RectTransform`，使用 `RectMask2D` 裁切视口。示例每行 4 格，格子为 340 × 195，前后各缓冲 1 行。横向滚动时 Lanes 表示行数。Budget 限制每次新建的卡片数。
+
+`GetBinder().Items` 按物品 ID 连接集合。`ViewBindings.SetupItem` 只在创建卡片时连接文字和选择命令。列表复用会取消尚未完成的按下动作，点击和键盘提交使用原生事件。项目按需使用 `TryGetItemView` 查询已就绪的行和绑定代次，等待图标后应核对行和代次。需要主动定位时使用 `await list.ScrollToAsync(id)`，筛选后找不到物品会返回 `false`。Play Mode 的 `InventoryScrollAndRecycledPress` 用 1,000 件装备验证原生滚动和过期点击。

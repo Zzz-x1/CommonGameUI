@@ -173,7 +173,7 @@ namespace StarCourt.UnityDemo.Tests
         {
             await ClickAndWait(_app.Pages.Current, "Panel/Enter"); var home = _app.Home;
             Assert.That(_app.Pages.Current, Is.SameAs(home));
-            await Route("Shop"); await ClickAndWait(_app.Pages.Current, "Cards/C0");
+            await Route("Shop"); await Click(Card(_app.Pages.Current, "Cards", 0)); await _app.WhenIdleAsync();
             var purchase = _app.Modals.Current;
             int gold = _app.Store.State.Gold;
             int owned = _app.Store.State.Inventory[0];
@@ -226,13 +226,125 @@ namespace StarCourt.UnityDemo.Tests
             Assert.That(saved.Gold, Is.EqualTo(_app.Store.State.Gold)); Assert.That(saved.Inventory[0], Is.EqualTo(owned + 2)); Assert.That(saved.QuestClaimed, Is.True);
             await Route("Home"); Assert.That(_app.Pages.Current, Is.SameAs(home));
         }
+        private static Button Card(IUINode page, string path, int id)
+        {
+            var list = page.GetControl<ListView>(path);
+            Assert.That(list.TryGetItemView(id, out var row), Is.True);
+            return row.GetRoot().GetComponent<Button>();
+        }
+
+        [UnityTest]
+        public IEnumerator InventoryScrollAndRecycledPress()
+        {
+            return Await(CheckInventoryScroll());
+        }
+
+        private async Task CheckInventoryScroll()
+        {
+            await _app.EnterAsync();
+            await Route("Inventory");
+            var page = (InventoryView)_app.Pages.Current;
+            var list = page.GetControl<ListView>("Pages/装备");
+            var scroll = list.GetComponent<ScrollRect>();
+            var items = page.GetViewModel<ClientInventoryVm>("Inventory").Items;
+            int clicks = 0;
+            Func<Task> count = () =>
+            {
+                clicks++;
+                return Task.CompletedTask;
+            };
+            for (int i = items.Count; i < 1000; i++)
+                items.Add(new ClientInventoryItemVm { Id = i, Text = "装备 " + i, Open = count });
+            await Frame();
+            Assert.That(list.TryGetItemView(999, out _), Is.False);
+            Assert.That(scroll.content.childCount, Is.LessThan(32));
+            Assert.That(scroll.content.rect.height, Is.GreaterThan(scroll.viewport.rect.height));
+
+            scroll.verticalNormalizedPosition = 0;
+            await Frame();
+            await Frame();
+            Assert.That(list.TryGetItemView(0, out _), Is.False);
+            Assert.That(list.TryGetItemView(999, out var last), Is.True);
+            Assert.That(last.GetControl<Text>("Text").text, Is.EqualTo("装备 999"));
+            Assert.That(last.GetRoot().rect.size, Is.EqualTo(new Vector2(340, 195)));
+            var visible = new List<int>();
+            list.ForEachVisibleItem((row, index) => visible.Add(index));
+            Assert.That(visible, Does.Contain(999));
+            Assert.That(visible.Count, Is.LessThan(scroll.content.childCount));
+            Assert.That(await list.ScrollToAsync(400), Is.True);
+            Assert.That(list.TryGetItemView(400, out _), Is.True);
+            Assert.That(await list.ScrollToAsync(1001), Is.False);
+            list.ScrollToTop();
+            await Frame();
+            Assert.That(scroll.content.anchoredPosition.y, Is.EqualTo(0).Within(.1f));
+
+            Assert.That(list.TryGetItemView(0, out var old, out long version), Is.True);
+            var button = old.GetRoot().GetComponent<Button>();
+            var press = new PointerEventData(_app.Events) { eligibleForClick = true };
+            ExecuteEvents.Execute(button.gameObject, press, ExecuteEvents.pointerDownHandler);
+            var first = items[0];
+            first.Open = count;
+            items[0] = new ClientInventoryItemVm { Id = 1000, Text = "B", Open = count };
+            await Frame();
+            Assert.That(list.TryGetItemView(1000, out var middle), Is.True);
+            Assert.That(middle, Is.SameAs(old));
+            items[0] = first;
+            await Frame();
+            Assert.That(list.TryGetItemView(0, out var current, out long next), Is.True);
+            Assert.That(current, Is.SameAs(old));
+            Assert.That(next, Is.Not.EqualTo(version));
+            ExecuteEvents.Execute(button.gameObject, press, ExecuteEvents.pointerUpHandler);
+            ExecuteEvents.Execute(button.gameObject, press, ExecuteEvents.pointerClickHandler);
+            Assert.That(clicks, Is.Zero);
+            await Click(button);
+            Assert.That(clicks, Is.EqualTo(1));
+            list.ScrollToBottom();
+            await Frame();
+            Assert.That(list.TryGetItemView(999, out _), Is.True);
+        }
+
+        [UnityTest]
+        public IEnumerator UnfavoriteInDetailsRemovesFilteredCardOnReturn()
+        {
+            return Await(CheckFavorites());
+        }
+
+        private async Task CheckFavorites()
+        {
+            await _app.EnterAsync();
+            await Route("Inventory");
+            var inventory = _app.Pages.Current;
+            var list = inventory.GetControl<ListView>("Pages/装备");
+            await Click(Card(inventory, "Pages/装备", 1));
+            await _app.WhenIdleAsync();
+            await ClickAndWait(_app.Pages.Current, "Panel/Favorite");
+            await ClickAndWait(_app.Pages.Current, "Panel/Back");
+            await ClickAndWait(inventory, "Tabs/Favorites");
+            await Frame();
+            Assert.That(list.TryGetItemView(0, out _), Is.False);
+            await Click(Card(inventory, "Pages/装备", 1));
+            await _app.WhenIdleAsync();
+            await ClickAndWait(_app.Pages.Current, "Panel/Favorite");
+            await ClickAndWait(_app.Pages.Current, "Panel/Back");
+            await Frame();
+            Assert.That(_app.Pages.Current, Is.SameAs(inventory));
+            Assert.That(list.TryGetItemView(1, out _), Is.False);
+            Assert.That(await list.ScrollToAsync(1), Is.False);
+            await ClickAndWait(inventory, "Tabs/Favorites");
+            await Frame();
+            Assert.That(list.TryGetItemView(1, out _), Is.True);
+        }
+
         [UnityTest] public IEnumerator TabsComparisonSettingsAndTeamRestrictions() => Await(ContainersFlow());
         private async Task ContainersFlow()
         {
             await ClickAndWait(_app.Pages.Current, "Panel/Enter"); await Route("Inventory");
             var inventory = (InventoryView)_app.Pages.Current;
             await ClickAndWait(inventory, "Tabs/材料"); Assert.That(inventory.Tabs.CurrentName, Is.EqualTo("材料"));
-            await ClickAndWait(inventory, "Tabs/装备"); await ClickAndWait(inventory, "Pages/装备/InventoryRow0"); var item = _app.Pages.Current;
+            await ClickAndWait(inventory, "Tabs/装备");
+            await Click(Card(inventory, "Pages/装备", 0));
+            await _app.WhenIdleAsync();
+            var item = _app.Pages.Current;
             await ClickAndWait(item, "Panel/Compare"); await ClickAndWait(item, "Panel/Compare");
             Assert.That(_app.Windows.Children.Count, Is.EqualTo(2)); Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.False);
             await ClickAndWait(_app.Windows.Children[1], "Panel/Close"); Assert.That(item.GetControl<Button>("Panel/Compare").interactable, Is.True);
