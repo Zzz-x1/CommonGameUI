@@ -25,7 +25,53 @@ public class WeaverTests
     }
     private static ViewModelWeaver Weaver(ModuleDefinition module, out ModuleDefinition runtime)
     { runtime = ModuleDefinition.ReadModule(typeof(ViewModelAttribute).Assembly.Location); return new(module, runtime); }
+    [Fact]
+    public void UnusedProviderAssemblyIsRegisteredExactlyOnceAfterReweaving()
+    {
+        using var library = ModuleDefinition.ReadModule(typeof(ProviderFixture.WalletVm).Assembly.Location);
+        using var module = Compile("public class Shop { }");
+        Assert.DoesNotContain(module.AssemblyReferences, a => a.Name == library.Assembly.Name.Name);
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            var registration = library.GetType(ViewModelWeaver.RegistrationType).Methods.Single(m => m.Name == "Register");
+            var calls = new[] { module.ImportReference(registration) };
+            weaver.Process(calls);
+            weaver.Process(calls);
+            Assert.False(weaver.Changed);
+            Assert.Single(weaver.Registration!.Body.Instructions, i => i.Operand is MethodReference call &&
+                call.DeclaringType.Scope.Name == library.Assembly.Name.Name && call.Name == "Register");
+        }
+    }
+
+    [Fact]
+    public void RepeatedWeavingDoesNotDuplicateCrossModelConnections()
+    {
+        using var module = Compile("""
+            [ViewModel] public class Player { [FieldNotify] public int Gold {get;set;} }
+            [ViewModel] public class Quote
+            {
+                [FieldNotify] public Player Player {get;set;}
+                [FieldNotify("Player.Gold")] public int Balance => Player.Gold;
+            }
+            """);
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            Assert.Equal(2, weaver.Process());
+            Assert.Equal(0, weaver.Process());
+            Assert.False(weaver.Changed);
+            var quote = module.Types.Single(t => t.Name == "Quote");
+            Assert.Single(quote.Fields, field => field.Name.StartsWith("__mvvmPath"));
+            Assert.Single(quote.Methods, method => method.Name == "__mvvmObserve");
+        }
+    }
+
     [Theory]
+    [InlineData("""[ViewModel] public class Vm { [FieldNotify] public Vm[] Players {get;set;} [FieldNotify] public int Gold {get;set;} [FieldNotify("Players.Gold")] public int X => 0; }""")]
+    [InlineData("""[ViewModel] public class Vm { [FieldNotify] public Vm Next {get;set;} [FieldNotify("Next.Missing")] public int X => 1; }""")]
+    [InlineData("""[ViewModel] public class Vm { [FieldNotify] public int Count {get;set;} [FieldNotify("Count.Value")] public int X => 1; }""")]
+    [InlineData("""[ViewModel] public class A { [FieldNotify] public B Next {get;set;} [FieldNotify("Next.Y")] public int X => 0; } [ViewModel] public class B { [FieldNotify] public A Prev {get;set;} [FieldNotify("Prev.X")] public int Y => 0; }""")]
     [InlineData("[assembly: BindingTargetProvider(typeof(App))] public class App {}")]
     [InlineData("[ViewModel] public class Vm { [Command] public async void Execute() { await Task.Yield(); } }")]
     [InlineData("[ViewModel] public class Vm { [FieldNotify(nameof(B))] public int A {get;set;} [FieldNotify(nameof(A))] public int B {get;set;} }")]

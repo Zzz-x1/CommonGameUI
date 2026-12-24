@@ -325,6 +325,11 @@ internal sealed partial class WindowRequest
         if (_configured) View!.FinishArgs(true);
     }
 
+    internal void NotifyArguments()
+    {
+        if (_configured && (NewOpening || _withArgs)) View!.NotifyArguments();
+    }
+
     internal void NotifyClose()
     {
         if (_removed == null) return;

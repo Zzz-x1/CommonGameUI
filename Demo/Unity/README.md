@@ -110,3 +110,5 @@ Unity MVVM：窗口不再维护 ViewModels 列表。全局 SO VM 放入 GlobalVi
 Panel、Stack、Modal 默认 Single，重复打开复用当前实例；再次打开历史中的背包或下层设置，会直接返回原实例。Godot 通用 ClientModalView 承载不同参数菜单，显式注册 Multiple；需要同时存在不同内容的项目类型也应使用 Multiple。
 
 等待本次窗口关闭：打开返回后调用 `await window.WaitForCloseAsync(token)`。返回或关闭完成（包括进入缓存）后继续，隐藏／覆盖不结束等待；取消等待不关闭窗口。
+
+物品详情通过 `vm.AsSource()` 生成的成员绑定标题和说明。打开背包并选择另一件物品，可检查详情是否随当前数据更新。

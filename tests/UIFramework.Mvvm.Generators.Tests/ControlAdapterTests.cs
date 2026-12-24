@@ -46,7 +46,7 @@ public class ControlAdapterTests
     private static readonly MetadataReference[] Framework = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
         .Split(Path.PathSeparator).Append(typeof(ControlAdapterAttribute).Assembly.Location).Distinct()
         .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray();
-    private static (Compilation Output, Diagnostic[] Errors) Generate(string name, string[] sources, params MetadataReference[] dependencies)
+    internal static (Compilation Output, Diagnostic[] Errors) Generate(string name, string[] sources, params MetadataReference[] dependencies)
     {
         var options = new CSharpParseOptions(LanguageVersion.CSharp9);
         var compilation = CSharpCompilation.Create(name, sources.Select(s => CSharpSyntaxTree.ParseText(s, options)),
@@ -55,7 +55,7 @@ public class ControlAdapterTests
         driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
         return (output, diagnostics.Concat(output.GetDiagnostics()).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray());
     }
-    private static byte[] Emit(string name, string[] sources, params MetadataReference[] dependencies)
+    internal static byte[] Emit(string name, string[] sources, params MetadataReference[] dependencies)
     {
         var result = Generate(name, sources, dependencies);
         Assert.Empty(result.Errors);

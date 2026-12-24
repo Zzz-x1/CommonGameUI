@@ -14,6 +14,8 @@ $taskTests = Join-Path $taskProject 'Assets/Tests'
 $taskPackages = Join-Path $taskProject 'Packages'
 $taskSettings = Join-Path $taskProject 'ProjectSettings'
 New-Item -ItemType Directory -Force $taskTests, $taskPackages, $taskSettings | Out-Null
+& dotnet build (Join-Path $taskWorkspace 'src/UIFramework.Generators') -c Release "-p:UnityProject=$taskProject" --nologo -v quiet
+if ($LASTEXITCODE -ne 0) { throw 'Window generator install failed.' }
 Get-ChildItem -LiteralPath (Join-Path $taskWorkspace 'tests/UIFramework.Unity.Tests') -Filter '*.cs' | Copy-Item -Destination $taskTests
 @{ name = 'NativeNode.Tests'; references = @('UIFramework.Unity', 'Unity.ugui'); optionalUnityReferences = @('TestAssemblies'); autoReferenced = $false; overrideReferences = $true; precompiledReferences = @('UIFramework.Core.dll', 'nunit.framework.dll') } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $taskTests 'NativeNode.Tests.asmdef') -Encoding utf8
 @{ dependencies = @{ 'com.ui-framework.unity' = 'file:../../../src/UIFramework.Unity'; 'com.unity.test-framework' = '1.6.0'; 'com.unity.ugui' = '2.0.0' } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $taskPackages 'manifest.json') -Encoding utf8

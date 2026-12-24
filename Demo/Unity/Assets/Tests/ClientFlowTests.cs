@@ -28,12 +28,19 @@ namespace StarCourt.UnityDemo.Tests
         { while (!task.IsCompleted) yield return null; task.GetAwaiter().GetResult(); }
         [UnitySetUp] public IEnumerator SetUp()
         {
-            // The client's supported validation sizes use a 16:9 Game View.
-            Type.GetType("StarCourt.UnityDemo.Editor.ClientSceneAuthoring, StarCourt.UnityDemo.Editor", true)
-                .GetMethod("SetResolution").Invoke(null, new object[] { 1600, 900 });
+            bool headless = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null;
+            if (!headless)
+            {
+                Type.GetType("StarCourt.UnityDemo.Editor.ClientSceneAuthoring, StarCourt.UnityDemo.Editor", true)
+                    .GetMethod("SetResolution").Invoke(null, new object[] { 1600, 900 });
+            }
             yield return null;
             _save = "client-test-" + Guid.NewGuid().ToString("N") + ".json";
             _root = UnityEngine.Object.Instantiate(Resources.Load<GameObject>("UI/ClientRoot"));
+            // Null graphics has no Game View. Fit the reference canvas inside the
+            // batch screen while keeping the normal raycaster and input checks.
+            if (headless)
+                _root.GetComponentInChildren<CanvasScaler>().screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
             _app = _root.GetComponentInChildren<UnityClient>(); _app.SaveFile = _save;
             yield return null;
             yield return Await(_app.Ready);

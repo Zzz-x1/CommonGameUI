@@ -12,7 +12,7 @@ public static class EditorConverters
 }
 public sealed class ConverterTests
 {
-    [Fact] public void FindsConverterInOtherwiseUnusedProjectReference() =>
+    [Fact] public void FindsConverterInReferencedAssembly() =>
         Assert.Equal("7 gold", Converters.Find("ProviderFixture.Currency.Display")(7));
 
     private sealed class Duplicate : IConverterProvider

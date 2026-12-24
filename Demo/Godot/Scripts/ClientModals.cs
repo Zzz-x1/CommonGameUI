@@ -11,7 +11,7 @@ namespace HierarchyDemo;
 public sealed record ModalArgs(string Kind, int Id = 0, int Quantity = 1, string Text = "", IUINode? ReturnTo = null);
 public sealed record RewardEntry(string Name, string Icon, int Count);
 public sealed record PresentationArgs(string Text, int Hero = 0, RewardEntry[]? Rewards = null);
-public sealed record CompareArgs(string Item, int Position);
+public readonly record struct CompareArgs(string Item, int Position);
 
 public sealed class GoalDetails : WindowView<ModalArgs>
 {

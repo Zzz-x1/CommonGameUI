@@ -792,6 +792,9 @@ internal sealed partial class UIKernel(UIContext ui)
 
     private void Notify()
     {
+        // Every slot has published its snapshot before an immediate binding can run.
+        foreach (var slot in _batch)
+            if (slot.Published) slot.Window?.NotifyArguments();
         foreach (var change in _changes)
         {
             if (change.Slot == _modal && !change.Nested && !change.Removal) NotifyModal(change.Slot);

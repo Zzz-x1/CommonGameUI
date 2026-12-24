@@ -52,7 +52,8 @@ public partial class Main : Control, IUILog
         }
     }
 
-    private sealed class InventoryView : WindowView
+    [UIFramework.Window("res://Inventory.tscn", CacheMode = NodeCacheMode.KeepAlive)]
+    internal sealed class InventoryView : WindowView
     {
         internal EmbeddedTabs Tabs = null!;
         internal UIOperation Switch = null!;
@@ -71,7 +72,8 @@ public partial class Main : Control, IUILog
         }
     }
 
-    private sealed class ComparisonView : WindowView<int>
+    [UIFramework.Window("res://Item.tscn", WindowMode = WindowInstanceMode.Multiple)]
+    internal sealed class ComparisonView : WindowView<int>
     {
         protected override void OnCreate()
         {
@@ -193,8 +195,8 @@ public partial class Main : Control, IUILog
         loader.Backend = new UIResourceLoader((UIHost)ui.Host);
         var pages = await ui.Root.CreateContainerAsync<StackContainerNode>("Pages");
         var cards = await ui.Root.CreateContainerAsync<PanelContainerNode>("Cards");
-        var bag = new Window<InventoryView>("res://Inventory.tscn", cacheMode: NodeCacheMode.KeepAlive);
-        var item = new Window<ComparisonView, int>("res://Item.tscn", windowMode: WindowInstanceMode.Multiple);
+        var bag = Views.Inventory;
+        var item = Views.Comparison;
         var opening = await pages.PushAsync(bag);
         var view = opening.View;
         var root = view.GetRoot();

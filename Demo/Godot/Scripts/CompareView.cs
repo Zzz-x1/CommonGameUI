@@ -1,10 +1,11 @@
 using Godot;
 using UIFramework;
 using UIFramework.Godot;
+using UIFramework.Mvvm;
 
 namespace HierarchyDemo;
 
-public sealed class CompareView : WindowView<CompareArgs>
+public sealed partial class CompareView : WindowView<CompareArgs>
 {
     public static readonly Window<CompareView, CompareArgs> Card =
         new("res://Scenes/Client/Compare.tscn", windowMode: WindowInstanceMode.Multiple);
@@ -12,14 +13,15 @@ public sealed class CompareView : WindowView<CompareArgs>
     protected override void OnCreate()
     {
         BindClick("Card/Close", CloseAsync);
+        var args = this.ArgsSource();
+        Bind.Apply(this.GetControl<Control>("Card"), args.Item, args.Position, ShowCard);
     }
 
-    protected override void OnSetArgs(CompareArgs args)
+    private static void ShowCard(Control card, string id, int position)
     {
-        var card = this.GetControl<Control>("Card");
-        card.AnchorLeft += args.Position * .33f;
-        card.AnchorRight += args.Position * .33f;
-        var item = Catalog.Item(args.Item);
+        card.AnchorLeft += position * .33f;
+        card.AnchorRight += position * .33f;
+        var item = Catalog.Item(id);
         card.GetNode<TextureRect>("Icon").Texture = GD.Load<Texture2D>($"res://Assets/Items/{item.Icon}.svg");
         card.GetNode<Label>("Info").Text = $"{item.Name}\n属性 +{item.Power}\n持有 {DemoApp.Instance.Store.State.Inventory[item.Id]}";
     }

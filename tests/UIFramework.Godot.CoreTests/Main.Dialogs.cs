@@ -25,7 +25,8 @@ public partial class Main
         }
     }
 
-    private sealed class Confirmation : Dialog<string, bool>
+    [UIFramework.Window("res://Item.tscn")]
+    internal sealed class Confirmation : Dialog<string, bool>
     {
         protected override void OnCreate()
         {
@@ -63,7 +64,7 @@ public partial class Main
         while (close.MouseFilter == MouseFilterEnum.Ignore)
             await host.NextFrameAsync();
         Check(back.Disabled, "Business availability reset");
-        var confirm = new Window<Confirmation, string, bool>("res://Item.tscn");
+        var confirm = Views.Confirmation;
         var answer = modal.ShowDialogAsync(confirm, "Discard?");
         var invitation = modal.EnqueueDialogAsync(confirm, "Join?");
         while (modal.Current == draft && !answer.IsCompleted)

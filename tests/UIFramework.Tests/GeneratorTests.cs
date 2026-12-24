@@ -8,6 +8,75 @@ namespace UIFramework.Tests;
 public class GeneratorTests
 {
     [Fact]
+    public void WindowDefinitionsCompileAgainstCoreAloneAndPreserveResourceOptions()
+    {
+        var code = """
+            using UIFramework;
+            namespace Lobby
+            {
+                [Window("UI/Home")]
+                public sealed class HomeView : WindowView { }
+                public abstract class Detail<T> : WindowView<T> { }
+                [Window("UI/Item", WindowMode = WindowInstanceMode.Multiple, CacheMode = NodeCacheMode.KeepAlive)]
+                public sealed class ItemView : Detail<int> { }
+                [Window("UI/Confirm")]
+                public sealed class ConfirmView : Dialog<string, bool> { }
+                [Window("UI/Retry")]
+                public sealed class RetryView : Dialog<bool> { }
+
+                public static class Calls
+                {
+                    public static void Compile(StackContainerNode pages, PanelContainerNode panels, ModalContainerNode dialogs)
+                    {
+                        UIOperation<WindowRef<HomeView>> home = pages.PushAsync(Views.Home);
+                        UIOperation<WindowRef<ItemView>> item = panels.OpenAsync(Views.Item, 42);
+                        UIOperation<bool> answer = dialogs.ShowDialogAsync(Views.Confirm, "Continue?");
+                        UIOperation<bool> queued = dialogs.EnqueueDialogAsync(Views.Retry);
+                    }
+
+                    public static bool Verify()
+                    {
+                        return Views.Item.Resource == "UI/Item" && Views.Item.WindowMode == WindowInstanceMode.Multiple
+                            && Views.Item.CacheMode == NodeCacheMode.KeepAlive && Views.Home.Resource == "UI/Home"
+                            && Views.Confirm.Resource == "UI/Confirm" && Battle.Views.Home.Resource == "UI/Battle";
+                    }
+                }
+            }
+            namespace Battle
+            {
+                [Window("UI/Battle")]
+                internal sealed class HomeView : WindowView { }
+            }
+            """;
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Where(path => Path.GetFileName(path) == "netstandard.dll" || Path.GetFileName(path).StartsWith("System.", StringComparison.Ordinal))
+            .Select(path => MetadataReference.CreateFromFile(path)).Cast<MetadataReference>().ToList();
+        references.Add(MetadataReference.CreateFromFile(typeof(UIContext).Assembly.Location));
+        var compilation = CSharpCompilation.Create("WindowGame", new[] { CSharpSyntaxTree.ParseText(code) }, references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new UIResourceGenerator().AsSourceGenerator());
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+        Assert.Empty(diagnostics);
+        using var stream = new MemoryStream();
+        var result = output.Emit(stream);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var calls = System.Reflection.Assembly.Load(stream.ToArray()).GetType("Lobby.Calls")!;
+        Assert.True((bool)calls.GetMethod("Verify")!.Invoke(null, null)!);
+
+        var invalid = output.AddSyntaxTrees(CSharpSyntaxTree.ParseText("""
+            class Wrong
+            {
+                void Open(UIFramework.PanelContainerNode panels)
+                {
+                    panels.OpenAsync(Lobby.Views.Item, "wrong");
+                    panels.OpenAsync(Lobby.Views.Item);
+                }
+            }
+            """));
+        Assert.Equal(2, invalid.GetDiagnostics().Count(d => d.Severity == DiagnosticSeverity.Error));
+    }
+
+    [Fact]
     public async Task GeneratorRegistersWithoutRuntimeReflectionAndProducesTypedCalls()
     {
         var code = """

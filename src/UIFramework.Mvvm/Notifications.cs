@@ -14,6 +14,29 @@ public static class MvvmNotifications
         model.NotifyChanged(propertyName);
     }
 
+    public static void Subscribe(IMvvmObject owner, ref PropertyChangedEventHandler? handlers, PropertyChangedEventHandler? value)
+    {
+        if (handlers == null && value != null && owner is IMvvmDependencies dependencies)
+        {
+            handlers = value;
+            try { dependencies.ObserveDependencies(true); }
+            catch
+            {
+                handlers = null;
+                dependencies.ObserveDependencies(false);
+                throw;
+            }
+        }
+        else handlers += value;
+    }
+
+    public static void Unsubscribe(IMvvmObject owner, ref PropertyChangedEventHandler? handlers, PropertyChangedEventHandler? value)
+    {
+        handlers -= value;
+        if (handlers == null && owner is IMvvmDependencies dependencies)
+            dependencies.ObserveDependencies(false);
+    }
+
     public static bool Different<T>(T previous, T current) => !EqualityComparer<T>.Default.Equals(previous, current);
     public static void Raise(PropertyChangedEventHandler? handlers, object owner, string property)
     {

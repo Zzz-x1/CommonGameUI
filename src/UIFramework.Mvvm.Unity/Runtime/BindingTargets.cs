@@ -8,6 +8,24 @@ namespace UIFramework.Mvvm.Unity
 {
     public static class BindingTargets
     {
+        public static IDisposable Text<T>(this Binder binder, Text label, PropertyRef<T, string> text,
+            BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame) where T : class
+        {
+            return binder.Apply(label, text, static (control, value) => control.text = value, timing);
+        }
+
+        public static IDisposable Visible<T>(this Binder binder, GameObject control, PropertyRef<T, bool> visible,
+            BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame) where T : class
+        {
+            return binder.Apply(control, visible, static (target, value) => target.SetActive(value), timing);
+        }
+
+        public static IDisposable Value<T>(this Binder binder, Slider slider, PropertyRef<T, int> value,
+            BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame) where T : class
+        {
+            return binder.Apply(slider, value, static (target, amount) => target.SetValueWithoutNotify(amount), timing);
+        }
+
         public static IBindingTarget Property(Component component, string member, BindingMode mode = BindingMode.OneWay) =>
             BindingTargetRegistry.Find(component.GetType(), member).CreateTarget(component, mode);
     }

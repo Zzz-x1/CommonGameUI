@@ -2,6 +2,12 @@
 
 用于独立打开、隐藏或关闭窗口：背包隐藏后保留筛选和滚动位置，或同时显示两张装备对比卡。打开一个窗口不会自动隐藏其他窗口，也不会建立返回历史。
 
+## 可选窗口生成器
+
+在 `ItemView : WindowView<int>` 上标记 `[Window("UI/Item")]`，同一命名空间会生成 `Views.Item`。用 `await windows.OpenAsync(Views.Item, 42)` 打开。结果弹窗还能推断结果类型。实例与缓存选项通过特性中的 `WindowMode` 和 `CacheMode` 设置。使用生成定义时省去对应的手写声明。
+
+Unity 在仓库根目录运行 `dotnet build src/UIFramework.Generators -c Release -p:UnityProject=/absolute/path/to/project`。Godot 工程引用 `src/UIFramework.Generators/UIFramework.Generators.csproj` 时设置 `OutputItemType="Analyzer"` 和 `ReferenceOutputAssembly="false"`，资源地址使用 `res://Item.tscn` 等场景路径。此生成器独立于 MVVM 和 Weaver。
+
 ## 手写强类型窗口
 
 在实现了 `IUIFrameHost` 的宿主中，用普通 C# View 和资源路径定义单实例窗口。下面的 `windows` 是已挂接的 Panel。资源根提供显示控件，项目无需生成器或 MVVM。

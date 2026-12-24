@@ -5,6 +5,24 @@ namespace UIFramework.Mvvm.Godot;
 
 public static class BindingTargets
 {
+    public static IDisposable Text<T>(this Binder binder, Label label, PropertyRef<T, string> text,
+        BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame) where T : class
+    {
+        return binder.Apply(label, text, static (control, value) => control.Text = value, timing);
+    }
+
+    public static IDisposable Visible<T>(this Binder binder, Control control, PropertyRef<T, bool> visible,
+        BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame) where T : class
+    {
+        return binder.Apply(control, visible, static (target, value) => target.Visible = value, timing);
+    }
+
+    public static IDisposable Value<T>(this Binder binder, GodotRange slider, PropertyRef<T, int> value,
+        BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame) where T : class
+    {
+        return binder.Apply(slider, value, static (target, amount) => target.SetValueNoSignal(amount), timing);
+    }
+
     public static IBindingTarget Property(Control control, string member, BindingMode mode = BindingMode.OneWay) =>
         BindingTargetRegistry.Find(control.GetType(), member).CreateTarget(control, mode);
 }
