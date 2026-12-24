@@ -21,6 +21,7 @@ public sealed class BindingSourceTests
             {
                 [FieldNotify] public WeaponVm? Weapon { get; set; }
                 [FieldNotify] public string Name { get; set; } = "";
+                public int Counter { get; private set; }
                 [Command] public void Buy() { }
             }
         }
@@ -48,6 +49,8 @@ public sealed class BindingSourceTests
                     EquipmentArgsSource args = this.ArgsSource();
                     PropertyRef<WindowView<EquipmentArgs>, int> id = args.ItemId;
                     var damage = args.Player.Weapon.Damage.WhenNull(0);
+                    Bind.TwoWay(this, damage, static (v, value) => v.label = value.ToString(),
+                        static (v, edit) => () => { });
                     Bind.Apply(this, id, static (v, value) => v.label = value.ToString());
                     Bind.Apply(this, damage, args.Preview.Name, static (v, n, name) => v.label = name + n);
                     Bind.Apply(this, damage, args.Preview.Weapon.Damage, id,

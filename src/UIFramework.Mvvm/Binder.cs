@@ -23,7 +23,7 @@ public readonly struct Binder
     {
         return _scope.Connect([source.Name], timing, binding =>
         {
-            var value = source.Read(binding);
+            var value = source.Read(binding).Value;
             if (binding.Ready) handler(target, value);
         });
     }
@@ -36,8 +36,8 @@ public readonly struct Binder
         return _scope.Connect([first.Name, second.Name], timing, binding =>
         {
             var a = first.Read(binding);
-            var b = second.Read(binding);
-            if (binding.Ready) handler(target, a, b);
+            var b = second.Read(binding, a);
+            if (binding.Ready) handler(target, a.Value, b.Value);
         });
     }
 
@@ -49,9 +49,67 @@ public readonly struct Binder
         return _scope.Connect([first.Name, second.Name, third.Name], timing, binding =>
         {
             var a = first.Read(binding);
-            var b = second.Read(binding);
-            var c = third.Read(binding);
-            if (binding.Ready) handler(target, a, b, c);
+            var b = second.Read(binding, a);
+            var c = third.Read(binding, a, b);
+            if (binding.Ready) handler(target, a.Value, b.Value, c.Value);
+        });
+    }
+
+    public IDisposable TwoWay<TTarget, TOwner, TValue>(TTarget target, PropertyRef<TOwner, TValue> source,
+        Action<TTarget, TValue> apply, Func<TTarget, Action<TValue>, Action> subscribe,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate)
+        where TTarget : class where TOwner : class
+    {
+        var write = source.Write ?? throw new InvalidOperationException("Read-only binding source: " + source.Name);
+        return TwoWay(target, source, apply, subscribe, write, timing);
+    }
+
+    public IDisposable TwoWay<TTarget, TOwner, TValue, TEdit>(TTarget target, PropertyRef<TOwner, TValue> source,
+        Action<TTarget, TValue> apply, Func<TTarget, Action<TEdit>, Action> subscribe,
+        Action<TOwner, TEdit> commit, BindingUpdateTiming timing = BindingUpdateTiming.Immediate)
+        where TTarget : class where TOwner : class
+    {
+        Action<TEdit> write = edit => commit(source.Owner(), edit);
+        return _scope.Connect([source.Name], timing, binding =>
+        {
+            var value = source.Read(binding).Value;
+            if (!binding.Ready) return;
+            apply(target, value);
+            binding.EnsureInput(target, subscribe, write);
+        });
+    }
+
+    public IDisposable TwoWay<TTarget, TA, A, TB, B, TEdit>(TTarget target, PropertyRef<TA, A> first,
+        PropertyRef<TB, B> second, Action<TTarget, A, B> apply, Func<TTarget, Action<TEdit>, Action> subscribe,
+        Action<TA, TB, TEdit> commit, BindingUpdateTiming timing = BindingUpdateTiming.Immediate)
+        where TTarget : class where TA : class where TB : class
+    {
+        Action<TEdit> write = edit => commit(first.Owner(), second.Owner(), edit);
+        return _scope.Connect([first.Name, second.Name], timing, binding =>
+        {
+            var a = first.Read(binding);
+            var b = second.Read(binding, a);
+            if (!binding.Ready) return;
+            apply(target, a.Value, b.Value);
+            binding.EnsureInput(target, subscribe, write);
+        });
+    }
+
+    public IDisposable TwoWay<TTarget, TA, A, TB, B, TC, C, TEdit>(TTarget target, PropertyRef<TA, A> first,
+        PropertyRef<TB, B> second, PropertyRef<TC, C> third, Action<TTarget, A, B, C> apply,
+        Func<TTarget, Action<TEdit>, Action> subscribe, Action<TA, TB, TC, TEdit> commit,
+        BindingUpdateTiming timing = BindingUpdateTiming.Immediate)
+        where TTarget : class where TA : class where TB : class where TC : class
+    {
+        Action<TEdit> write = edit => commit(first.Owner(), second.Owner(), third.Owner(), edit);
+        return _scope.Connect([first.Name, second.Name, third.Name], timing, binding =>
+        {
+            var a = first.Read(binding);
+            var b = second.Read(binding, a);
+            var c = third.Read(binding, a, b);
+            if (!binding.Ready) return;
+            apply(target, a.Value, b.Value, c.Value);
+            binding.EnsureInput(target, subscribe, write);
         });
     }
 
