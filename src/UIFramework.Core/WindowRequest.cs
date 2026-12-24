@@ -160,12 +160,12 @@ internal sealed partial class WindowRequest
                 foreach (var page in _pages)
                     if (page.View?.State is NodeState.Disposing or NodeState.Disposed) return false;
             }
+            if (_source != null && _source.State != NodeState.Ready || Next != null && Next.State != NodeState.Ready) return false;
             if (Owner is EmbeddedTabs tabs)
                 return !Revoked && _parent is { Published: true } && tabs.ParentView.Window == _parent.Instance &&
                     (_page?.View == null || _page.View.State is NodeState.Ready or NodeState.Initializing);
             if (Opening != null && (View is not { State: NodeState.Ready } || Opening.Instance != View ||
                 (NewOpening ? _channel!.Current != null : _channel!.Current != Opening))) return false;
-            if (_source != null && _source.State != NodeState.Ready || Next != null && Next.State != NodeState.Ready) return false;
             if (_removed != null)
             {
                 for (int i = 0; i < _removed.Count; i++)
@@ -180,6 +180,9 @@ internal sealed partial class WindowRequest
         var history = Owner.Openings;
         int keep = target == null ? Math.Max(0, history.Count - 1) : history.IndexOf(target) + 1;
         if (target != null && keep == 0) throw new InvalidOperationException("Opening is no longer in this stack.");
+        // Never borrow the direct return effect or origin from an expired dialog.
+        while (keep > 0 && history[keep - 1].Dialog?.Expired == true)
+            keep--;
         Next = keep == 0 ? null : history[keep - 1].Instance;
         Reason = Next == Current ? LifecycleReason.Show : LifecycleReason.Return;
         for (int i = history.Count - 1; i >= keep; i--)

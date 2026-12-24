@@ -101,8 +101,13 @@ internal sealed partial class WindowRequest
         Next?.BeginTransition();
         try
         {
-            if (NewOpening && Opening!.Backdrop is { } mask && mask != Owner.Top?.Backdrop)
-                Preview(mask);
+            if (NewOpening && Opening!.Backdrop is { } mask)
+            {
+                if (mask != Owner.Top?.Backdrop) Preview(mask);
+                // The provisional modal may be cached below a shared backdrop.
+                // Rollback discards it without reordering committed siblings.
+                Next!.Element!.BringToFront();
+            }
             if (Next is { IsVisible: false } && Owner.IsVisible) Reveal(Next);
             (_source?.Element as ITransitionLayout)?.PrepareLayout();
             (Next?.Element as ITransitionLayout)?.PrepareLayout();
@@ -110,6 +115,9 @@ internal sealed partial class WindowRequest
             var origin = Origin?.Invoke();
             var principal = Describe((_closing ? _source : Next)!, !_closing, origin);
             recipe = Transitions.Resolve(recipe, principal);
+            if (Transition is not Transitions.Paired) Transition = recipe;
+            if (recipe is Transitions.Paired pair)
+                recipe = Transitions.Resolve(_closing ? pair.Close : pair.Open, principal);
             if (recipe is Transitions.Grouped group)
             {
                 if (group.Exit != null && _source != null)

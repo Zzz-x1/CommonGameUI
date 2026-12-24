@@ -286,4 +286,48 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         Assert.True(open.GetResult().View.IsInteractive);
         Assert.Equal(1, firstCard.Cleanups);
     }
+
+    [Fact]
+    public async Task InlineCompletionDuringGroupStartupIsCollectedNextFrame()
+    {
+        var ui = await Create();
+        var writer = new TaskCompletionSource<bool>();
+        var effect = Transitions.Group(enter: Transitions.Async(_ => writer.Task),
+            shared: Transitions.Async(_ =>
+            {
+                writer.SetResult(true);
+                host.Pump();
+                return Task.CompletedTask;
+            }));
+        var open = panel.OpenAsync(new Window<Card>("Card"), transition: effect, origin: () => panel);
+        host.Tick();
+        Assert.False(open.IsCompleted);
+        host.Tick();
+        Assert.True(open.IsCompleted);
+        open.GetResult();
+        await ui.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task SelectedPairPersistsForDirectReturn()
+    {
+        await using var ui = await Create();
+        int selections = 0, closed = 0;
+        var effect = Transitions.Select(_ =>
+        {
+            selections++;
+            return Transitions.Pair(Transitions.None, Transitions.Async(_ =>
+            {
+                closed++;
+                return Task.CompletedTask;
+            }));
+        });
+        var open = panel.OpenAsync(new Window<Card>("Card"), transition: effect);
+        host.Tick();
+        var close = panel.CloseAsync(open.GetResult());
+        host.Tick();
+        close.GetResult();
+        Assert.Equal(1, selections);
+        Assert.Equal(1, closed);
+    }
 }

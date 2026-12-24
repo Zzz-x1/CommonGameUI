@@ -342,7 +342,18 @@ internal sealed partial class UIKernel(UIContext ui)
         _ready.Add(slot);
     }
 
-    internal UIOperation? CancelPages(WindowViewBase parent)
+    internal bool IsExiting(PageView page)
+    {
+        while (page.Parent is EmbeddedTabs tabs)
+        {
+            if (_queues.TryGetValue(tabs, out var queue) && queue.Head.Window?.IsExiting(page) == true) return true;
+            page = tabs.ParentView;
+        }
+        object key = page.Parent is StackContainerNode or ModalContainerNode ? page.Parent : page.Window.Self.Channel!;
+        return _queues.TryGetValue(key, out var window) && window.Head.Window?.IsExiting(page) == true;
+    }
+
+    internal UIOperation? CancelPages(PageView parent)
     {
         if (parent.Groups == null) return null;
         UIOperation? pending = null;
@@ -535,7 +546,11 @@ internal sealed partial class UIKernel(UIContext ui)
     {
         ui.Host.VerifyAccess();
         var slot = _slots[index];
-        if (slot.Order != generation || (wait != Wait.Cancellation && slot.Waiting != wait)) return;
+        if (slot.Order != generation) return;
+        // A sibling can complete a writer inline during startup or cancellation,
+        // before FinishPlayback has installed the wait. Collect still checks it.
+        if (wait != Wait.Cancellation && slot.Waiting != wait &&
+            !(wait == Wait.Playback && slot.Window?.Playing == true)) return;
         _incoming.Add((index, generation, wait, error, null));
         if (_shutdown != null) DrainShutdown();
     }

@@ -12,12 +12,18 @@ public partial class Main
 
         protected override void OnCreate()
         {
-            Player = new AnimationPlayer { Name = "Animator" };
-            this.GetRoot().AddChild(Player);
+            Player = AddPlayer(this.GetRoot());
+        }
+
+        internal static AnimationPlayer AddPlayer(Control root)
+        {
+            var player = new AnimationPlayer { Name = "Animator" };
+            root.AddChild(player);
             using var clips = new AnimationLibrary();
             using var clip = new Animation { Length = 30 };
             clips.AddAnimation("reveal", clip);
-            Player.AddAnimationLibrary("", clips);
+            player.AddAnimationLibrary("", clips);
+            return player;
         }
     }
 
@@ -99,6 +105,36 @@ public partial class Main
             Check(_errors.Count == 1 && _errors[0] == original, "Unexpected group failure reports");
             _errors.Clear();
         }
-        await pages.PopAsync();
+        var player = AnimatedItem.AddPlayer(bag.View.GetControl<Control>("Body/Materials"));
+        var animation = Native.Animation("Animator", "reveal", "reveal", _ => cleanups++);
+        hold = new TaskCompletionSource<bool>();
+        var child = bag.View.Tabs.SwitchAsync("Materials",
+            transition: Effects.Group(enter: animation, shared: Effects.Async(_ =>
+            {
+                arrivals++;
+                return hold.Task;
+            })), origin: () => icon);
+        while (arrivals < 3 && !child.IsCompleted)
+            await host.NextFrameAsync();
+        if (child.IsCompleted) child.GetResult();
+        var pop = pages.PopAsync(transition: Effects.Async(_ =>
+        {
+            Check(cleanups == 4 && bag.View.Tabs.CurrentName == "Equipment", "Parent exited before child rollback");
+            return Task.CompletedTask;
+        }));
+        await host.NextFrameAsync();
+        await host.NextFrameAsync();
+        Check(!pop.IsCompleted && cleanups == 3, "A pending child writer lost its page");
+        hold.SetResult(true);
+        try
+        {
+            await child;
+            throw new InvalidOperationException("Child committed during parent exit");
+        }
+        catch (OperationCanceledException)
+        {
+            Check(cleanups == 4, "Child cleanup did not run exactly once");
+        }
+        await pop;
     }
 }

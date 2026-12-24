@@ -465,6 +465,7 @@ public sealed class EmbeddedPageTests
         var close = stack.PopAsync(transition: Transitions.Async(_ =>
         {
             Assert.Equal(1, childCleanups);
+            Assert.Throws<InvalidOperationException>(() => view.Tabs.SwitchAsync("Other"));
             Assert.True(equipment.Visible && head.Visible);
             Assert.False(materials.Visible);
             Assert.Equal("Equipment", view.Tabs.CurrentName);
@@ -520,5 +521,83 @@ public sealed class EmbeddedPageTests
         Assert.Equal("Head", partial.Nested.CurrentName);
         Assert.True(head.Visible && head.Interactive);
         Assert.Equal(1, host.Clock.PrewarmOverruns);
+    }
+
+    [Fact]
+    public async Task NestedExitWaitsForWritersAndRejectsNewSwitches()
+    {
+        await using var ui = await Create();
+        var open = stack.PushAsync(bag);
+        host.Tick();
+        open.GetResult();
+        var nested = ((Equipment)view.Tabs.GetChild("Equipment")).Nested;
+        var writer = new TaskCompletionSource<bool>();
+        var exit = new TaskCompletionSource<bool>();
+        var child = nested.SwitchAsync("Feet", transition: Transitions.Async(_ => writer.Task));
+        host.Tick();
+        var parent = view.Tabs.SwitchAsync("Materials", transition: Transitions.Async(_ => exit.Task));
+        host.Tick();
+        bool premature = materials.Visible;
+        writer.SetResult(true);
+        host.Tick();
+        host.Tick();
+        var denied = Record.Exception(() => { nested.SwitchAsync("Head"); });
+        exit.SetResult(true);
+        host.Tick();
+        parent.GetResult();
+        Assert.False(premature);
+        Assert.Throws<OperationCanceledException>(child.GetResult);
+        Assert.IsType<InvalidOperationException>(denied);
+        Assert.Equal("Head", nested.CurrentName);
+    }
+
+    [Fact]
+    public async Task DisposingTabSourceStopsWriterBeforeRelease()
+    {
+        await using var ui = await Create();
+        var open = stack.PushAsync(bag);
+        host.Tick();
+        open.GetResult();
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        var change = view.Tabs.SwitchAsync("Materials", transition: Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            return writer.Task;
+        }));
+        host.Tick();
+        var disposal = view.Tabs.GetChild("Equipment").DisposeAsync();
+        host.Tick();
+        bool cancelled = stop.IsCancellationRequested;
+        writer.SetResult(true);
+        host.Tick();
+        await disposal;
+        Assert.True(cancelled);
+        Assert.Throws<ObjectDisposedException>(change.GetResult);
+    }
+
+    [Fact]
+    public async Task CloseToBlocksSwitchesInEveryRemovedModal()
+    {
+        await using var ui = await Create();
+        var modal = new ModalContainerNode();
+        await modal.AttachAsync(ui.Root, "Modals");
+        var dialog = new Window<WindowViewForClock>("Dialog", windowMode: WindowInstanceMode.Multiple);
+        var first = modal.OpenAsync(dialog);
+        host.Tick();
+        var middle = modal.OpenAsync(bag);
+        host.Tick();
+        middle.GetResult();
+        var last = modal.OpenAsync(dialog);
+        host.Tick();
+        last.GetResult();
+        var exit = new TaskCompletionSource<bool>();
+        var close = modal.CloseToAsync(first.GetResult(), transition: Transitions.Async(_ => exit.Task));
+        host.Tick();
+        var denied = Record.Exception(() => { view.Tabs.SwitchAsync("Materials"); });
+        exit.SetResult(true);
+        host.Tick();
+        close.GetResult();
+        Assert.IsType<InvalidOperationException>(denied);
     }
 }

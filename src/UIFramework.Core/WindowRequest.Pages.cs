@@ -110,9 +110,27 @@ internal sealed partial class WindowRequest
         return group.Selected?.View ?? (_pages?.Contains(group.Initial) == true ? group.Initial.View : null);
     }
 
+    private PageView? _exiting;
+
+    internal bool IsExiting(PageView page)
+    {
+        if (_exiting == page) return true;
+        // Covered modals remain visible during a multi-level return.
+        return Owner is ModalContainerNode && Action == WindowAction.PopTo &&
+            _exiting != null && page.Window.Self.Order > Opening!.Order;
+    }
+
+    private UIOperation? Revoke(PageView page)
+    {
+        _exiting ??= page;
+        return Context.Kernel.CancelPages(page);
+    }
+
     internal UIOperation? RevokeChildren()
     {
-        if (Owner is EmbeddedTabs || Action is WindowAction.Show or WindowAction.Restore) return null;
+        if (Owner is EmbeddedTabs tabs)
+            return !Warm && tabs.Selected != _page && tabs.Selected?.View is { } current ? Revoke(current) : null;
+        if (Action is WindowAction.Show or WindowAction.Restore) return null;
         if (Owner is StackContainerNode or ModalContainerNode && Owner.Top is { } top)
         {
             if (Owner is ModalContainerNode && Action is WindowAction.Open or WindowAction.Expire) return null;
@@ -120,19 +138,19 @@ internal sealed partial class WindowRequest
             var target = Action == WindowAction.PopTo ? Opening : Action == WindowAction.Open ? _channel!.Current : null;
             if (Action == WindowAction.Open && target == null)
             {
-                return Context.Kernel.CancelPages(top.Instance!);
+                return Revoke(top.Instance!);
             }
             if (Action == WindowAction.Open && _withArgs) return null;
             if (target != null && !Owner.Openings.Contains(target)) return null;
             UIOperation? pending = null;
             for (int i = Owner.Openings.Count - 1; i >= 0 && Owner.Openings[i] != target; i--)
             {
-                pending = Context.Kernel.CancelPages(Owner.Openings[i].Instance!) ?? pending;
+                pending = Revoke(Owner.Openings[i].Instance!) ?? pending;
                 if (target == null) break;
             }
             return pending;
         }
-        if (Action is WindowAction.Close or WindowAction.Hide && View != null) return Context.Kernel.CancelPages(View);
+        if (Action is WindowAction.Close or WindowAction.Hide && View != null) return Revoke(View);
         return null;
     }
 
@@ -147,8 +165,12 @@ internal sealed partial class WindowRequest
         return false;
     }
 
-    internal bool BelongsTo(WindowViewBase parent)
+    internal bool BelongsTo(PageView parent)
     {
-        return _parent?.Instance == parent;
+        if (_parent == null) return false;
+        if (parent is WindowViewBase) return _parent.Instance == parent;
+        for (UINode? node = Owner; node != null; node = node.Parent)
+            if (node == parent) return true;
+        return false;
     }
 }

@@ -377,12 +377,16 @@ public sealed class ModalKernelTests
         var answer = modal.ShowDialogAsync(question, "Expired", token.Token);
         host.Tick();
         var old = Current;
-        var top = modal.ShowDialogAsync(prompt, 42);
+        int origins = 0;
+        var top = modal.ShowDialogAsync(prompt, 42,
+            transition: Transitions.Pair(Transitions.None, Transitions.Group()),
+            origin: () => ++origins);
         host.Tick();
         modal.RequestDismiss(DismissSource.Backdrop);
         token.Cancel();
         host.Tick();
         Assert.Equal(42, top.GetResult());
+        Assert.Equal(0, origins);
         Assert.Throws<OperationCanceledException>(() => answer.GetResult());
         Assert.Equal(1, old.Activations);
         Assert.Equal(1, old.Closes);
@@ -873,6 +877,7 @@ public sealed class ModalKernelTests
         host.Tick();
         var mask = Assert.Single(masks.Made);
         Assert.True(mask.Visible);
+        Assert.Equal(1, Assert.Single(loader.Loaded).Raises);
         Assert.Equal(0, mask.Disposals);
         Assert.False(request.IsCompleted || background.IsInteractive || mask.Interactive);
         native.SetResult(true);

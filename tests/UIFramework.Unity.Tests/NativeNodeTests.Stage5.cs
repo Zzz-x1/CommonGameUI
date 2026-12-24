@@ -144,7 +144,39 @@ namespace UIFramework.Tests.Unity
                 Assert.IsTrue(bag.View.IsInteractive);
                 Assert.AreSame(bag.View, pages.Current);
             }
-            await pages.PopAsync();
+            var player = bag.View.GetRoot().Find("Body/Materials").gameObject.AddComponent<PlayableDirector>();
+            player.playOnAwake = false;
+            player.playableAsset = clip;
+            var animation = Native.Timeline(null, null, _ => cleanups++);
+            hold = new TaskCompletionSource<bool>();
+            var child = bag.View.Tabs.SwitchAsync("Materials",
+                transition: Effects.Group(enter: animation, shared: Effects.Async(_ =>
+                {
+                    arrivals++;
+                    return hold.Task;
+                })), origin: () => icon);
+            while (arrivals < 3 && !child.IsCompleted)
+                await Task.Yield();
+            if (child.IsCompleted) child.GetResult();
+            var pop = pages.PopAsync(transition: Effects.Async(_ =>
+            {
+                Assert.IsTrue(cleanups == 4 && bag.View.Tabs.CurrentName == "Equipment", "Parent exited before child rollback");
+                return Task.CompletedTask;
+            }));
+            await Task.Yield();
+            await Task.Yield();
+            Assert.IsTrue(!pop.IsCompleted && cleanups == 3, "A pending child writer lost its page");
+            hold.SetResult(true);
+            try
+            {
+                await child;
+                throw new InvalidOperationException("Child committed during parent exit");
+            }
+            catch (OperationCanceledException)
+            {
+                Assert.IsTrue(cleanups == 4, "Child cleanup did not run exactly once");
+            }
+            await pop;
         }
     }
 }
