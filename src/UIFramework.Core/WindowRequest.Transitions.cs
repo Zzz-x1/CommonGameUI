@@ -90,6 +90,13 @@ internal sealed partial class WindowRequest
             }
         }
         _preview = null;
+        // Undo a shared mask move against the current top, never a saved sibling index.
+        if (NewOpening && Opening is { Order: > 0, Backdrop: { } mask } &&
+            Owner.Top is { Instance: { State: NodeState.Ready } prior } top && top.Backdrop == mask)
+        {
+            try { prior.Element!.BringToFront(); }
+            catch (Exception error) when (first != null) { UIFailure.AddSecondary(first, error); }
+        }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
 
@@ -127,8 +134,8 @@ internal sealed partial class WindowRequest
         Check(token);
         if (NewOpening)
         {
-            if (Opening!.Backdrop is { } mask && mask != Owner.Top?.Backdrop) Preview(mask);
-            Context.Kernel.PreviewOpening(this);
+            if (Opening!.Backdrop is not { } mask) Context.Kernel.PreviewOpening(this);
+            else if (mask != Owner.Top?.Backdrop) Preview(mask);
         }
         if (Next is { IsVisible: false } && Owner.IsVisible) Reveal(Next);
         (_source?.Element as ITransitionLayout)?.PrepareLayout();
@@ -173,6 +180,8 @@ internal sealed partial class WindowRequest
         try
         {
             if (_presentations == null) PrepareLayout(token);
+            // Keep the shared backdrop below the current modal while waiting for rows.
+            if (NewOpening && Opening!.Backdrop != null && Previewing) Context.Kernel.PreviewOpening(this);
             var principal = Describe((_closing ? _source : Next)!, !_closing);
             if (recipe is Transitions.Grouped group)
             {

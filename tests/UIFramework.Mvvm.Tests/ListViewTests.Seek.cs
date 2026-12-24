@@ -4,8 +4,10 @@ namespace UIFramework.Mvvm.Tests;
 
 public sealed partial class ListViewTests
 {
-    [Fact]
-    public async Task ReplacingTheCollectionEndsASeekEvenWhenItSharesTheSameItem()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplacingTheCollectionEndsASeekEvenWhenItSharesTheSameItem(bool restoreOriginal)
     {
         await using var ui = Context();
         var view = new View();
@@ -14,10 +16,76 @@ public sealed partial class ListViewTests
         await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
         using var binding = view.Bind(page, data);
         var seek = view.ScrollToAsync(6);
-        data.Items = new(data.Items);
+        var original = data.Items;
+        data.Items = new(original);
+        if (restoreOriginal) data.Items = original;
         ui.GetMvvm().FlushBindings();
         Assert.True(seek.IsCompleted);
         Assert.False(await seek);
+    }
+
+    [Fact]
+    public async Task SeekWithNoSourceDoesNotScrollTheNextAccount()
+    {
+        await using var ui = Context();
+        var view = new View();
+        var owner = new BindingSource<Catalog> { Value = Data(10) };
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        using var binding = page.GetBinder().Items(view, owner.AsSource().Items, static item => item.Id, view.Configure);
+        owner.Value = null;
+        var seek = view.ScrollToAsync(6);
+        Assert.True(seek.IsCompleted);
+        Assert.False(await seek);
+        owner.Value = Data(10);
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(0, view.Offset);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheLastScrollBeforeTheFirstFlushWins(bool playerScrollsLast)
+    {
+        await using var ui = Context();
+        var view = new View();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        using var binding = view.Bind(page, Data(10));
+        view.Offset = 10;
+        view.State.Invalidate();
+        var seek = view.ScrollToAsync(6);
+        if (playerScrollsLast)
+        {
+            view.Offset = 20;
+            view.State.Invalidate();
+        }
+        ui.GetMvvm().FlushBindings();
+        Assert.True(seek.IsCompleted);
+        Assert.Equal(!playerScrollsLast, await seek);
+        Assert.Equal(playerScrollsLast ? 20 : 60, view.Offset);
+    }
+
+    [Fact]
+    public async Task AFailedSourceReadDuringASeekFaultsThePendingRequest()
+    {
+        await using var ui = Context();
+        var view = new View { ViewportSize = 0 };
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        var data = Data(10);
+        var error = new IOException("Inventory unavailable");
+        bool fail = false;
+        var items = SourcePath<Catalog>.Fixed(data).Property(nameof(Catalog.Items),
+            owner => fail ? throw error : owner.Items);
+        using var binding = page.GetBinder().Items(view, items, static item => item.Id, view.Configure);
+        var seek = view.ScrollToAsync(6);
+        ui.GetMvvm().FlushBindings();
+        Assert.False(seek.IsCompleted);
+        fail = true;
+        Assert.Same(error, Assert.Throws<IOException>(() => data.NotifyChanged(nameof(Catalog.Items))));
+        Assert.True(seek.IsFaulted);
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => seek));
     }
 
     [Fact]

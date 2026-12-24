@@ -26,7 +26,7 @@ public sealed partial class ControlAdapterGenerator
                 var receiver = syntax.Node is MemberAccessExpressionSyntax access ? access.Expression
                     : syntax.Node.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression;
                 if (receiver == null) return null;
-                var type = syntax.SemanticModel.GetTypeInfo(receiver, token).Type as INamedTypeSymbol;
+                var type = syntax.SemanticModel.GetTypeInfo(receiver, token).Type;
                 return StructArguments(WindowBase(type));
             })
             .Where(args => args != null);
@@ -53,9 +53,14 @@ public sealed partial class ControlAdapterGenerator
         });
     }
 
-    private static INamedTypeSymbol? WindowBase(INamedTypeSymbol? type)
+    private static INamedTypeSymbol? WindowBase(ITypeSymbol? type)
     {
-        for (var current = type; current != null; current = current.BaseType)
+        if (type is ITypeParameterSymbol parameter)
+        {
+            foreach (var constraint in parameter.ConstraintTypes)
+                if (WindowBase(constraint) is { } window) return window;
+        }
+        for (var current = type as INamedTypeSymbol; current != null; current = current.BaseType)
             if (current.Name == "WindowView" && Namespace(current) == "UIFramework")
                 return current;
         return null;

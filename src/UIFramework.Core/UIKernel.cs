@@ -343,6 +343,12 @@ internal sealed partial class UIKernel(UIContext ui)
         _ready.Add(slot);
     }
 
+    internal bool UpdatingArguments(WindowViewBase panel)
+    {
+        return panel.Self is { Published: true, Closing: null, Channel: { } channel } &&
+            _queues.TryGetValue(channel, out var queue) && queue.Head.Window is { ReplacingArguments: true };
+    }
+
     internal bool IsExiting(PageView page)
     {
         while (page.Parent is EmbeddedTabs tabs)
@@ -813,12 +819,15 @@ internal sealed partial class UIKernel(UIContext ui)
     private void RaiseOpening(Slot slot)
     {
         var request = slot.Window!;
-        // A panel keeps its place across remeasurement and publication, even while hidden.
+        // A previewed opening keeps its place through publication.
         if (request.Opening!.Order != 0) return;
+        if (request.Opening.Backdrop is { } mask) Raise(mask);
         Raise(request.Next!.Element!);
-        if (request.Owner is not PanelContainerNode panel) return;
-        if (slot.Order > _lastPanelOrder) _lastPanelOrder = slot.Order;
-        else RaiseLaterPanels(panel, slot.Order);
+        if (request.Owner is PanelContainerNode panel)
+        {
+            if (slot.Order > _lastPanelOrder) _lastPanelOrder = slot.Order;
+            else RaiseLaterPanels(panel, slot.Order);
+        }
         request.Opening.Order = slot.Order;
     }
 

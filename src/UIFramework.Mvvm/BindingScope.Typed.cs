@@ -356,7 +356,7 @@ internal sealed partial class BindingScope
     }
 
     internal IListRow? ListRow { get; set; }
-    internal bool AcceptsInput => !Previewing && !Hidden && (Node is not PageView || Node.CommittedVisible) &&
+    internal bool AcceptsInput => !Previewing && !Hidden &&
         (ListRow == null || ListRow.CanInteract) && Node.Context.AllowsControlInput(Node);
 
     internal IDisposable Connect(BindingMember[] sources, BindingUpdateTiming timing, Action<TypedConnection> apply,

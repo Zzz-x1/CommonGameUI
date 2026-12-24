@@ -30,10 +30,11 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         public bool CanInteract => Ready && !Invalid && owner.Available && !owner._sourceDirty;
     }
 
-    private sealed class Seek(TKey key)
+    private sealed class Seek(TKey key, T item, float offset)
     {
         internal readonly TKey Key = key;
-        internal T? Item;
+        internal readonly T Item = item;
+        internal float ExpectedOffset = offset;
         internal bool Positioned;
         internal readonly TaskCompletionSource<bool> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal CancellationTokenRegistration Registration;
@@ -87,6 +88,17 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     public void SourceChanged()
     {
         _sourceDirty = true;
+        if (_seek == null) return;
+        // A collection can change and change back before the next presentation.
+        try
+        {
+            if (!ReferenceEquals(_items, _read(Connection))) FinishSeek(false);
+        }
+        catch (Exception error)
+        {
+            FinishSeek(false, error);
+            throw;
+        }
     }
 
     private void Subscribe(ObservableCollection<T>? items)
@@ -177,24 +189,21 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         }
         if (_seek is { } seek)
         {
-            if (seek.Result.Task.IsCompleted || !_index.TryFind(seek.Key, out int index) ||
-                (seek.Item != null && !ReferenceEquals(_index[index], seek.Item))) FinishSeek(false);
-            else
+            // A player scroll takes precedence even before the first positioning pass.
+            if (seek.Result.Task.IsCompleted || offset != seek.ExpectedOffset ||
+                !_index.TryFind(seek.Key, out int index) || !ReferenceEquals(_index[index], seek.Item))
+                FinishSeek(false);
+            else if (size > 0)
             {
-                seek.Item = _index[index];
-                // A move retains the explicit wait. A later player scroll supersedes it.
-                if (seek.Positioned && offset != _offset) FinishSeek(false);
-                else if (size > 0)
-                {
-                    offset = layout.ScrollTo(index, _index.Count, size);
-                    seek.Positioned = true;
-                }
+                offset = layout.ScrollTo(index, _index.Count, size);
+                seek.Positioned = true;
             }
         }
         int budget = afterLayout ? _remainingBudget : layout.Budget;
         _range = layout.Range(_index.Count, offset, size);
         if (_view.Offset != _range.Offset) _view.Offset = _range.Offset;
         _offset = _view.Offset;
+        if (_seek != null) _seek.ExpectedOffset = _offset;
         _size = size;
 
         // Retained cards must move even if an earlier gap exhausts the creation budget.
@@ -520,8 +529,8 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         T? item = null;
         if (_dirty && _items != null) item = _index.FindPending(_items, key);
         else if (!_dirty && _index.TryFind(key, out int index)) item = _index[index];
-        if (item == null && (_items != null || !_sourceDirty)) return Task.FromResult(false);
-        var seek = _seek = new Seek(key) { Item = item };
+        if (item == null) return Task.FromResult(false);
+        var seek = _seek = new Seek(key, item, _view.Offset);
         if (token.CanBeCanceled)
             seek.Registration = token.Register(() => seek.Result.TrySetCanceled(token));
         Connection.InvalidateList();

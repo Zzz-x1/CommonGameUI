@@ -204,8 +204,18 @@ public sealed class UIContext : IAsyncDisposable
     // Ancestors stay active to route input to a nested dialog, but their own controls are behind it.
     internal bool AllowsControlInput(UINode node)
     {
-        return PendingModal == null && !IsModalInputBlocked &&
-            (InputOwnerNode == null || InputOwnerNode.IsInteractive && IsWithin(node, InputOwnerNode));
+        if (PendingModal != null || IsModalInputBlocked ||
+            InputOwnerNode is { } owner && (!owner.IsInteractive || !IsWithin(node, owner))) return false;
+        for (var current = node; current != null; current = current.Parent)
+        {
+            if (current is not PageView page) continue;
+            if (!page.CanActivate) return false;
+            if (page.InputUnlocked) continue;
+            // An in-place argument update keeps the last published bindings until commit.
+            if (page is not WindowViewBase { Parent: PanelContainerNode, ButtonLocks: 0 } panel ||
+                !Kernel.UpdatingArguments(panel)) return false;
+        }
+        return true;
     }
 
     internal static bool AllowsInput(UINode node, UINode? owner)

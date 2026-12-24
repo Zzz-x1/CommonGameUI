@@ -15,6 +15,7 @@ internal sealed partial class WindowRequest
     internal IUITransition? Transition;
     private readonly WindowChannel? _channel;
     private readonly bool _withArgs;
+    internal bool ReplacingArguments => _withArgs && !NewOpening;
     private List<WindowRef>? _removed;
     internal object Key => Warm ? _page! : Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : _channel!;
     internal UINode? Current => Owner switch

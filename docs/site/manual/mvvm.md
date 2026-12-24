@@ -227,7 +227,7 @@ this.Bind("Player.Selected.Name", nameLabel.Bindable().Text, new BindingOptions
 
 预热的 Tab 首次显示时，`OneTime` 读取 VM，`OneWayToViewModel` 将控件初值写入 VM。完成首次同步后，缓存重开会保留显示值和草稿。显式调用 `ResumeBinding` 会立即读取 VM 的最新值。之后的属性变化默认使用 `EndOfFrame`。到了 UI 帧刷新点，每条待刷新的绑定只读取一次各来源的最新值，更新一次控件。手动通知、setter 校正后的回显也遵循这个时机。
 
-后续代码需要在当前调用内使用新的控件状态时，显式选择 `Immediate`，例如余额变化后立即禁用订单确认。同一 UI 线程上的多个窗口即使用不同的 Runtime，也会等一次同步编辑提交结束后再显示最终值。弹窗接管输入后，背景仍刷新显示，迟到的点击和编辑会被忽略。
+后续代码需要在当前调用内使用新的控件状态时，显式选择 `Immediate`，例如余额变化后立即禁用订单确认。同一 UI 线程上的多个窗口即使用不同的 Runtime，也会等一次同步编辑提交结束后再显示最终值。弹窗接管输入后，背景仍刷新显示。背景和正在切出或关闭的页面都会忽略迟到的点击和编辑。可见 Panel 原位换参时，提交前的操作仍作用于原数据。
 
 ```csharp
 this.Bind<bool>("Order.CanConfirm", SetConfirmEnabled,
@@ -330,7 +330,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 只在复用行内校验按压时的物品身份，列表中的固定按钮仍使用 `onClick`。Godot 背包用 Label、TextureRect 和根按钮，商店保留动画轨道依赖的具名控件。
 
-异步加载图标前后都调用 `list.TryGetItemView(id, out var current, out var version)`。比较行引用和代次，即使同一物品回来也要丢弃过期结果。选中状态和效果由项目维护。需要主动定位时，先用 `if (await list.ScrollToAsync(id))` 检查结果，再查询当前行。
+异步加载图标前后都调用 `list.TryGetItemView(id, out var current, out var version)`。比较行引用和代次，即使同一物品回来也要丢弃过期结果。选中状态和效果由项目维护。需要主动定位时，先用 `if (await list.ScrollToAsync(id))` 检查结果，再查询当前行。集合或目标不存在、等待期间换源或用户手动滚动时，定位返回 `false`。
 
 ### 既有集合目标
 

@@ -113,8 +113,8 @@ internal sealed partial class UIKernel
                 WriteBackdrop(prior.Backdrop, true, true);
             if (next?.Backdrop is { } backdrop)
             {
-                if (request.NewOpening && backdrop != prior?.Backdrop) WriteBackdrop(backdrop, false, false);
-                Raise(backdrop);
+                if (!request.NewOpening) Raise(backdrop);
+                else if (!request.Previewing && backdrop != prior?.Backdrop) WriteBackdrop(backdrop, false, false);
                 WriteBackdrop(backdrop, true, false);
                 if (!request.NewOpening) Raise(next.Instance!.Element!);
             }

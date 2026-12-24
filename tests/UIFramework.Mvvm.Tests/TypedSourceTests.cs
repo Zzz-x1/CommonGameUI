@@ -233,15 +233,21 @@ public sealed class TypedSourceTests
         UIOperation? close = null;
         var release = new TaskCompletionSource();
         var done = 0;
-        model.Action = model.OtherAction = async _ =>
+        model.Action = _ =>
+        {
+            // Both commands must already be running when the first close locks the page.
+            second.Click!();
+            return WaitForClose();
+        };
+        model.OtherAction = _ => WaitForClose();
+        async Task WaitForClose()
         {
             close ??= panel.CloseAsync(window);
             await close;
             done++;
             await release.Task;
-        };
+        }
         first.Click!();
-        second.Click!();
         host.Tick();
         Assert.True(close!.IsCompleted);
         close.GetResult();

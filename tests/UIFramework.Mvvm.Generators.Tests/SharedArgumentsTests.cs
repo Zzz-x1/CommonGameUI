@@ -44,5 +44,17 @@ public sealed class SharedArgumentsTests
             }
             """;
         Emit("OptionalClient", new[] { optional }, contracts, bag);
+        const string generic = """
+            using Contract;
+            public class Inventory
+            {
+                public void Read<T>(T page) where T : Bag.DetailView
+                {
+                    var id = page.ArgsSource().Id;
+                }
+            }
+            """;
+        Emit("GenericClient", new[] { generic }, contracts, bag);
+        Emit("DerivedClient", new[] { generic.Replace("Read<T>(T page)", "Read<T, U>(U page) where U : T") }, contracts, bag);
     }
 }

@@ -4,7 +4,25 @@ namespace UIFramework.Tests;
 
 public sealed class TypedContainerTests
 {
-    private sealed class Display(List<Display> order) : IUIElement, IUIResource
+    private sealed class Backdrop(List<Display> order) : Display(order), IUIBackdrop
+    {
+        public Task ShowAsync(bool playAnimation, CancellationToken token)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task HideAsync(bool playAnimation, CancellationToken token)
+        {
+            throw new NotSupportedException();
+        }
+
+        public void Restore(bool visible)
+        {
+            SetVisible(visible);
+        }
+    }
+
+    private class Display(List<Display> order) : IUIElement, IUIResource
     {
         internal TaskCompletionSource<bool>? Cleanup;
         internal Exception? RaiseFailure, RestoreFailure;
@@ -56,10 +74,17 @@ public sealed class TypedContainerTests
         }
     }
 
-    private sealed class Loader : IUIResourceLoader
+    private sealed class Loader : IUIResourceLoader, IUIBackdropFactory
     {
         internal readonly List<Display> Order = new();
         internal TaskCompletionSource<IUIResource>? Pending;
+
+        public Task<IUIBackdrop> CreateAsync(IUIElement? mount, Func<Task> requestDismiss, CancellationToken token)
+        {
+            var mask = new Backdrop(Order);
+            Order.Add(mask);
+            return Task.FromResult<IUIBackdrop>(mask);
+        }
 
         public Task<IUIResource> LoadAsync(string resource, CancellationToken token)
         {
@@ -167,6 +192,80 @@ public sealed class TypedContainerTests
         host.Tick();
         Assert.True(operation.IsCompleted);
         return operation.GetResult();
+    }
+
+    [Fact]
+    public async Task FailedModalPlacementRestoresTheSharedBackdropBeforePlayback()
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.ConfigureBackdrop(loader, ModalBackdropMode.Shared);
+        var lower = Tick(dialogs.OpenAsync(item, 1)).View;
+        var mask = (Display)dialogs.CurrentBackdrop!;
+        var error = new IOException("placement");
+        var display = new Display(loader.Order) { RaiseFailure = error };
+        loader.Pending = new();
+        loader.Pending.SetResult(display);
+        var open = dialogs.OpenAsync(item, 2, transition: Transitions.Async(_ =>
+            throw new InvalidOperationException("Playback requires successful placement.")));
+        host.Tick();
+        Assert.Same(error, Assert.Throws<IOException>(() => open.GetResult()));
+        Assert.Equal(new[] { mask, lower.Element }, loader.Order);
+        Assert.Equal(2, mask.Raises);
+        Assert.True(lower.IsInteractive);
+        Assert.Same(error, Assert.Single(host.Errors));
+    }
+
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("cancel")]
+    [InlineData("fail")]
+    public async Task SharedBackdropFollowsTheVisibleModalDuringEntry(string outcome)
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.ConfigureBackdrop(loader, ModalBackdropMode.Shared);
+        var lower = Tick(dialogs.OpenAsync(item, 1)).View;
+        var mask = (Display)dialogs.CurrentBackdrop!;
+        var rows = new TaskCompletionSource<bool>();
+        var upper = new Item { OpeningBindings = new DelayedRows(rows.Task) };
+        var details = new Window<Item, int>("Details", () => upper, windowMode: WindowInstanceMode.Multiple);
+        var playback = new TaskCompletionSource<bool>();
+        using var cancel = new CancellationTokenSource();
+        Display[]? sample = null;
+        var open = dialogs.OpenAsync(details, 2, cancel.Token, Transitions.Async(_ =>
+        {
+            sample = loader.Order.ToArray();
+            return playback.Task;
+        }));
+        host.Tick();
+        Assert.Null(sample);
+        Assert.True(loader.Order.IndexOf(mask) < loader.Order.IndexOf((Display)lower.Element!));
+        rows.SetResult(true);
+        host.Tick();
+        var shown = new[] { lower.Element, mask, upper.Element };
+        var error = new IOException("opening");
+        if (outcome == "cancel") cancel.Cancel();
+        if (outcome == "fail") playback.SetException(error);
+        else playback.SetResult(true);
+        host.Tick();
+        if (outcome == "complete")
+        {
+            Assert.Same(upper, open.GetResult().View);
+            Assert.Equal(shown, loader.Order);
+        }
+        else
+        {
+            if (outcome == "fail") Assert.Same(error, Assert.Throws<IOException>(() => open.GetResult()));
+            else Assert.ThrowsAny<OperationCanceledException>(() => open.GetResult());
+            Assert.Equal(new[] { mask, lower.Element }, loader.Order);
+            Assert.True(lower.IsInteractive);
+        }
+        Assert.Equal(shown, sample);
+        Assert.Equal(2, mask.Raises);
+        Assert.Equal(1, sample![2].Raises);
     }
 
     [Fact]
