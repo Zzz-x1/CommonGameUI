@@ -3942,17 +3942,47 @@ Bind.Text(title, "Item.Name");
 
 **实时预览留待后续评估。** 本次先让界面制作者能用静态样本检查布局、文字和交互状态。若后续排版迭代需要随编辑即时更新，再讨论刷新时机、数据来源与开销。实时预览不在本次实施和验收范围内。此项延期不影响游戏运行时的 MVVM 增量刷新。
 
+#### 阶段 7 · 通用双向输入（已确认）
+
+**购买数量和区间筛选。** 普通控件可用 `Bind.TwoWay(slider, vm.Volume)`，需要业务规则时用 `Bind.TwoWay(slider, vm.Volume, static (settings, value) => settings.Preview(value))`。快捷写法由引擎或项目扩展提供。控件可直接使用通用入口，无需基类或额外接口。Unity 的下拉列表可把选项 0 转为数量 1，Godot 的数量控件可把浮点事件转为整数。
+
+```csharp
+Bind.TwoWay(
+    picker,
+    vm.Quantity,
+    apply: static (control, value) => control.SetValueWithoutNotify(value),
+    subscribe: static (control, edit) =>
+    {
+        control.Edited += edit;
+        return () => control.Edited -= edit;
+    });
+```
+
+**通用入口。** `Binder.TwoWay(target, source, apply, subscribe[, commit], timing)` 返回 `IDisposable`。输入默认 `BindingUpdateTiming.Immediate`。单来源的显示函数是 `Action<TTarget,TValue>`，事件连接是 `Func<TTarget,Action<TEdit>,Action>`，返回解除监听的操作。自定义提交是同步的 `Action<TOwner,TEdit>`。显示值与编辑值的类型可以不同。省略提交时，两种类型相同，由 `PropertyRef` 提供生成的直接 setter。连接只读成员时，自动写回应在订阅控件前明确报错。结构体参数字段始终只读，路径下 VM 的可写属性仍能编辑。
+
+**组合编辑。** 支持一至三个来源。多来源显示函数按声明顺序接收值，显式提交按相同顺序接收各路径当前的叶成员所有者和一次编辑值。即使所有者类型相同也按路径区分。提交开始前同步解析当前来源。一次同步提交内完成所有写入，事件返回前合并即时刷新。提交自身没有异步等待、手动批处理开关或数据回滚。监听接入和回显引起的同步编辑不再次写回。无效输入、校正后值相等及部分写入后出错都要按当前有效状态安排回显。提前释放、休眠和关闭后旧监听不能继续写入。
+
+#### 阶段 7 · 按成员索引的订阅与刷新（已确认）
+
+**选择依据。** 独立 C# 原型在 Apple M6、.NET 11 Release 的 24 组配对试验中，用 1,500 次解除加 1,500 次登记测得索引链表 6.40 µs、按成员连续数组 7.29 µs。10,000 条绑定、30,000 条订阅滚动后的索引保留量分别约 430 和 1,477 KiB。单一余额连续变化三次且有 2,000 个观察者时，含刷新在内的中位 CPU 耗时分别为 27.60 和 12.96 µs。两者预热后的测量区间均无托管分配。依据常见页面的空间、频繁重接与维护成本，采用单一索引链表。以上为模拟负载，正式实现另做验证。
+
+**连接。** `MvvmRuntime` 在 UI 线程按 VM 引用身份定位来源。同一运行时共享该实例的上游监听。构建时定义成员编号，强类型与序列化入口连接到同一成员。每个成员保存首订阅索引，运行时复用结构体数组保存绑定索引和前后索引。绑定持有可直接摘除的订阅位置。空闲槽可重用，释放清理引用。普通值变化只遍历受影响成员及其已声明依赖，路径中间实例替换时才重接失效分支。命令按资格依赖和该实例该命令的忙碌状态定位，执行前再检查。
+
+**调度。** 遍历订阅时只登记工作，避免用户回调在遍历中改链。沿用既有帧入口和绑定对象。可复用的待处理与处理中缓冲保存绑定索引及版本，按绑定去重。只对有工作的绑定维护声明顺序。即将执行时先清除该条排队标志，尚未处理的绑定读取最新值。绘制前刷新期间新增或已处理的展示工作保留到下一帧。即时工作在最外层同步提交后处理，避免递归和循环写入。释放、取消、休眠或槽位复用使旧记录失效，旧版本不得清掉新工作的标记。单个回调失败不得阻断独立工作。无变化时不扫描全部绑定、来源或页面。共享运行时每帧只处理一次。
+
+**可见性与所有权。** 完全隐藏但仍打开的 View 保留订阅，按该页合并变化，恢复显示和转场前补齐。模态下仍可见的背景照常刷新。关闭进入缓存时停用输入、撤销待刷新工作并解除监听，重开按本次提交的参数重新连接、首读一次。仅销毁所属绑定，业务提供的 VM 仍归业务。异步命令完成后由 UI 线程观察一次并解除跟踪。不得因关闭而丢失原始异常，旧操作也不能影响重开的会话。
+
 #### 计算属性与刷新时机
 
 **计算属性的依赖全部显式声明，支持跨 ViewModel 路径。** 每个计算属性列出全部直接依赖，包含条件分支可能使用的来源。框架只依据声明建立依赖关系，不分析 getter 或在运行时采集读取路径。`Total` 依赖 `UnitPrice` 和 `Quantity`，`CanBuy` 依赖 `Player.Gold` 和 `Total`。单价变化时框架沿声明通知购买资格，业务无需重复列出间接依赖。
 
-**工具和运行时分工提案。** IL Weaver 校验显式声明的成员与循环关系，生成类型共享的依赖表和通知入口。运行时按实例连接来源与控件，替换来源时切换订阅。外部业务服务可通过事件显式通知相关属性。编辑器和 C# 共用成员信息。
+**工具和运行时分工。** IL Weaver 校验显式声明的成员与循环关系，生成类型共享的依赖表和通知入口。运行时按实例连接来源与控件，替换来源时切换订阅。外部业务服务可通过事件显式通知相关属性。编辑器和 C# 共用成员信息。
 
 **按绑定用途自动决定刷新时机，允许显式指定。** 可见页面的双向输入立即写回数据。一次同步输入提交结束时，统一回显校正值、刷新受影响的即时绑定和命令可用性。独立赋值仍按绑定时机生效。普通展示在绘制前合并，列表与布局集中处理。C# 和编辑器都可以为展示绑定覆盖默认时机。命令执行前始终根据当前数据核验资格。首显、隐藏和缓存规则仍然生效。
 
 **购买示例。** 玩家把数量改为 2，随后金币降到比总价少 1。购买按钮当场禁用，报价在绘制前读取最终数量与余额一次。若余额恢复后立即点击购买，确认框使用最新数量。需要当场读取新文本来计算大小的提示框，可以单独选择立即更新。
 
-**按成员定位绑定的提案。** 构建时给 VM 类型的可绑定成员分配编号，按声明生成依赖表。绑定时将可视化配置与 C# 声明解析到相同的成员，运行时按 VM 实例和成员编号查找订阅。数量变化沿 `Quantity → Total → CanBuy` 传播，在同一次变更中对同一目标去重。购买按钮立即更新，报价在绘制前合并。命令自身的忙碌状态单独触发更新，点击时照常核验资格。
+**按成员定位绑定。** 构建时给 VM 类型的可绑定成员分配编号，按声明生成依赖表。绑定时将可视化配置与 C# 声明解析到相同的成员，运行时按 VM 实例和成员编号查找订阅。数量变化沿 `Quantity → Total → CanBuy` 传播，在同一次变更中对同一目标去重。购买按钮立即更新，报价在绘制前合并。命令自身的忙碌状态单独触发更新，点击时照常核验资格。
 
 **复杂页面的性能。** 在相同刷新时机下，分别验证首次打开、修改单行、余额影响多行和排序变化。比较访问行数、求值次数、控件写入次数、CPU 耗时和托管分配。单独核对变化定位与列表差异计算是否扫描全表。暂无新版实测。
 
@@ -3996,7 +4026,7 @@ public bool CanBuy => Player.Gold >= Total;
 | A 的通知迟到，随后 B 的金币变化 | 旧通知不触发当前页面，B 的新余额触发购买资格更新 |
 | 移除提示，按钮仍在使用 | 只移除提示自己的绑定，按钮继续响应。最后一个观察者离开后释放对应监听 |
 
-**数据与执行提案。** VM 类型共享依赖路径。运行时按来源实例身份和成员编号定位观察记录，同一来源的观察者共享上游监听，分别保留各自的刷新时机和释放权。参考[现有路径重连](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L294)和[单条绑定内的复用](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.Callbacks.cs#L86)。普通 C# 读取无需建立监听。已打开但隐藏的页面继续记录变化，休眠页面重开时读取当前来源。
+**数据与执行。** VM 类型共享依赖路径。运行时按来源实例身份和成员编号定位观察记录，同一来源的观察者共享上游监听，分别保留各自的刷新时机和释放权。参考[现有路径重连](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L294)和[单条绑定内的复用](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.Callbacks.cs#L86)。普通 C# 读取无需建立监听。已打开但隐藏的页面继续记录变化，休眠页面重开时读取当前来源。
 
 **替换判断（已确认）。** [现有 setter 的相等判断](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/Notifications.cs#L17)使用默认值比较。新版对普通值保留值比较，作为依赖来源的 VM 使用 `ReferenceEquals`。同帧 A → B → A 时，第一次连接的迟到通知不能影响第二次 A。计算属性与直接绑定共用上述路径规则。
 
@@ -4011,13 +4041,13 @@ public bool CanBuy => Player.Gold >= Total;
 | 同步提交回调结束 | 10–20 | 回显最终区间。校验只读一次 10–20，按钮保持可用 |
 | 绘制前 | 此时的最新值 | 合并更新普通文本和布局 |
 
-**旧行为与执行提案。** [原有测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/CallbackInputTests.cs#L90)中，另一条即时绑定会读到中间值 3–8。[普通属性写回](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L479)和[自定义输入](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.Callbacks.cs#L164)拟共用一个同步提交入口。最外层写入结束时处理待刷新的有效目标。来源替换时立即使旧连接失效，命令实际执行前仍检查当前资格。这个边界独立于每帧一次的窗口结构提交。
+**旧行为与执行顺序。** [原有测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/CallbackInputTests.cs#L90)中，另一条即时绑定会读到中间值 3–8。[普通属性写回](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L479)和[自定义输入](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.Callbacks.cs#L164)拟共用一个同步提交入口。最外层写入结束时处理待刷新的有效目标。来源替换时立即使旧连接失效，命令实际执行前仍检查当前资格。这个边界独立于每帧一次的窗口结构提交。
 
-**失败处理提案。** 若第二次赋值失败，保留已生效的写入，其他有效绑定按实际数据刷新。原始写入异常优先传播，后续回显或清理异常另外记录并保留。参考[现有输入失败测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/CallbackInputTests.cs#L128)。
+**失败处理。** 若第二次赋值失败，保留已生效的写入，其他有效绑定按实际数据刷新。原始写入异常优先传播，后续回显或清理异常另外记录并保留。参考[现有输入失败测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/CallbackInputTests.cs#L128)。
 
 **setter 写入后抛错的风险。** [Godot 设置页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPlayerVm.cs#L22)先更新音量字段，再调用应用设置的方法。若后者抛错，[现有 Weaver](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs#L198)将无法执行后续值比较。建议在异常路径重新核对该属性的实际值，若已改变，仍让相关绑定同步。读值或刷新再失败时保留最初的异常。
 
-**防止回显造成重复提交的提案。** 控件回显产生的同步输入事件不再次写回。刷新回调真正修改 VM 时，尚未处理的目标直接读取新值，正在处理或已经处理过的即时目标留到下一轮同步刷新，避免递归调用刷新函数。发现循环写入时明确报告错误。普通展示继续遵循绘制前的刷新规则。
+**防止回显造成重复提交。** 控件回显产生的同步输入事件不再次写回。刷新回调真正修改 VM 时，尚未处理的目标直接读取新值，正在处理或已经处理过的即时目标留到下一轮同步刷新，避免递归调用刷新函数。发现循环写入时明确报告错误。普通展示继续遵循绘制前的刷新规则。
 
 ### 47.14 普通列表与虚拟列表
 

@@ -327,6 +327,16 @@ node scripts/Check-Docs.mjs
 
 **已知回归风险。** 把四个问题固定为独立测试。玩家已作答时取消不能留下无响应的弹窗。集合局部构建失败后，下一次有效变更仍能同步。更换来源后，旧集合晚到的通知不污染新列表。值相等的不同 VM 不能共用命令忙碌状态。前两条分别在阶段 4 和 8 检查，后两条在阶段 7 与 8 联合检查。
 
+### 阶段 7 实施清单
+
+**依据与边界。** 遵循[设计决策第 47.13 节](design-decisions.md#4713-mvvm-的数据来源与刷新)，从阶段 6 的 `48ad9b6` 开始，目标分支 `main-dev`。复用现有可选 MVVM、宿主帧入口及 UI 线程约定。框架运行时禁止反射。保留普通 C#、生成成员和引擎适配，暂缓 unsafe、混合存储和阶段 8 虚拟列表。每项先添加可重现的测试，再实现、回归、审查并提交。
+
+- [ ] **成员通知与订阅。** 在 `src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs`、`src/UIFramework.Mvvm/Notifications.cs`、`BindingScope.Typed.cs` 和生成成员入口按引用身份及成员编号连接。用可复用的索引双向链表、空闲槽和绑定持有的位置完成直接删除。稳定路径复用订阅，保留外部通知和跨程序集依赖。以 `DependencyTests`、`TypedSourceTests` 和织入测试核对重复路径、继承、旧分支与 A → B → A、首末观察者及无关成员零回调。
+- [ ] **刷新与回收。** 在 `BindingUpdates.cs`、`MvvmRuntime.cs`、`MvvmFrameDriver.cs` 中只处理受影响的绑定，复用带版本的双缓冲。按声明顺序读取最终值，避免遍历回调期间重入。用 `BindingPauseTests.Frame.cs` 验证跨来源去重、刷新中追加、注销并复用同一槽、异常隔离、空帧及两上下文共用运行时。
+- [ ] **通用双向输入。** 在 `Binder.cs`、`BindingSources.cs`、生成器、`BindingScope.Callbacks.cs` 及两端适配中实现 `TwoWay`。自动 setter 和显式提交共用调度。支持一至三个输入、不同编辑类型及订阅返回解除操作。原有输入走相同提交边界。用 `CallbackInputTests` 和强类型用例核对区间两次写入只读最终值、只读参数拒绝写回、校正回显、回显防重入、提交中销毁、setter 改值后抛错与原始异常优先。
+- [ ] **可见性和寿命。** 在 `MvvmModule.cs`、`BindingScope.cs` 和命令执行路径接入已提交的显隐与关闭状态。验证隐藏页补齐、可见模态背景、休眠重开、失败换参、主动释放、过期编辑与旧异步结果。命令按 VM 身份隔离，执行前检查资格。完成驱动的观察替代逐帧任务快照，结束后解除跟踪。覆盖 `RuntimeTests`、暂停及快速重开测试。
+- [ ] **实测与交付。** 在正式运行时对照稀疏变化、高频重接、空帧和重复编辑，记录遍历、实际控件写入和预热后分配。单独说明首次连接与容量增长成本。同步两端示例、双语文档和引擎实际引用的程序集。运行 Core、MVVM、生成器 Release 测试、文档检查和 Godot 无头验证。Unity 只在隔离项目用 `-batchmode -nographics` 运行，核验每次启动日志中的空图形设备和测试 XML。独立审查修复后提交，PR 标明阶段 6 依赖、实测范围及剩余风险。
+
 ## 阶段 8 普通列表、虚拟列表与关联转场
 
 **依赖 5、7。** 先用 [集合条目](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/CollectionItems.cs)完成按稳定物品 ID 的普通列表，再对接 [Unity](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Unity/Runtime/CollectionTarget.cs) 和 [Godot](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm.Godot/CollectionTarget.cs) 视口。合并集合变化，区分身份、位置和绑定代次。首批移位保留等待，被替换则撤销旧等待，迟到回执不能覆盖新行。
