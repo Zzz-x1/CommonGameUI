@@ -311,7 +311,9 @@ node scripts/Check-Docs.mjs
 
 **验证记录。** 本阶段独立基于 `main-dev` 的 `ee77d79`，未引入阶段 5。SDK 11 Release 通过 Core 350 项、MVVM 172 项、MVVM 生成器 15 项。Godot 4.7.2 .NET 的独立窗口生成用例通过，客户端织入 10 个 VM，功能 165 项、寿命 19 项通过。文档检查覆盖 100 个 Markdown 文件和 32 组双语页面。
 
-**Unity 验证边界。** 用户要求停止 Unity 测试前，已完成 6000.3.24f1 的 Core 适配器与原生用例引用编译（已有 CS0649 一条），隔离的 2022.3.62f3 Play Mode 原生用例 11 项、客户端 5 项通过。客户端测试副本使用匹配 Mono.Cecil 0.11.4 的 Weaver。最后一轮运行时及依赖修复仅做 .NET 与 Godot 回归，同步正式程序集后未再启动 Unity。
+**Unity 验证边界。** 6000.3.24f1 的 Core 适配器与原生用例引用编译通过（已有 CS0649 一条），未安装该版编辑器。阶段 6 的最终程序集在隔离的 2022.3.62f3 中运行 Play Mode，独立窗口生成与 Core 原生用例 11/11、客户端 5/5。场景准备、Core 和客户端独立日志均记录 `-batchmode`、`-nographics`、`NullGfxDevice` 与 `Renderer: Null Device`。首轮客户端 3/5，Game View 无法初始化且默认 640×480 下设置按钮越界。无图形模式下测试改用 CanvasScaler 的 Expand 适配屏幕，保留射线命中与点击断言。未验证 GPU 绘制。仅客户端测试副本使用匹配 Mono.Cecil 0.11.4 的 Weaver。
+
+**阶段 5 集成。** 与阶段 5 的 `ce1d9b6` 做 `git merge-tree` 检查，仅 Core DLL/PDB 出现冲突。集成后应从合并源码重新生成程序集，并核对转场首帧与绑定首读顺序。两条分支仍独立，未验证组合行为。
 
 ## 阶段 7 按变化刷新控件并管理 VM 寿命
 
