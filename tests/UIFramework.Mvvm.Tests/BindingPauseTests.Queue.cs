@@ -87,4 +87,27 @@ public sealed partial class BindingPauseTests
         else selected.Value = next;
         Assert.Equal(new[] { 1, 2 }, writes);
     }
+
+    [Theory]
+    [InlineData(BindingMode.OneTime)]
+    [InlineData(BindingMode.OneWayToViewModel)]
+    public async Task WakePreservesOneTimeDisplayAndInputOnlyDraft(BindingMode mode)
+    {
+        await using var ui = Context();
+        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+        var windows = new PanelContainerNode();
+        await windows.AttachAsync(ui.Root, "Windows");
+        var page = await windows.OpenAsync<UINode>();
+        var cart = new PlayerVm { Amount = 7 };
+        var target = new Target { Value = 7 };
+        page.SetViewModel("Cart", cart);
+        page.Bind("Cart.Amount", target, mode);
+        await windows.CloseAsync(page);
+        cart.Amount = 42;
+        await windows.OpenAsync<UINode>();
+        Assert.Equal(7, target.Value);
+        Assert.Equal(42, cart.Amount);
+        target.Edit(17);
+        Assert.Equal(mode == BindingMode.OneTime ? 42 : 17, cart.Amount);
+    }
 }
