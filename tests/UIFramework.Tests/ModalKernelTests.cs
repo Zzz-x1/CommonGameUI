@@ -860,4 +860,27 @@ public sealed class ModalKernelTests
         Assert.Null(modal.Current);
         Assert.True(background.IsInteractive);
     }
+
+    [Fact]
+    public async Task FailedModalPlaybackHoldsItsMaskAndBackgroundUntilCleanup()
+    {
+        await using var ui = await Create();
+        var native = new TaskCompletionSource<bool>();
+        var bad = new Exception("failed");
+        var request = modal.OpenAsync(settings, transition: Transitions.Group(
+            enter: Transitions.Async(_ => native.Task),
+            shared: Transitions.Async(_ => throw bad)), origin: () => settings);
+        host.Tick();
+        var mask = Assert.Single(masks.Made);
+        Assert.True(mask.Visible);
+        Assert.Equal(0, mask.Disposals);
+        Assert.False(request.IsCompleted || background.IsInteractive || mask.Interactive);
+        native.SetResult(true);
+        host.Tick();
+        Assert.Same(bad, Assert.Throws<Exception>(() => request.GetResult()));
+        Assert.True(background.IsInteractive);
+        Assert.Equal(1, mask.Disposals);
+        Assert.Equal(1, Assert.Single(loader.Loaded).Disposals);
+        Assert.Null(modal.Current);
+    }
 }

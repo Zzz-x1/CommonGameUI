@@ -314,4 +314,143 @@ public sealed class TypedContainerTests
         host.Tick();
         Assert.Same(error, Assert.Throws<Exception>(first.GetResult));
     }
+
+    [Theory]
+    [InlineData("pop")]
+    [InlineData("reference")]
+    [InlineData("single")]
+    [InlineData("explicit")]
+    public async Task DirectReturnReusesTheAcceptedOpeningAndResolvesItsOriginAgain(string route)
+    {
+        await using var ui = await Create();
+        var trace = new List<string>();
+        IUITransition Mark(string name)
+        {
+            return Transitions.Async(context =>
+            {
+                trace.Add($"{name}/{context.Node.Name}/{context.Entering}/{context.Origin}");
+                return Task.CompletedTask;
+            });
+        }
+        var original = Tick(pages.PushAsync(inventory));
+        original.View.Transition = Mark("wrong");
+        object? icon = "before";
+        var pair = Transitions.Pair(
+            open: Transitions.Group(exit: Mark("out"), enter: Mark("open"), shared: Mark("expand")),
+            close: Transitions.Group(exit: Mark("close"), enter: Mark("in"), shared: Mark("collapse")));
+        Tick(pages.PushAsync(item, 7, transition: pair, origin: () => icon));
+        Assert.Equal(new[] { "out/Inventory/False/before", "open/Item/True/before", "expand/Item/True/before" }, trace);
+        trace.Clear();
+        icon = "after";
+        var back = route switch
+        {
+            "pop" => pages.PopAsync(),
+            "reference" => pages.PopToAsync(original),
+            "single" => pages.PushAsync(inventory),
+            _ => pages.PopAsync(transition: Mark("override"))
+        };
+        host.Tick();
+        back.GetResult();
+        if (route == "explicit") Assert.Equal(new[] { "override/Item/False/after" }, trace);
+        else Assert.Equal(new[] { "close/Item/False/after", "in/Inventory/True/after", "collapse/Item/False/after" }, trace);
+        Assert.True(original.View.IsInteractive);
+    }
+
+    [Fact]
+    public async Task CrossLayerReturnNeverUsesAnIntermediateOriginOrOverride()
+    {
+        await using var ui = await Create();
+        var home = Tick(pages.PushAsync(inventory));
+        Tick(pages.PushAsync(item, 1));
+        var pair = Transitions.Pair(Transitions.None, Transitions.Async(_ => throw new Exception()));
+        Tick(pages.PushAsync(item, 2, transition: pair, origin: () => throw new Exception()));
+        TransitionContext? observed = null;
+        home.View.Transition = Transitions.Async(context =>
+        {
+            observed = context;
+            return Task.CompletedTask;
+        });
+        var back = pages.PopToAsync(home);
+        host.Tick();
+        back.GetResult();
+        Assert.Same(home.View, observed!.Target);
+        Assert.Equal(2, ((Item)observed.Source!).Parameters);
+        Assert.Null(observed.Origin);
+    }
+
+    [Fact]
+    public async Task FailedPlaybackWaitsForTheOtherWriterAndRetainsAllCleanupErrors()
+    {
+        await using var ui = await Create();
+        var home = Tick(pages.PushAsync(inventory));
+        var first = new Exception("failed");
+        var second = new Exception("cleanup");
+        var stop = new TaskCompletionSource<bool>();
+        var cleanups = 0;
+        CancellationToken token = default;
+        var effects = Transitions.Group(
+            exit: Transitions.Async(context =>
+            {
+                token = context.CancellationToken;
+                return stop.Task;
+            }, _ =>
+            {
+                cleanups++;
+                throw second;
+            }),
+            enter: Transitions.Async(_ => Task.FromException(first), _ => cleanups++));
+        var open = pages.PushAsync(item, 1, transition: effects);
+        host.Tick();
+        Assert.True(token.IsCancellationRequested);
+        Assert.False(open.IsCompleted || home.View.IsInteractive);
+        Assert.Equal(0, cleanups);
+        Assert.Equal(2, loader.Order.Count);
+        stop.SetResult(true);
+        host.Tick();
+        Assert.Same(first, Assert.Throws<Exception>(() => open.GetResult()));
+        Assert.Same(second, Assert.Single(UIFailure.GetSecondaryExceptions(first)));
+        Assert.Equal(2, cleanups);
+        Assert.True(home.View.IsInteractive);
+        Assert.Single(loader.Order);
+    }
+
+    [Fact]
+    public async Task CancelledDirectReturnCanRetryAfterTheItemIsFilteredOut()
+    {
+        await using var ui = await Create();
+        var home = Tick(pages.PushAsync(inventory));
+        var stop = new TaskCompletionSource<bool>();
+        var calls = 0;
+        var resolved = 0;
+        object? icon = new();
+        var pair = Transitions.Pair(Transitions.None, Transitions.Group(
+            exit: Transitions.Async(_ =>
+            {
+                calls++;
+                return Task.CompletedTask;
+            }),
+            shared: Transitions.Async(_ => stop.Task)));
+        var top = Tick(pages.PushAsync(item, 2, transition: pair, origin: () =>
+        {
+            resolved++;
+            return icon;
+        }));
+        using var cancel = new CancellationTokenSource();
+        var back = pages.PopAsync(cancel.Token);
+        host.Tick();
+        cancel.Cancel();
+        host.Tick();
+        Assert.False(back.IsCompleted || top.View.IsInteractive);
+        stop.SetResult(true);
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(back.GetResult);
+        Assert.True(top.View.IsInteractive && !home.View.IsVisible);
+        icon = null;
+        var retry = pages.PopAsync();
+        host.Tick();
+        retry.GetResult();
+        Assert.Equal(2, calls);
+        Assert.Equal(2, resolved);
+        Assert.True(home.View.IsInteractive);
+    }
 }

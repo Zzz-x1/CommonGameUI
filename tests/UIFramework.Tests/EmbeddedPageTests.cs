@@ -4,9 +4,21 @@ namespace UIFramework.Tests;
 
 public sealed class EmbeddedPageTests
 {
-    private sealed class Display : IWindowElement, IEmbeddedPages, IUIResource, IUIResourceLoader
+    private sealed class WindowViewForClock : WindowView
+    {
+    }
+
+    private sealed class Display : ITransitionLayout, IWindowElement, IEmbeddedPages, IUIResource, IUIResourceLoader
     {
         internal readonly List<KeyValuePair<string, IWindowElement>> Children = new();
+        internal Action? Opening;
+        internal int Layouts;
+        public void PrepareLayout()
+        {
+            if (!Visible) throw new InvalidOperationException();
+            Layouts++;
+        }
+
         internal bool Visible, Interactive;
         internal int Loads;
         internal Task<int> Data = Task.FromResult(1);
@@ -89,6 +101,7 @@ public sealed class EmbeddedPageTests
         protected override void OnOpen()
         {
             Opens++;
+            ((Display)Element!).Opening?.Invoke();
             Prepare(ct =>
             {
                 Token = ct;
@@ -261,7 +274,7 @@ public sealed class EmbeddedPageTests
     public async Task PrewarmIsDeferredHiddenAndJoinedByFirstSelection()
     {
         await using var ui = await Create();
-        ui.PrewarmBudget = TimeSpan.Zero;
+        host.Clock.PrewarmBudget = TimeSpan.Zero;
         view.Warm = true;
         var pending = new TaskCompletionSource<int>();
         materials.Data = pending.Task;
@@ -270,7 +283,7 @@ public sealed class EmbeddedPageTests
         open.GetResult();
         host.Tick();
         Assert.Single(view.Tabs.Children);
-        ui.PrewarmBudget = TimeSpan.FromSeconds(1);
+        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(1);
         host.Tick();
         var second = (Category)view.Tabs.GetChild("Materials");
         Assert.Equal(1, second.Opens);
@@ -370,5 +383,142 @@ public sealed class EmbeddedPageTests
         Assert.ThrowsAny<Exception>(() => open.GetResult());
         Assert.Empty(stack.History);
         Assert.False(root.Visible);
+    }
+
+    [Fact]
+    public async Task ASecondContextsCurrentSelectionPrecedesPrewarming()
+    {
+        await using var ui = await Create();
+        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
+        view.Warm = true;
+        var first = stack.PushAsync(bag);
+        host.Tick();
+        first.GetResult();
+        await using var other = new UIContext(host, new TestHost(), host);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(other.Root, "Other");
+        int pagesAtOpen = 0;
+        var demand = panel.OpenAsync(new Window<WindowViewForClock>("Current", () =>
+        {
+            pagesAtOpen = view.Tabs.Children.Count;
+            return new WindowViewForClock();
+        }));
+        host.Tick();
+        demand.GetResult();
+        Assert.Equal(1, pagesAtOpen);
+        Assert.Equal(2, view.Tabs.Children.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TabOrderUsesCommittedSelectionAndDeclarationOrderAfterFailureOrSuccess(bool fail)
+    {
+        await using var ui = await Create();
+        var trace = new List<string>();
+        var error = new Exception("invalid resource");
+        var first = stack.PushAsync(bag);
+        host.Tick();
+        first.GetResult();
+        view.Tabs.DefaultTransition = Transitions.Async(context =>
+        {
+            trace.Add($"default {context.SourceIndex} {context.TargetIndex}");
+            return Task.CompletedTask;
+        });
+        var change = view.Tabs.SwitchAsync("Other", transition: Transitions.Async(context =>
+        {
+            trace.Add($"override {context.SourceIndex} {context.TargetIndex}");
+            return fail ? Task.FromException(error) : Task.CompletedTask;
+        }));
+        var next = view.Tabs.SwitchAsync("Materials");
+        host.Tick();
+        if (fail) Assert.Same(error, Assert.Throws<Exception>(change.GetResult));
+        else change.GetResult();
+        host.Tick();
+        next.GetResult();
+        Assert.Equal(new[] { "override 0 2", fail ? "default 0 1" : "default 2 1" }, trace);
+        Assert.Equal(1, materials.Layouts);
+        Assert.True(materials.Interactive && !plain.Visible);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ParentExitWaitsForChildWritersAndRestoresCommittedSubtree(bool fail)
+    {
+        await using var ui = await Create();
+        var opening = stack.PushAsync(bag);
+        host.Tick();
+        opening.GetResult();
+        var stop = new TaskCompletionSource<bool>();
+        int childCleanups = 0, exits = 0;
+        CancellationToken child = default;
+        var change = view.Tabs.SwitchAsync("Materials", transition: Transitions.Async(context =>
+        {
+            child = context.CancellationToken;
+            return stop.Task;
+        }, _ => childCleanups++));
+        host.Tick();
+        Assert.True(materials.Visible && equipment.Visible);
+        Assert.False(materials.Interactive || equipment.Interactive);
+        var error = new Exception("exit");
+        var close = stack.PopAsync(transition: Transitions.Async(_ =>
+        {
+            Assert.Equal(1, childCleanups);
+            Assert.True(equipment.Visible && head.Visible);
+            Assert.False(materials.Visible);
+            Assert.Equal("Equipment", view.Tabs.CurrentName);
+            exits++;
+            return fail ? Task.FromException(error) : Task.CompletedTask;
+        }));
+        Assert.True(child.IsCancellationRequested);
+        host.Tick();
+        Assert.Equal(0, childCleanups + exits);
+        Assert.False(close.IsCompleted || change.IsCompleted || view.IsInteractive);
+        stop.SetResult(true);
+        host.Tick();
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(change.GetResult);
+        Assert.Equal(1, childCleanups);
+        Assert.Equal(1, exits);
+        if (fail)
+        {
+            Assert.Same(error, Assert.Throws<Exception>(close.GetResult));
+            Assert.True(root.Interactive && equipment.Interactive && head.Interactive);
+            Assert.False(materials.Visible);
+        }
+        else
+        {
+            close.GetResult();
+            Assert.False(root.Visible || equipment.Visible || head.Visible);
+        }
+    }
+
+    [Fact]
+    public async Task HostBudgetChecksEachNestedCreationAndDemandResumesTheSameSubtree()
+    {
+        await using var ui = await Create();
+        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
+        view.Initial = "Other";
+        view.Configure = tabs => tabs.Prewarm("Equipment");
+        equipment.Opening = () => host.Clock.PrewarmBudget = TimeSpan.Zero;
+        var first = stack.PushAsync(bag);
+        host.Tick();
+        first.GetResult();
+        host.Tick();
+        var partial = (Equipment)view.Tabs.GetChild("Equipment");
+        Assert.Equal(1, partial.Opens);
+        Assert.Empty(partial.Nested.Children);
+        Assert.Equal(1, host.Clock.PrewarmOverruns);
+        host.Tick();
+        Assert.Empty(partial.Nested.Children);
+        var selected = view.Tabs.SwitchAsync("Equipment");
+        host.Tick();
+        host.Tick();
+        selected.GetResult();
+        Assert.Equal(1, partial.Opens);
+        Assert.Equal("Head", partial.Nested.CurrentName);
+        Assert.True(head.Visible && head.Interactive);
+        Assert.Equal(1, host.Clock.PrewarmOverruns);
     }
 }

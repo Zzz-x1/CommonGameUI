@@ -45,18 +45,6 @@ public sealed class UIContext : IAsyncDisposable
         foreach (var extension in _contextExtensions) extension.Initialize(this);
     }
 
-    private TimeSpan _prewarmBudget = TimeSpan.FromMilliseconds(1);
-    public TimeSpan PrewarmBudget
-    {
-        get { Host.VerifyAccess(); return _prewarmBudget; }
-        set
-        {
-            Host.VerifyAccess();
-            if (value < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(value));
-            _prewarmBudget = value;
-        }
-    }
-
     private UIKernel? _kernel;
     internal UIKernel Kernel
     {
@@ -66,7 +54,11 @@ public sealed class UIContext : IAsyncDisposable
             if (_kernel == null)
             {
                 _kernel = new UIKernel(this);
-                if (Host is IUIFrameHost frames) frames.Frame += _kernel.OnFrame;
+                if (Host is IUIFrameHost frames)
+                {
+                    frames.Clock.Frame += _kernel.OnFrame;
+                    frames.Clock.Warmup += _kernel.Prewarm;
+                }
             }
             return _kernel;
         }
@@ -76,7 +68,11 @@ public sealed class UIContext : IAsyncDisposable
     {
         Host.VerifyAccess();
         if (_kernel == null) return Task.CompletedTask;
-        if (Host is IUIFrameHost frames) frames.Frame -= _kernel.OnFrame;
+        if (Host is IUIFrameHost frames)
+        {
+            frames.Clock.Frame -= _kernel.OnFrame;
+            frames.Clock.Warmup -= _kernel.Prewarm;
+        }
         return _kernel.ShutdownAsync();
     }
 

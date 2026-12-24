@@ -7,7 +7,7 @@ internal sealed partial class WindowRequest
     private List<EmbeddedTabs.Page>? _pages;
     private int _prepared;
     internal readonly bool Warm;
-    internal bool Demanded, Revoked;
+    internal bool Demanded, Revoked, BudgetPaused;
 
     internal WindowRequest(EmbeddedTabs group, EmbeddedTabs.Page? page, bool warm)
     {
@@ -62,25 +62,36 @@ internal sealed partial class WindowRequest
     private bool FinishPreparation(CancellationToken token)
     {
         Check(token);
+        var budget = Warm && !Demanded ? ((IUIFrameHost)Context.Host).Clock : null;
+        BudgetPaused = false;
         while (_pages != null && _prepared < _pages.Count)
         {
-            var page = _pages[_prepared];
-            if (page.View == null)
+            if (budget != null && !budget.HasTime())
             {
-                var view = page.Create?.Invoke() ?? new TabView();
-                view.RootWindow = page.Group.ParentView.Window;
-                page.View = view;
-                Observe(view.AttachAsync(page.Group, page.Name, page.Display, LoadToken, initiallyVisible: false));
+                BudgetPaused = true;
+                return false;
+            }
+            var page = _pages[_prepared];
+            try
+            {
+                if (page.View == null)
+                {
+                    var view = page.Create?.Invoke() ?? new TabView();
+                    view.RootWindow = page.Group.ParentView.Window;
+                    page.View = view;
+                    Observe(view.AttachAsync(page.Group, page.Name, page.Display, LoadToken, initiallyVisible: false));
+                    Check(token);
+                }
+                if (page.View.State == NodeState.Initializing) return false;
+                if (page.View.State != NodeState.Ready) throw new ObjectDisposedException(page.Name);
+                page.View.Preparing = this;
+                try { page.View.Open(); }
+                finally { page.View.Preparing = null; }
+                IncludeChildren(page.View);
+                _prepared++;
                 Check(token);
             }
-            if (page.View.State == NodeState.Initializing) return false;
-            if (page.View.State != NodeState.Ready) throw new ObjectDisposedException(page.Name);
-            page.View.Preparing = this;
-            try { page.View.Open(); }
-            finally { page.View.Preparing = null; }
-            IncludeChildren(page.View);
-            _prepared++;
-            Check(token);
+            finally { budget?.EndStep(); }
         }
         if (_pending != 0) return false;
         if (_apply != null)
@@ -99,33 +110,35 @@ internal sealed partial class WindowRequest
         return group.Selected?.View ?? (_pages?.Contains(group.Initial) == true ? group.Initial.View : null);
     }
 
-    internal void RevokeChildren()
+    internal UIOperation? RevokeChildren()
     {
-        if (Owner is EmbeddedTabs || Action is WindowAction.Show or WindowAction.Restore) return;
+        if (Owner is EmbeddedTabs || Action is WindowAction.Show or WindowAction.Restore) return null;
         if (Owner is StackContainerNode or ModalContainerNode && Owner.Top is { } top)
         {
-            if (Owner is ModalContainerNode && Action is WindowAction.Open or WindowAction.Expire) return;
-            if (Action == WindowAction.Close && Opening != top) return;
+            if (Owner is ModalContainerNode && Action is WindowAction.Open or WindowAction.Expire) return null;
+            if (Action == WindowAction.Close && Opening != top) return null;
             var target = Action == WindowAction.PopTo ? Opening : Action == WindowAction.Open ? _channel!.Current : null;
             if (Action == WindowAction.Open && target == null)
             {
-                Context.Kernel.CancelPages(top.Instance!);
-                return;
+                return Context.Kernel.CancelPages(top.Instance!);
             }
-            if (Action == WindowAction.Open && _withArgs) return;
-            if (target != null && !Owner.Openings.Contains(target)) return;
+            if (Action == WindowAction.Open && _withArgs) return null;
+            if (target != null && !Owner.Openings.Contains(target)) return null;
+            UIOperation? pending = null;
             for (int i = Owner.Openings.Count - 1; i >= 0 && Owner.Openings[i] != target; i--)
             {
-                Context.Kernel.CancelPages(Owner.Openings[i].Instance!);
+                pending = Context.Kernel.CancelPages(Owner.Openings[i].Instance!) ?? pending;
                 if (target == null) break;
             }
+            return pending;
         }
-        else if (Action is WindowAction.Close or WindowAction.Hide && View != null) Context.Kernel.CancelPages(View);
+        if (Action is WindowAction.Close or WindowAction.Hide && View != null) return Context.Kernel.CancelPages(View);
+        return null;
     }
 
     internal bool Uses(UINode node)
     {
-        if (View == node || Owner == node || _page?.View == node) return true;
+        if (View == node || Owner == node || _source == node || Next == node || _page?.View == node) return true;
         if (_pages != null)
         {
             foreach (var page in _pages)

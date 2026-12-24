@@ -12,6 +12,8 @@ internal sealed partial class WindowRequest
     internal List<UIOperation>? Dependencies;
     internal readonly ContainerNode Owner;
     internal readonly WindowAction Action;
+    internal IUITransition? Transition;
+    internal Func<object?>? Origin;
     private readonly WindowChannel? _channel;
     private readonly bool _withArgs;
     private List<WindowRef>? _removed;
@@ -163,7 +165,7 @@ internal sealed partial class WindowRequest
                     (_page?.View == null || _page.View.State is NodeState.Ready or NodeState.Initializing);
             if (Opening != null && (View is not { State: NodeState.Ready } || Opening.Instance != View ||
                 (NewOpening ? _channel!.Current != null : _channel!.Current != Opening))) return false;
-            if (Next != null && Next.State != NodeState.Ready) return false;
+            if (_source != null && _source.State != NodeState.Ready || Next != null && Next.State != NodeState.Ready) return false;
             if (_removed != null)
             {
                 for (int i = 0; i < _removed.Count; i++)
@@ -318,6 +320,9 @@ internal sealed partial class WindowRequest
             _channel!.Current = Opening;
             Opening!.Published = true;
             Opening.Order = order;
+            Opening.From = _from;
+            Opening.ReturnTransition = Transition;
+            Opening.Origin = Origin;
             var index = Owner.Openings.Count;
             while (index != 0 && Owner.Openings[index - 1].Order > order) index--;
             Owner.Openings.Insert(index, Opening);
