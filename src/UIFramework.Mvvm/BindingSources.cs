@@ -2,17 +2,17 @@ namespace UIFramework.Mvvm;
 
 internal interface IReplaceableSource
 {
-    event Action Changed;
+    event Action<WindowViewBase?> Changed;
 }
 
 public sealed class BindingSource<TVm> : IReplaceableSource where TVm : class
 {
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private TVm? _value;
-    private Action? _changed;
+    private Action<WindowViewBase?>? _changed;
     private Delegate[]? _listeners;
 
-    event Action IReplaceableSource.Changed
+    event Action<WindowViewBase?> IReplaceableSource.Changed
     {
         add
         {
@@ -51,6 +51,24 @@ public sealed class BindingSource<TVm> : IReplaceableSource where TVm : class
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public static class ArgumentSelector
 {
+    public static SourcePath<TChild> Child<TArgs, TChild>(SourcePath<WindowView<TArgs>> path, string name,
+        Func<TArgs, TChild?> select) where TArgs : struct where TChild : class
+    {
+        return new(path.Root, name, binding =>
+        {
+            var view = path.Resolve(binding);
+            if (view == null) return null;
+            return select(ReferenceEquals(view, binding?.Candidate) ? view.Parameters : view.CommittedParameters);
+        });
+    }
+
+    public static PropertyRef<WindowView<TArgs>, TValue> Property<TArgs, TValue>(
+        SourcePath<WindowView<TArgs>> path, string name, Func<WindowView<TArgs>, TValue> committed,
+        Func<WindowView<TArgs>, TValue> candidate) where TArgs : struct
+    {
+        return new(path, name, committed, null, candidate);
+    }
+
     public static TValue Read<TArgs, TValue>(WindowView<TArgs> view, Func<TArgs, TValue> select)
         where TArgs : struct
     {
@@ -61,22 +79,31 @@ public static class ArgumentSelector
 /// <summary>Generated paths resolve owners only when a binding reads its inputs.</summary>
 public readonly struct SourcePath<T> where T : class
 {
+    internal readonly object Root;
+    private readonly string? _prefix;
     internal readonly Func<BindingScope.TypedConnection?, T?> Resolve;
 
-    private SourcePath(Func<BindingScope.TypedConnection?, T?> resolve)
+    internal SourcePath(object root, string? prefix, Func<BindingScope.TypedConnection?, T?> resolve)
     {
+        Root = root;
+        _prefix = prefix;
         Resolve = resolve;
+    }
+
+    internal string MemberPath(string name)
+    {
+        return _prefix == null ? name : _prefix + "." + name;
     }
 
     public static SourcePath<T> Fixed(T value)
     {
         if (value == null) throw new ArgumentNullException(nameof(value));
-        return new(_ => value);
+        return new(value, null, _ => value);
     }
 
     public static SourcePath<T> Replaceable(BindingSource<T> source)
     {
-        return new(binding =>
+        return new(source, null, binding =>
         {
             var value = source.Value;
             binding?.WatchRoot(source, value != null);
@@ -86,18 +113,22 @@ public readonly struct SourcePath<T> where T : class
 
     public static SourcePath<T> Arguments(WindowView<T> view)
     {
-        return new(binding => binding?.WatchWindow(view) != false ? view.CommittedParameters : null);
+        return new(view, null, binding =>
+        {
+            if (binding?.WatchWindow(view) == false) return null;
+            return ReferenceEquals(view, binding?.Candidate) ? view.Parameters : view.CommittedParameters;
+        });
     }
 
     public static SourcePath<WindowView<TArgs>> Window<TArgs>(WindowView<TArgs> view)
     {
-        return new(binding => binding?.WatchWindow(view) != false ? view : null);
+        return new(view, null, binding => binding?.WatchWindow(view) != false ? view : null);
     }
 
     public SourcePath<TChild> Child<TChild>(string name, Func<T, TChild?> read) where TChild : class
     {
         var parent = Resolve;
-        return new(binding =>
+        return new(Root, MemberPath(name), binding =>
         {
             var owner = parent(binding);
             if (owner == null) return null;
@@ -153,17 +184,20 @@ public readonly struct PropertyRef<TOwner, TValue> where TOwner : class
 {
     private readonly SourcePath<TOwner> _path;
     private readonly Func<TOwner, TValue> _read;
+    private readonly Func<TOwner, TValue>? _candidate;
     internal readonly Action<TOwner, TValue>? Write;
     private readonly bool _hasFallback;
     private readonly TValue _fallback;
     internal readonly string Name;
+    internal BindingScope.BindingMember Member => new(_path.MemberPath(Name), _path.Root);
 
     internal PropertyRef(SourcePath<TOwner> path, string name, Func<TOwner, TValue> read,
-        Action<TOwner, TValue>? write, bool hasFallback = false, TValue fallback = default!)
+        Action<TOwner, TValue>? write, Func<TOwner, TValue>? candidate = null, bool hasFallback = false, TValue fallback = default!)
     {
         _path = path;
         Name = name;
         _read = read;
+        _candidate = candidate;
         Write = write;
         _hasFallback = hasFallback;
         _fallback = fallback;
@@ -171,7 +205,7 @@ public readonly struct PropertyRef<TOwner, TValue> where TOwner : class
 
     public PropertyRef<TOwner, TValue> WhenNull(TValue fallback)
     {
-        return new(_path, Name, _read, Write, true, fallback);
+        return new(_path, Name, _read, Write, _candidate, true, fallback);
     }
 
     internal TOwner Owner()
@@ -199,7 +233,7 @@ public readonly struct PropertyRef<TOwner, TValue> where TOwner : class
         }
         binding.WatchProperty(owner, Name, typeof(TValue), _path.Resolve);
         if (!first.TryReuse(owner, Name, out TValue value) && !second.TryReuse(owner, Name, out value))
-            value = _read(owner);
+            value = _candidate != null && ReferenceEquals(binding.Candidate, owner) ? _candidate(owner) : _read(owner);
         return new(owner, Name, value);
     }
 }

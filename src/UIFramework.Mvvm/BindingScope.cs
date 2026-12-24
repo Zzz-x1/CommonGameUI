@@ -185,13 +185,14 @@ internal sealed partial class BindingScope : IAsyncDisposable
             if (_dispose != null) throw new ObjectDisposedException(nameof(BindingScope));
             if (string.IsNullOrWhiteSpace(propertyName)) throw new ArgumentException("A VM property name or source path is required.", nameof(propertyName));
             var matches = (from binding in _bindings.OfType<PropertyConnection>()
-                           where !binding.Disposed
-                           from path in binding.SourcePaths
+                           where !binding.Disposed && binding is not TypedConnection { IsProperty: false }
+                           from source in binding.Sources
+                           let path = source.Path
                            where path == propertyName || path.EndsWith("." + propertyName, StringComparison.Ordinal) && !propertyName.Contains('.')
-                           select (binding, path)).ToArray();
+                           select (binding, path, source.Root)).ToArray();
             if (matches.Length == 0) throw new KeyNotFoundException("No property binding: " + propertyName);
-            if (matches.Any(match => match.path != matches[0].path))
-                throw new InvalidOperationException("Ambiguous property binding; use a complete Source.Member path: " + propertyName);
+            if (matches.Any(match => match.path != matches[0].path || !ReferenceEquals(match.Root, matches[0].Root)))
+                throw new InvalidOperationException("Ambiguous property binding: " + propertyName);
             var bindings = matches.Select(match => match.binding).Distinct().ToArray();
             if (bindings.Any(binding => binding.Paused == pause))
                 throw new InvalidOperationException(pause ? "Property binding is already paused: " + propertyName : "Property binding is not paused: " + propertyName);
@@ -203,7 +204,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
             if (!pause)
             {
                 foreach (var binding in bindings)
-                    try { binding.CancelPending(); binding.Refresh(); }
+                    try { binding.RefreshNow(); }
                     catch (Exception error) { binding.Report(error); MvvmRuntime.Failure(ref first, error); }
             }
         }
@@ -213,7 +214,12 @@ internal sealed partial class BindingScope : IAsyncDisposable
     public IDisposable Command(string path, ICommandTarget target, object? parameter) => Own(new CommandBinding(this, path, target, parameter));
     public IDisposable Command(string path, ICommandTarget target, CommandBindingOptions options) => Own(new CommandBinding(this, path, target, options));
     public IDisposable Collection(string path, ICollectionTarget target, bool oneTime) => Own(new CollectionBinding(this, path, target, oneTime));
-    private T Own<T>(T binding) where T : IDisposable { _bindings.Add(binding); return binding; }
+    private T Own<T>(T binding) where T : IDisposable
+    {
+        if (Node is PageView page) page.OpeningBindings = this;
+        _bindings.Add(binding);
+        return binding;
+    }
     internal void Observe(Task task)
     {
         if (_tasks.Add(task)) _runtime.Observe(task, this);
@@ -385,12 +391,14 @@ internal sealed partial class BindingScope : IAsyncDisposable
         private readonly BindingOptions _options;
         private readonly CompiledBinding? _plan;
         private Type? _validatedOwner;
-        protected override bool RefreshOnWake => _options.Mode is BindingMode.OneWay or BindingMode.TwoWay && !_options.HasConstantValue;
+        private bool _initialized;
+        protected override bool RefreshOnWake => !_initialized ||
+            _options.Mode is BindingMode.OneWay or BindingMode.TwoWay && !_options.HasConstantValue;
         private bool _input;
         private Action? _listener;
         private string SourcePath { get; }
         internal PropertyBinding(BindingScope scope, string path, IBindingTarget target, BindingOptions options, CompiledBinding? plan)
-            : base(scope, options.HasConstantValue ? Array.Empty<string>() : new[] { path }, options.UpdateTiming)
+            : base(scope, options.HasConstantValue ? [] : [new(path)], options.UpdateTiming)
         {
             _target = target; _options = options; _plan = plan; SourcePath = path;
         }
@@ -410,13 +418,13 @@ internal sealed partial class BindingScope : IAsyncDisposable
                 _path = path;
                 if (observesValues) path.Changed += SourceUpdated;
             }
-            if (mode != BindingMode.OneWayToViewModel) Refresh();
-            else if (!preview) WriteCurrent();
-            else
+            if (mode == BindingMode.OneWayToViewModel && preview)
             {
                 var (owner, member) = _path!.Resolve();
                 ValidateMember(owner ?? throw new InvalidOperationException("Cannot write through a null VM path."), member);
+                _initialized = true;
             }
+            else Refresh();
             _input = !preview && (twoWay || mode == BindingMode.OneWayToViewModel);
             if (!Disposed && !Scope.Dormant) Resume();
         }
@@ -474,6 +482,14 @@ internal sealed partial class BindingScope : IAsyncDisposable
         }
         protected override void ApplyCurrent()
         {
+            if (!_initialized && _options.Mode == BindingMode.OneWayToViewModel)
+                WriteToModel();
+            else
+                WriteToTarget();
+            _initialized = true;
+        }
+        private void WriteToTarget()
+        {
             object? value = _options.ConstantValue;
             if (!_options.HasConstantValue)
             {
@@ -492,6 +508,17 @@ internal sealed partial class BindingScope : IAsyncDisposable
             if (Active && _options.Convert != null) value = _options.Convert(value);
             if (Active) _target.Write(value);
         }
+        private void WriteToModel()
+        {
+            var (owner, member) = _path!.Resolve();
+            if (!Active) return;
+            if (owner == null) throw new InvalidOperationException("Cannot write through a null VM path.");
+            ValidateMember(owner, member);
+            if (!Active) return;
+            var value = _target.Read();
+            if (Active && _options.ConvertBack != null) value = _options.ConvertBack(value);
+            if (Active) owner.Write(member, value);
+        }
         private void Push()
         {
             try { WriteCurrent(); }
@@ -499,29 +526,19 @@ internal sealed partial class BindingScope : IAsyncDisposable
         }
         private void WriteCurrent()
         {
-            if (!Active || Updating || Scope.Hidden) return;
+            if (!Active || Updating || !Scope.AcceptsInput) return;
             Scope.Node.Context.Host.VerifyAccess();
-            Scope._runtime.EnterInput();
+            int start = MvvmNotifications.BeginEdit(Scope._runtime);
             Updating = true;
             Exception? first = null;
-            try
-            {
-                var (owner, member) = _path!.Resolve();
-                if (!Active) return;
-                if (owner == null) throw new InvalidOperationException("Cannot write through a null VM path.");
-                ValidateMember(owner, member);
-                if (!Active) return;
-                var value = _target.Read();
-                if (Active && _options.ConvertBack != null) value = _options.ConvertBack(value);
-                if (Active) owner.Write(member, value);
-            }
+            try { WriteToModel(); }
             catch (Exception error) { first = error; }
             finally
             {
                 Updating = false;
                 if (_options.Mode == BindingMode.TwoWay)
                     try { RequestRefresh(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-                Scope._runtime.ExitInput(first);
+                MvvmNotifications.EndEdit(start, first);
             }
         }
         protected override void Suspend()
@@ -550,7 +567,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
         internal CommandBinding(BindingScope scope, string path, ICommandTarget target, object? parameter)
             : this(scope, path, target, new CommandBindingOptions { Mode = parameter == null ? CommandParameterMode.None : CommandParameterMode.Constant, ConstantValue = parameter }) { }
         internal CommandBinding(BindingScope scope, string path, ICommandTarget? target, CommandBindingOptions options)
-            : base(scope, Array.Empty<string>(), BindingUpdateTiming.Immediate)
+            : base(scope, [], BindingUpdateTiming.Immediate)
         {
             _scope = scope; _target = target; _options = options;
             try
@@ -613,7 +630,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
         }
         private void Invoke()
         {
-            if (!Active || Scope.Hidden) return;
+            if (!Active || !Scope.AcceptsInput) return;
             try
             {
                 var (vm, member) = _path.Resolve();

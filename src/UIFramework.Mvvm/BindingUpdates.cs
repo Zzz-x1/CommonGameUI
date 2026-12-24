@@ -27,16 +27,18 @@ public sealed partial class MvvmRuntime
     {
         internal List<Ticket> Pending = new();
         internal List<Ticket> Current = new();
-        internal bool Running;
     }
 
     private readonly Batch _immediate = new();
     private readonly Batch _lists = new();
+    private readonly Dictionary<UIFrameClock, int> _listHosts = new();
+    private MvvmFrameDriver? _manual;
     private readonly Batch _frame = new();
     private Slot[] _slots = Array.Empty<Slot>();
     private int _free = -1;
     private int _used;
     private int _depth;
+    private bool _draining, _flushing;
     private long _order;
 
     internal long NextOrder()
@@ -115,7 +117,7 @@ public sealed partial class MvvmRuntime
 
     private void Drain(ref Exception? first)
     {
-        if (_immediate.Running) return;
+        if (_draining) return;
         for (int round = 0; _immediate.Pending.Count != 0; round++)
         {
             if (round == 128)
@@ -128,14 +130,15 @@ public sealed partial class MvvmRuntime
                 Failure(ref first, error);
                 return;
             }
-            Deliver(_immediate, ref first);
+            _draining = true;
+            try { Deliver(_immediate, ref first); }
+            finally { _draining = false; }
         }
     }
 
     private void Deliver(Batch batch, ref Exception? first)
     {
         (batch.Current, batch.Pending) = (batch.Pending, batch.Current);
-        batch.Running = true;
         try
         {
             if (batch.Current.Count > 1) batch.Current.Sort();
@@ -149,54 +152,105 @@ public sealed partial class MvvmRuntime
                 catch (Exception error) { binding.Report(error); Failure(ref first, error); }
             }
         }
+        finally { batch.Current.Clear(); }
+    }
+
+    internal void AttachList(UIFrameClock clock)
+    {
+        if (!_listHosts.TryGetValue(clock, out int count)) clock.AttachPresenter();
+        _listHosts[clock] = count + 1;
+    }
+
+    internal void DetachList(UIFrameClock clock)
+    {
+        if (--_listHosts[clock] != 0) return;
+        _listHosts.Remove(clock);
+        clock.DetachPresenter();
+    }
+
+    internal static void FlushBindings(List<MvvmRuntime> runtimes, List<UIFrameClock> clocks, ref Exception? first)
+    {
+        // Take the frame boundary before running any callbacks, including across shared hosts.
+        int count = runtimes.Count;
+        int entered = 0;
+        try
+        {
+            for (; entered < count; entered++)
+            {
+                var runtime = runtimes[entered];
+                if (runtime._flushing) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
+                runtime._flushing = true;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                var runtime = runtimes[i];
+                if (runtime._depth != 0) continue;
+                foreach (var clock in runtime._listHosts.Keys)
+                    if (clock.BeginPresentation()) clocks.Add(clock);
+                if (runtime._lists.Pending.Count != 0) runtime.Deliver(runtime._lists, ref first);
+            }
+            // All visible rows are in place. Spend each host's remaining time once.
+            foreach (var clock in clocks)
+                try { clock.EndPresentation(); }
+                catch (Exception error) { Failure(ref first, error); }
+            clocks.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                var runtime = runtimes[i];
+                if (runtime._depth == 0 && runtime._frame.Pending.Count != 0) runtime.Deliver(runtime._frame, ref first);
+            }
+        }
         finally
         {
-            batch.Current.Clear();
-            batch.Running = false;
+            for (int i = 0; i < entered; i++)
+                runtimes[i]._flushing = false;
         }
     }
 
     /// <summary>Present pending property bindings once at the host's UI frame boundary.</summary>
     public void FlushBindings()
     {
-        if (_frame.Running || _lists.Running) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
-        if (_depth != 0) return;
-        Exception? first = null;
-        // Reassign rows and cancel obsolete tickets before presenting their controls.
-        if (_lists.Pending.Count != 0) Deliver(_lists, ref first);
-        if (_frame.Pending.Count != 0) Deliver(_frame, ref first);
-        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+        if (_manual == null)
+        {
+            _manual = new MvvmFrameDriver();
+            _manual.Attach(this);
+        }
+        _manual.FlushBindings();
     }
 }
 
 internal sealed partial class BindingScope
 {
+    internal readonly struct BindingMember(string path, object? root = null)
+    {
+        internal readonly string Path = path;
+        internal readonly object? Root = root;
+
+        public override string ToString()
+        {
+            return Path;
+        }
+    }
+
     internal abstract class PropertyConnection : IDisposable, ILifetimeBinding
     {
         protected readonly BindingScope Scope;
         protected readonly BindingUpdateTiming Timing;
         private bool _hiddenDirty;
+        protected bool NeedsRefresh => _hiddenDirty || Pending >= 0;
         protected bool Updating;
         internal readonly long Order;
         internal int Pending = -1;
-        internal IReadOnlyList<string> SourcePaths { get; }
+        internal BindingMember[] Sources { get; }
         internal bool Disposed { get; private set; }
         internal virtual IListBinding? List => null;
-        internal bool Paused
-        {
-            get;
-            set
-            {
-                field = value;
-                if (value) List?.Suspend();
-            }
-        }
+        internal bool Paused { get; set; }
         protected bool Active => !Disposed && !Paused && Scope._dispose == null && !Scope.Dormant;
 
-        protected PropertyConnection(BindingScope scope, IReadOnlyList<string> paths, BindingUpdateTiming timing)
+        protected PropertyConnection(BindingScope scope, BindingMember[] sources, BindingUpdateTiming timing)
         {
             Scope = scope;
-            SourcePaths = paths;
+            Sources = sources;
             Timing = timing;
             Order = scope._runtime.NextOrder();
         }
@@ -220,11 +274,14 @@ internal sealed partial class BindingScope
             else Scope._runtime.Schedule(this, immediate);
         }
 
+        // Outside entry preparation a hidden row still needs its list to verify the assignment.
+        private bool RefreshImmediately => List == null && (Scope.ListRow == null || Scope.Previewing);
+
         public void Show()
         {
-            if (!_hiddenDirty && Pending < 0) return;
+            if (!NeedsRefresh) return;
             CancelPending();
-            Request(List == null);
+            Request(RefreshImmediately);
         }
 
         public void Sleep()
@@ -237,7 +294,7 @@ internal sealed partial class BindingScope
         {
             if (Disposed) return;
             Resume();
-            if (RefreshOnWake) Request(List == null);
+            if (RefreshOnWake) Request(RefreshImmediately);
         }
 
         protected virtual bool RefreshOnWake => true;
@@ -253,6 +310,12 @@ internal sealed partial class BindingScope
             Scope._runtime.Cancel(Pending);
         }
 
+        internal void RefreshNow()
+        {
+            CancelPending();
+            Refresh();
+        }
+
         internal void Refresh()
         {
             if (!Active || Updating) return;
@@ -265,7 +328,12 @@ internal sealed partial class BindingScope
                 Scope.Node.Context.Host.VerifyAccess();
                 ApplyCurrent();
             }
-            catch (Exception error) { first = error; }
+            catch (Exception error)
+            {
+                // A failed presentation is retried only when explicitly shown again.
+                if (Scope.Previewing) _hiddenDirty = true;
+                first = error;
+            }
             finally
             {
                 Updating = false;
@@ -275,7 +343,7 @@ internal sealed partial class BindingScope
 
         internal void Report(Exception error)
         {
-            Scope._runtime.Report(error, $"MVVM binding {Scope.Node.Name}: {string.Join(", ", SourcePaths)}");
+            Scope._runtime.Report(error, $"MVVM binding {Scope.Node.Name}: {string.Join(", ", Sources)}");
         }
 
         protected abstract void ApplyCurrent();

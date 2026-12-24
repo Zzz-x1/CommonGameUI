@@ -17,28 +17,60 @@ public sealed partial class ControlAdapterGenerator
             (syntax, token) => syntax.SemanticModel.GetDeclaredSymbol((TypeDeclarationSyntax)syntax.Node, token))
             .Where(type => type is { TypeKind: TypeKind.Class, IsGenericType: false } && Accessible(type));
 
-        context.RegisterSourceOutput(context.CompilationProvider.Combine(declarations.Collect()), (output, input) =>
+        // A consumer may only reference a window from another feature assembly.
+        var arguments = context.SyntaxProvider.CreateSyntaxProvider(
+            (node, _) => node is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ArgsSource" }
+                or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "ArgsSource" },
+            (syntax, token) =>
+            {
+                var receiver = syntax.Node is MemberAccessExpressionSyntax access ? access.Expression
+                    : syntax.Node.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>()?.Expression;
+                if (receiver == null) return null;
+                var type = syntax.SemanticModel.GetTypeInfo(receiver, token).Type;
+                return StructArguments(WindowBase(type));
+            })
+            .Where(args => args != null);
+
+        var sources = declarations.Collect().Combine(arguments.Collect());
+        context.RegisterSourceOutput(context.CompilationProvider.Combine(sources), (output, input) =>
         {
             if (input.Left.GetTypeByMetadataName(Api + "SourcePath`1") == null) return;
             var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-            foreach (var type in input.Right)
+            foreach (var type in input.Right.Left)
             {
                 if (type == null || !seen.Add(type)) continue;
                 if (IsModel(type)) EmitSource(output, type);
-                for (var parent = type.BaseType; parent != null; parent = parent.BaseType)
-                {
-                    if (parent.Name != "WindowView" || Namespace(parent) != "UIFramework") continue;
-                    if (parent.TypeArguments.FirstOrDefault() is INamedTypeSymbol
-                        { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None, IsGenericType: false } args &&
-                        Accessible(args) && seen.Add(args))
-                        EmitSource(output, args);
-                    if (type.ContainingType == null && !type.IsRecord && type.GetMembers("Bind").Length == 0 &&
-                        type.DeclaringSyntaxReferences.Any(r => ((TypeDeclarationSyntax)r.GetSyntax()).Modifiers.Any(SyntaxKind.PartialKeyword)))
-                        EmitBinder(output, type);
-                    break;
-                }
+                var parent = WindowBase(type.BaseType);
+                if (parent == null) continue;
+                if (StructArguments(parent) is { } args && seen.Add(args))
+                    EmitSource(output, args);
+                if (type.ContainingType == null && !type.IsRecord && type.GetMembers("Bind").Length == 0 &&
+                    type.DeclaringSyntaxReferences.Any(r => ((TypeDeclarationSyntax)r.GetSyntax()).Modifiers.Any(SyntaxKind.PartialKeyword)))
+                    EmitBinder(output, type);
             }
+            foreach (var args in input.Right.Right)
+                if (args != null && seen.Add(args)) EmitSource(output, args);
         });
+    }
+
+    private static INamedTypeSymbol? WindowBase(ITypeSymbol? type)
+    {
+        if (type is ITypeParameterSymbol parameter)
+        {
+            foreach (var constraint in parameter.ConstraintTypes)
+                if (WindowBase(constraint) is { } window) return window;
+        }
+        for (var current = type as INamedTypeSymbol; current != null; current = current.BaseType)
+            if (current.Name == "WindowView" && Namespace(current) == "UIFramework")
+                return current;
+        return null;
+    }
+
+    private static INamedTypeSymbol? StructArguments(INamedTypeSymbol? window)
+    {
+        return window?.TypeArguments.FirstOrDefault() is INamedTypeSymbol
+            { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None, IsGenericType: false } args && Accessible(args)
+            ? args : null;
     }
 
     private static bool Accessible(INamedTypeSymbol type)
@@ -60,8 +92,6 @@ public sealed partial class ControlAdapterGenerator
     private static string SourceName(INamedTypeSymbol type)
     {
         var name = type.Name;
-        if (type.IsReferenceType && name.Length > 2 && name.EndsWith("Vm", StringComparison.OrdinalIgnoreCase))
-            name = name.Substring(0, name.Length - 2);
         for (var owner = type.ContainingType; owner != null; owner = owner.ContainingType)
             name = owner.Name + "_" + name;
         return name + "Source";
@@ -87,7 +117,8 @@ public sealed partial class ControlAdapterGenerator
         var window = $"global::UIFramework.WindowView<{model}>";
         var owner = args ? window : model;
         var path = $"{Qualified}SourcePath<{owner}>";
-        var visibility = "public";
+        // Struct arguments can be shared by unrelated features. Only VM sources have a unique exporting assembly.
+        var visibility = args ? "internal" : "public";
         for (var current = type; current != null; current = current.ContainingType)
             if (current.DeclaredAccessibility != Accessibility.Public) visibility = "internal";
 
@@ -127,7 +158,10 @@ public sealed partial class ControlAdapterGenerator
                 if (value is INamedTypeSymbol child && IsModel(child))
                 {
                     var nested = InNamespace(Namespace(child), SourceName(child));
-                    body.AppendLine($"    public {nested} @{member.Name} => new {nested}(_path.Child<{Name(child)}>({getter}));");
+                    var source = args
+                        ? $"{Qualified}ArgumentSelector.Child<{model}, {Name(child)}>(_path, {Literal(member.Name)}, static a => a.@{member.Name})"
+                        : $"_path.Child<{Name(child)}>({getter})";
+                    body.AppendLine($"    public {nested} @{member.Name} => new {nested}({source});");
                 }
                 else
                 {
@@ -135,7 +169,10 @@ public sealed partial class ControlAdapterGenerator
                         SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
                     if (!args && member is IPropertySymbol { SetMethod: { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } })
                         getter += $", static (v, value) => v.@{member.Name} = value";
-                    body.AppendLine($"    public {Qualified}PropertyRef<{owner}, {leaf}> @{member.Name} => _path.Property<{leaf}>({getter});");
+                    var source = args
+                        ? $"{Qualified}ArgumentSelector.Property<{model}, {leaf}>(_path, {getter}, static v => v.Parameters.@{member.Name})"
+                        : $"_path.Property<{leaf}>({getter})";
+                    body.AppendLine($"    public {Qualified}PropertyRef<{owner}, {leaf}> @{member.Name} => {source};");
                 }
             }
         }

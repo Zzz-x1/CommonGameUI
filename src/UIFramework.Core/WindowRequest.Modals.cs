@@ -8,6 +8,16 @@ internal sealed partial class WindowRequest
     internal IReadOnlyList<WindowRef>? Removed => _removed;
     internal WindowRef? Destination;
     private Task<IUIBackdrop>? _backdrop;
+    internal bool WaitingForExpiredPages;
+
+    internal UIOperation? RevokeExpiredPages()
+    {
+        UIOperation? pending = null;
+        foreach (var entry in Owner.Openings)
+            if (entry.Dialog?.Expired == true)
+                pending = Context.Kernel.CancelPages(entry.Instance!) ?? pending;
+        return pending;
+    }
 
     private bool PrepareBackdrop(ModalContainerNode modal, CancellationToken token)
     {

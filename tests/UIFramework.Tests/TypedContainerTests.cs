@@ -4,10 +4,29 @@ namespace UIFramework.Tests;
 
 public sealed class TypedContainerTests
 {
-    private sealed class Display(List<Display> order) : IUIElement, IUIResource
+    private sealed class Backdrop(List<Display> order) : Display(order), IUIBackdrop
+    {
+        public Task ShowAsync(bool playAnimation, CancellationToken token)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task HideAsync(bool playAnimation, CancellationToken token)
+        {
+            throw new NotSupportedException();
+        }
+
+        public void Restore(bool visible)
+        {
+            SetVisible(visible);
+        }
+    }
+
+    private class Display(List<Display> order) : IUIElement, IUIResource
     {
         internal TaskCompletionSource<bool>? Cleanup;
-        internal int Released;
+        internal Exception? RaiseFailure, RestoreFailure, HideFailure;
+        internal int Raises, Released;
 
         public IUIElement Instantiate(IUIElement? mount)
         {
@@ -17,8 +36,10 @@ public sealed class TypedContainerTests
 
         public void BringToFront()
         {
+            Raises++;
             order.Remove(this);
             order.Add(this);
+            if (RaiseFailure != null) throw RaiseFailure;
         }
 
         public object CaptureOrder()
@@ -28,12 +49,14 @@ public sealed class TypedContainerTests
 
         public void RestoreOrder(object index)
         {
+            if (RestoreFailure != null) throw RestoreFailure;
             order.Remove(this);
             order.Insert((int)index, this);
         }
 
         public void SetVisible(bool visible)
         {
+            if (!visible && HideFailure != null) throw HideFailure;
         }
 
         public void SetInteractive(bool interactive)
@@ -52,16 +75,43 @@ public sealed class TypedContainerTests
         }
     }
 
-    private sealed class Loader : IUIResourceLoader
+    private sealed class Loader : IUIResourceLoader, IUIBackdropFactory
     {
         internal readonly List<Display> Order = new();
         internal TaskCompletionSource<IUIResource>? Pending;
+
+        public Task<IUIBackdrop> CreateAsync(IUIElement? mount, Func<Task> requestDismiss, CancellationToken token)
+        {
+            var mask = new Backdrop(Order);
+            Order.Add(mask);
+            return Task.FromResult<IUIBackdrop>(mask);
+        }
 
         public Task<IUIResource> LoadAsync(string resource, CancellationToken token)
         {
             var pending = Pending;
             Pending = null;
             return pending?.Task ?? Task.FromResult<IUIResource>(new Display(Order));
+        }
+    }
+
+    private sealed class DelayedRows(Task ready) : IPagePresentation
+    {
+        public void Prepare(WindowViewBase? candidate)
+        {
+        }
+
+        public void RefreshPending()
+        {
+        }
+
+        public void Measure(WindowRequest request)
+        {
+            request.WaitForRows(ready);
+        }
+
+        public void Finish(bool published)
+        {
         }
     }
 
@@ -143,6 +193,201 @@ public sealed class TypedContainerTests
         host.Tick();
         Assert.True(operation.IsCompleted);
         return operation.GetResult();
+    }
+
+    [Fact]
+    public async Task FailedModalPlacementRestoresTheSharedBackdropBeforePlayback()
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.ConfigureBackdrop(loader, ModalBackdropMode.Shared);
+        var lower = Tick(dialogs.OpenAsync(item, 1)).View;
+        var mask = (Display)dialogs.CurrentBackdrop!;
+        var error = new IOException("placement");
+        var display = new Display(loader.Order) { RaiseFailure = error };
+        loader.Pending = new();
+        loader.Pending.SetResult(display);
+        var open = dialogs.OpenAsync(item, 2, transition: Transitions.Async(_ =>
+            throw new InvalidOperationException("Playback requires successful placement.")));
+        host.Tick();
+        Assert.Same(error, Assert.Throws<IOException>(() => open.GetResult()));
+        Assert.Equal(new[] { mask, lower.Element }, loader.Order);
+        Assert.Equal(2, mask.Raises);
+        Assert.True(lower.IsInteractive);
+        Assert.Same(error, Assert.Single(host.Errors));
+    }
+
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("cancel")]
+    [InlineData("fail")]
+    public async Task SharedBackdropFollowsTheVisibleModalDuringEntry(string outcome)
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.ConfigureBackdrop(loader, ModalBackdropMode.Shared);
+        var lower = Tick(dialogs.OpenAsync(item, 1)).View;
+        var mask = (Display)dialogs.CurrentBackdrop!;
+        var rows = new TaskCompletionSource<bool>();
+        var upper = new Item { OpeningBindings = new DelayedRows(rows.Task) };
+        var details = new Window<Item, int>("Details", () => upper, windowMode: WindowInstanceMode.Multiple);
+        var playback = new TaskCompletionSource<bool>();
+        using var cancel = new CancellationTokenSource();
+        Display[]? sample = null;
+        var open = dialogs.OpenAsync(details, 2, cancel.Token, Transitions.Async(_ =>
+        {
+            sample = loader.Order.ToArray();
+            return playback.Task;
+        }));
+        host.Tick();
+        Assert.Null(sample);
+        Assert.True(loader.Order.IndexOf(mask) < loader.Order.IndexOf((Display)lower.Element!));
+        rows.SetResult(true);
+        host.Tick();
+        var shown = new[] { lower.Element, mask, upper.Element };
+        var error = new IOException("opening");
+        if (outcome == "cancel") cancel.Cancel();
+        if (outcome == "fail") playback.SetException(error);
+        else playback.SetResult(true);
+        host.Tick();
+        if (outcome == "complete")
+        {
+            Assert.Same(upper, open.GetResult().View);
+            Assert.Equal(shown, loader.Order);
+        }
+        else
+        {
+            if (outcome == "fail") Assert.Same(error, Assert.Throws<IOException>(() => open.GetResult()));
+            else Assert.ThrowsAny<OperationCanceledException>(() => open.GetResult());
+            Assert.Equal(new[] { mask, lower.Element }, loader.Order);
+            Assert.True(lower.IsInteractive);
+        }
+        Assert.Equal(shown, sample);
+        Assert.Equal(2, mask.Raises);
+        Assert.Equal(1, sample![2].Raises);
+    }
+
+    [Fact]
+    public async Task AnimatedPanelsArePlacedOnlyOnceInAcceptanceOrder()
+    {
+        await using var ui = await Create();
+        var entries = new List<UIOperation<WindowRef<Item>>>();
+        var effect = Transitions.Async(_ => Task.CompletedTask);
+        for (int i = 0; i < 32; i++)
+            entries.Add(cards.OpenAsync(item, i, transition: effect));
+        host.Tick();
+        Assert.Equal(entries.Select(op => op.GetResult().View.Element), loader.Order);
+        Assert.Equal(32, loader.Order.Sum(panel => panel.Raises));
+    }
+
+    [Fact]
+    public async Task RemeasuringAfterRowsArriveKeepsThePanelInPlace()
+    {
+        await using var ui = await Create();
+        var rows = new TaskCompletionSource<bool>();
+        var shop = new Window<Item, int>("Shop", () => new Item { OpeningBindings = new DelayedRows(rows.Task) });
+        var open = cards.OpenAsync(shop, 1, transition: Transitions.Async(_ => Task.CompletedTask));
+        host.Tick();
+        Assert.False(open.IsCompleted);
+        var above = Tick(cards.OpenAsync(inventory));
+        rows.SetResult(true);
+        var below = Tick(open);
+        Assert.Equal(new[] { below.View.Element, above.View.Element }, loader.Order);
+        Assert.All(loader.Order, panel => Assert.Equal(1, panel.Raises));
+    }
+
+    [Fact]
+    public async Task FailedHideWhileWaitingForRowsStopsTheBatch()
+    {
+        await using var ui = await Create();
+        var bag = Tick(pages.PushAsync(inventory)).View;
+        var detail = Tick(pages.PushAsync(item, 1)).View;
+        var rows = new TaskCompletionSource<bool>();
+        bag.OpeningBindings = new DelayedRows(rows.Task);
+        var display = (Display)bag.Element!;
+        var error = display.HideFailure = new IOException("hide");
+        var back = pages.PopAsync(transition: Transitions.Async(_ => Task.CompletedTask));
+        var other = cards.OpenAsync(item, 2);
+        host.Tick();
+        display.HideFailure = null;
+        Assert.Same(error, Assert.Throws<IOException>(back.GetResult));
+        Assert.Same(error, Assert.Throws<IOException>(() => other.GetResult()));
+        Assert.True(ui.Kernel.Stopped);
+        Assert.Same(detail, pages.Current);
+        Assert.Empty(cards.Openings);
+        rows.SetResult(true);
+        host.Tick();
+        Assert.Same(error, Assert.Single(host.Errors));
+    }
+
+    [Fact]
+    public async Task FailedPreviewRollbackStopsUnpublishedOperationsInTheSameContext()
+    {
+        await using var ui = await Create();
+        var prior = Tick(pages.PushAsync(inventory)).View;
+        var load = loader.Pending = new();
+        var earlier = cards.OpenAsync(item, 1, transition: Transitions.Async(_ => Task.CompletedTask));
+        var later = Tick(cards.OpenAsync(item, 2));
+        var display = (Display)later.View.Element!;
+        var error = display.RaiseFailure = new IOException("placement");
+        var restoreError = display.RestoreFailure = new IOException("restore");
+        load.SetResult(new Display(loader.Order));
+        var other = pages.PopAsync();
+        host.Tick();
+        Assert.Same(error, Assert.Throws<IOException>(() => earlier.GetResult()));
+        Assert.Contains(restoreError, UIFailure.GetSecondaryExceptions(error));
+        Assert.True(other.IsCompleted);
+        Assert.Same(prior, pages.Current);
+        Assert.Same(error, Assert.Throws<IOException>(() => other.GetResult()));
+    }
+
+    [Fact]
+    public async Task FailedPreviewOrderWriteRestoresTheOtherPanels()
+    {
+        await using var ui = await Create();
+        var load = loader.Pending = new();
+        var earlier = cards.OpenAsync(item, 1, transition: Transitions.Async(_ =>
+            throw new InvalidOperationException("Playback requires successful placement.")));
+        var later = Tick(cards.OpenAsync(item, 2));
+        var last = Tick(cards.OpenAsync(item, 3));
+        var error = new IOException("placement");
+        ((Display)later.View.Element!).RaiseFailure = error;
+        load.SetResult(new Display(loader.Order));
+        host.Tick();
+        Assert.Same(error, Assert.Throws<IOException>(() => earlier.GetResult()));
+        Assert.Equal(new[] { later.View.Element, last.View.Element }, loader.Order);
+        Assert.True(later.View.IsInteractive && last.View.IsInteractive);
+    }
+
+    [Fact]
+    public async Task EarlierPanelCannotCoverLaterOpeningsDuringItsDelayedAnimation()
+    {
+        await using var ui = await Create();
+        var load = loader.Pending = new();
+        var play = new TaskCompletionSource<bool>();
+        var earlier = cards.OpenAsync(item, 1, transition: Transitions.Async(_ => play.Task));
+        var later = Tick(cards.OpenAsync(item, 2));
+        var lastPlay = new TaskCompletionSource<bool>();
+        var last = cards.OpenAsync(item, 3, transition: Transitions.Async(_ => lastPlay.Task));
+        host.Tick();
+        var lastDisplay = loader.Order.Last();
+        var firstDisplay = new Display(loader.Order);
+        load.SetResult(firstDisplay);
+        host.Tick();
+        var whilePlaying = loader.Order.ToArray();
+        play.SetResult(true);
+        host.Tick();
+        var afterFirst = loader.Order.ToArray();
+        lastPlay.SetResult(true);
+        host.Tick();
+        var expected = new[] { firstDisplay, later.View.Element, lastDisplay };
+        Assert.Same(firstDisplay, earlier.GetResult().View.Element);
+        Assert.Same(lastDisplay, last.GetResult().View.Element);
+        Assert.Equal(expected, whilePlaying);
+        Assert.Equal(expected, afterFirst);
+        Assert.Equal(expected, loader.Order);
     }
 
     [Fact]
@@ -502,5 +747,79 @@ public sealed class TypedContainerTests
         Assert.Equal(2, resolved);
         Assert.Equal(1, plays);
         Assert.True(home.View.IsInteractive);
+    }
+
+    [Theory]
+    [InlineData("stack")]
+    [InlineData("panel")]
+    [InlineData("modal")]
+    public async Task CachedOpeningIsAboveItsSourceBeforePlayback(string container)
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        UIOperation<WindowRef<Inventory>> Open(IUITransition? effect = null)
+        {
+            return container switch
+            {
+                "stack" => pages.PushAsync(inventory, transition: effect),
+                "panel" => cards.OpenAsync(inventory, transition: effect),
+                _ => dialogs.OpenAsync(inventory, transition: effect)
+            };
+        }
+        var old = Tick(Open());
+        var cached = old.View.Element;
+        var pop = old.View.Back();
+        host.Tick();
+        pop.GetResult();
+        Tick(container switch
+        {
+            "stack" => pages.PushAsync(item, 1),
+            "panel" => cards.OpenAsync(item, 1),
+            _ => dialogs.OpenAsync(item, 1)
+        });
+        IUIElement? front = null;
+        var reopened = Tick(Open(Transitions.Async(context =>
+        {
+            front = loader.Order.Last();
+            return Task.CompletedTask;
+        })));
+        Assert.Same(cached, reopened.View.Element);
+        Assert.Same(cached, loader.Order.Last());
+        Assert.Same(cached, front);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AbortedCachedOpeningPreservesTheSurvivingOrder(bool cancel)
+    {
+        await using var ui = await Create();
+        var old = Tick(pages.PushAsync(inventory));
+        var cached = old.View.Element;
+        var pop = pages.PopAsync();
+        host.Tick();
+        pop.GetResult();
+        var bottom = Tick(pages.PushAsync(item, 1));
+        var top = Tick(pages.PushAsync(item, 2));
+        using var stop = new CancellationTokenSource();
+        var gate = new TaskCompletionSource<bool>();
+        var failure = new IOException("transition");
+        var pending = pages.PushAsync(inventory, stop.Token, Transitions.Async(_ => gate.Task));
+        host.Tick();
+        var front = loader.Order.Last();
+        if (cancel)
+        {
+            stop.Cancel();
+            gate.SetResult(true);
+        }
+        else gate.SetException(failure);
+        host.Tick();
+        if (cancel) Assert.Throws<OperationCanceledException>(() => pending.GetResult());
+        else Assert.Same(failure, Assert.Throws<IOException>(() => pending.GetResult()));
+        Assert.Equal(new[] { bottom.View.Element, top.View.Element }, loader.Order);
+        Assert.Same(top.View, pages.Current);
+        Assert.True(top.View.IsInteractive);
+        Assert.Same(cached, front);
     }
 }

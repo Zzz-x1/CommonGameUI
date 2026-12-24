@@ -131,6 +131,7 @@ namespace UIFramework.Mvvm.Unity
             var row = new Row(rect);
             try
             {
+                rect.gameObject.AddComponent<ListRowRoot>();
                 var element = new UIElement(host, rect, owned: true);
                 var local = rect.GetComponent<CanvasGroup>();
                 bool interactive = local.interactable;
@@ -166,7 +167,8 @@ namespace UIFramework.Mvvm.Unity
         {
             var item = (Row)row;
             item.Ready = ready;
-            if (item.Rect) item.Rect.gameObject.SetActive(ready && item.IsVisible);
+            // The native parent reveals a prepared page before logical visibility and input commit.
+            if (item.Rect) item.Rect.gameObject.SetActive(ready);
         }
     }
 }

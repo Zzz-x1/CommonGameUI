@@ -288,7 +288,11 @@ ValueTask DisposeAsync(UINode node)
 
 Select 同步只读；每次 Create 产生执行对象，成功创建执行对象后，Restore 总会执行。进度单调 0..1。UIResourceLease.Dispose 同步归还持有；附加失败不包装主异常。ConsoleUILog.Exception(Exception exception, string context) 可用作基础控制台日志。
 
-配置了 `shared` 就会执行该段，即使其中一端为空。`Source` 和 `Target` 表示实际参与的页面。项目通过进度系统的 `WithArgs(in TArgs args)` 提供业务数据。普通转场可以省略 `shared`，找不到物品时项目也可选择 `Transitions.None`。
+强类型窗口和内嵌 Tab 的 `Pair` 每个方向接受单个效果或 `Group`。组内每段只接受单个效果。非法嵌套在构造时抛出 `ArgumentException`，通过 `Select` 动态返回时在解析该分支时抛出。
+
+窗口及配对方向的选择器在应用准备结果后、刷新入场绑定前各执行一次，选择 `None` 直接走无动画流程。组内选择器可在布局就绪后读取控件。`Source` 和 `Target` 表示实际参与的页面，缺少一端时仍执行已配置的 `shared`。用 `WithArgs(in TArgs args)` 提供业务数据。见[转场指南](../manual/transitions.md)。
+
+`Transitions.Async` 的 `play` 通过 `context.CancellationToken` 接收本组播放的取消信号，适用于强类型窗口和注册式节点。
 
 ```csharp
 IUITransition? ContainerNode.DefaultTransition { get; set; }

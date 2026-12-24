@@ -273,7 +273,7 @@ public sealed partial class ViewModelWeaver
     }
     private void Notify(TypeDefinition type, List<PropertyDefinition> properties, FieldReference events, bool inherited)
     {
-        var updates = WeaveDependencies(type, properties);
+        var updates = WeaveDependencies(type, properties, events);
         var method = new MethodDefinition("__mvvmNotify", MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.HideBySig | (inherited ? 0 : MethodAttributes.NewSlot), _module.TypeSystem.Void);
         if (!inherited) method.Overrides.Add(Runtime("IMvvmObject", "NotifyChanged"));
         method.Parameters.Add(new ParameterDefinition(_module.TypeSystem.String)); type.Methods.Add(method);

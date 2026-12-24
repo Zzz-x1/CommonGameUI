@@ -132,9 +132,10 @@ internal sealed partial class UIKernel(UIContext ui)
     private readonly List<TransitionSystem> _systems = new();
     private readonly List<Change> _changes = new();
     private readonly List<Write> _writes = new();
+    private readonly List<WindowRef> _laterPanels = new();
     private readonly List<Slot> _finished = new();
     private readonly List<UIOperation> _delivery = new();
-    private long _order;
+    private long _order, _lastPanelOrder;
     private bool _running;
     private int _accepting;
     private TaskCompletionSource<bool>? _shutdown;
@@ -342,6 +343,12 @@ internal sealed partial class UIKernel(UIContext ui)
         _ready.Add(slot);
     }
 
+    internal bool UpdatingArguments(WindowViewBase panel)
+    {
+        return panel.Self is { Published: true, Closing: null, Channel: { } channel } &&
+            _queues.TryGetValue(channel, out var queue) && queue.Head.Window is { ReplacingArguments: true };
+    }
+
     internal bool IsExiting(PageView page)
     {
         while (page.Parent is EmbeddedTabs tabs)
@@ -361,9 +368,11 @@ internal sealed partial class UIKernel(UIContext ui)
         foreach (var queue in _queues.Values)
         {
             if (queue.Head.Window?.BelongsTo(parent) != true) continue;
-            if (queue.Head.Window.Playing || queue.Head.Window.Previewing)
-                pending = queue.Head.Result;
             var first = !queue.Head.Window.Revoked;
+            // Cancelling preparation can expire another page. Recheck the batch after
+            // the first cancellation, then wait only for writers still rolling back.
+            if (first || queue.Head.Window.Playing || queue.Head.Window.Previewing)
+                pending = queue.Head.Result;
             if (first) (cancel ??= new()).Add(queue.Head.Window);
             for (var slot = queue.Head; slot != null; slot = slot.Next)
                 slot.Window!.Revoked = true;
@@ -627,11 +636,12 @@ internal sealed partial class UIKernel(UIContext ui)
                 var background = (a.Window?.Warm == true).CompareTo(b.Window?.Warm == true);
                 return background == 0 ? a.Order.CompareTo(b.Order) : background;
             });
+        Slot? modal = null;
         bool background = false;
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
         {
-            if (_shutdown != null) break;
+            if (_shutdown != null || _stop != null) break;
             var slot = _batch[i];
             slot.Runnable = false;
             slot.Waiting = Wait.None;
@@ -639,7 +649,7 @@ internal sealed partial class UIKernel(UIContext ui)
             {
                 if (!FinishPlayback(slot)) continue;
             }
-            else if (slot.Window is { } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
+            else if (slot.Window is { WaitingForExpiredPages: false } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
             {
                 try
                 {
@@ -656,17 +666,17 @@ internal sealed partial class UIKernel(UIContext ui)
                         _warm.Add(slot);
                         continue;
                     }
-                    var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
                     if (request.RevokeChildren() is { } child)
                     {
-                        // Wait for rollback, then recheck any other participating child on wake.
-                        slot.Waiting = Wait.Preparation;
-                        WatchCancellation(slot);
-                        child.OnCompleted(wake.Wake);
+                        WaitForChild(slot, child);
                         continue;
                     }
+                    var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
                     if (!request.Advance(wake, slot.Token))
                     {
+                        // Hide a measured candidate while its visible rows are still pending.
+                        RestorePreview(slot);
+                        if (_stop != null) break;
                         if (request.BudgetPaused)
                         {
                             Schedule(slot);
@@ -685,11 +695,33 @@ internal sealed partial class UIKernel(UIContext ui)
                 }
                 catch (Exception error) { Fail(slot, error); }
             }
+            if (slot.Window?.Owner is ModalContainerNode && slot.Failure == null) modal = slot;
             _batch[count++] = slot;
         }
         _batch.RemoveRange(count, _batch.Count - count);
-        if (background && count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
-        if (_shutdown != null) _batch.Clear();
+        // A failed preview rollback stops publication. ReleaseHeads drains all queues on stop.
+        if (_shutdown != null || _stop != null)
+        {
+            _batch.Clear();
+            return;
+        }
+        // A covered dialog can expire during any preparation in this batch.
+        // Wait for its writers before publication without replaying the upper window's exit.
+        if (modal != null && !modal.Token.IsCancellationRequested && modal.Window!.RevokeExpiredPages() is { } pending)
+        {
+            _batch.Remove(modal);
+            modal.Window.WaitingForExpiredPages = true;
+            WaitForChild(modal, pending);
+        }
+        if (background && _batch.Count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+    }
+
+    private void WaitForChild(Slot slot, UIOperation child)
+    {
+        // Wait for rollback, then recheck any other participating child on wake.
+        slot.Waiting = Wait.Preparation;
+        WatchCancellation(slot);
+        child.OnCompleted(new Receipt(this, slot.Index, slot.Order, Wait.Preparation).Wake);
     }
 
     private void WatchCancellation(Slot slot)
@@ -808,6 +840,64 @@ internal sealed partial class UIKernel(UIContext ui)
         write.Apply(false);
     }
 
+    private void RaiseOpening(Slot slot)
+    {
+        var request = slot.Window!;
+        // A previewed opening keeps its place through publication.
+        if (request.Opening!.Order != 0) return;
+        if (request.Opening.Backdrop is { } mask) Raise(mask);
+        Raise(request.Next!.Element!);
+        if (request.Owner is PanelContainerNode panel)
+        {
+            if (slot.Order > _lastPanelOrder) _lastPanelOrder = slot.Order;
+            else RaiseLaterPanels(panel, slot.Order);
+        }
+        request.Opening.Order = slot.Order;
+    }
+
+    private void RaiseLaterPanels(PanelContainerNode panel, long order)
+    {
+        // Only out-of-order arrivals need to merge committed and entering panels.
+        var history = panel.Openings;
+        for (int i = history.Count - 1; i >= 0 && history[i].Order > order; i--)
+            _laterPanels.Add(history[i]);
+        foreach (var queue in _queues.Values)
+            if (queue.Head.Window is { NewOpening: true, Opening: { } opening } later &&
+                later.Owner == panel && opening.Order > order)
+                _laterPanels.Add(opening);
+        try
+        {
+            _laterPanels.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+            foreach (var later in _laterPanels) Raise(later.Instance!.Element!);
+        }
+        finally { _laterPanels.Clear(); }
+    }
+
+    internal void PreviewOpening(WindowRequest request)
+    {
+        // Roll back a failed write immediately. Do not retain native indices across
+        // frames. Hiding and releasing an aborted opening preserves surviving order.
+        try { RaiseOpening(_queues[request.Key].Head); }
+        catch (Exception error)
+        {
+            RollbackWrites(error);
+            throw;
+        }
+        finally { _writes.Clear(); }
+    }
+
+    private ExceptionDispatchInfo RollbackWrites(Exception error)
+    {
+        var failure = ExceptionDispatchInfo.Capture(error);
+        ui.Report(error, "Display write");
+        for (int i = _writes.Count - 1; i >= 0; i--)
+        {
+            try { _writes[i].Apply(true); }
+            catch (Exception secondary) { Stop(failure, secondary); }
+        }
+        return failure;
+    }
+
     private void Commit()
     {
         // Cancellation is closed for the entire validated batch.
@@ -819,16 +909,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 var slot = change.Slot;
                 if (change.Old != null) WriteValue(change.Old, false, change.WasVisible, false);
                 if (change.Next == null) continue;
-                if (!change.Nested && slot.Window is { NewOpening: true } request)
-                {
-                    // Resource completion order need not match acceptance order.
-                    Raise(slot.Target.Element!);
-                    if (request.Owner is PanelContainerNode)
-                    {
-                        foreach (var later in request.Owner.Openings)
-                            if (later.Order > slot.Order) Raise(later.Instance!.Element!);
-                    }
-                }
+                if (!change.Nested && slot.Window is { NewOpening: true }) RaiseOpening(slot);
                 var target = change.Next;
                 if (slot.Window?.Previewing != true)
                     WriteValue(target, false, target.IsVisible, change.Visible);
@@ -841,13 +922,7 @@ internal sealed partial class UIKernel(UIContext ui)
         }
         catch (Exception error)
         {
-            var failure = ExceptionDispatchInfo.Capture(error);
-            ui.Report(error, "Display write");
-            for (int i = _writes.Count - 1; i >= 0; i--)
-            {
-                try { _writes[i].Apply(true); }
-                catch (Exception secondary) { Stop(failure, secondary); }
-            }
+            var failure = RollbackWrites(error);
             foreach (var change in _changes)
                 change.Slot.Failure = failure;
             _changes.Clear();

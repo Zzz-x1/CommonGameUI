@@ -10,6 +10,22 @@ using UIFramework.Godot;
 namespace HierarchyDemo;
 public partial class DemoApp
 {
+    private sealed class AnimatedCatalog : WindowView<ClientInventoryVm>
+    {
+        internal Task<int>? Pending;
+
+        protected override void OnCreate()
+        {
+            this.GetBinder().Items(this.GetControl<ListView>("Pages/装备"), this.ArgsSource().Equipment,
+                static item => item.Id, ClientPage.SetupCard);
+        }
+
+        protected override void OnSetArgs(ClientInventoryVm args)
+        {
+            if (Pending != null) Prepare(_ => Pending, _ => { });
+        }
+    }
+
     private static void Check(bool condition, string description)
     {
         if (!condition)
@@ -45,6 +61,66 @@ public partial class DemoApp
         Button? first = null;
         list.ForEachVisibleItem((row, _) => first ??= (Button)row.GetRoot());
         return first ?? throw new InvalidOperationException($"No ready card in {tab}.");
+    }
+
+    private async Task VerifyAnimatedCatalogAsync(Action<bool, string> pass)
+    {
+        await using var ui = new UIContext(_ui.Host, _ui.Loader);
+        var panels = await ui.Root.CreateContainerAsync<PanelContainerNode>("AnimatedCatalog");
+        var definition = new Window<AnimatedCatalog, ClientInventoryVm>("res://Scenes/Client/Inventory.tscn",
+            cacheMode: NodeCacheMode.KeepAlive);
+        int clicks = 0;
+        Task Select()
+        {
+            clicks++;
+            return Task.CompletedTask;
+        }
+
+        int samples = 0;
+        IUITransition Enter(int id, string expected)
+        {
+            return Transitions.Async(context =>
+            {
+                var view = (AnimatedCatalog)context.Node;
+                var list = view.GetControl<ListView>("Pages/装备");
+                Check(list.TryGetItemView(id, out var row), "first sample has the expected card");
+                var title = row.GetControl<Label>("Title");
+                var card = (Button)row.GetRoot();
+                pass(title.IsVisibleInTree() && title.Text == expected && title.Size.X > 0,
+                    $"first animation sample shows {expected} in the native list");
+                Check(!view.IsInteractive && card.MouseFilter == MouseFilterEnum.Ignore && card.FocusMode == FocusModeEnum.None,
+                    "entry still blocks pointer and keyboard input");
+                card.EmitSignal(BaseButton.SignalName.Pressed);
+                Check(clicks == 0, "a synthetic press cannot bypass the entry lock");
+                samples++;
+                return Task.CompletedTask;
+            });
+        }
+
+        var initial = new ClientInventoryVm();
+        initial.Equipment.Add(new ClientInventoryItemVm { Id = 1, Title = "Shield", Open = Select });
+        initial.Equipment.Add(new ClientInventoryItemVm { Id = 2, Title = "Boots", Open = Select });
+        var first = await panels.OpenAsync(definition, initial, transition: Enter(1, "Shield"));
+        var catalog = first.View;
+        Check(samples == 1, "initial entry played");
+        await panels.CloseAsync(first, transition: Transitions.None);
+        var gate = new TaskCompletionSource<int>();
+        catalog.Pending = gate.Task;
+        var next = new ClientInventoryVm();
+        var reopen = panels.OpenAsync(definition, next, transition: Enter(3, "Sword"));
+        await WaitForUIFrameAsync();
+        Check(samples == 1, "entry waits for async preparation");
+        next.Equipment.Add(new ClientInventoryItemVm { Id = 3, Title = "Sword", Open = Select });
+        gate.SetResult(0);
+        var second = await reopen;
+        Check(ReferenceEquals(second.View, catalog) && samples == 2, "reopened the cached catalog");
+        var list = catalog.GetControl<ListView>("Pages/装备");
+        Check(list.TryGetItemView(3, out var row), "committed card still present");
+        var button = (Button)row.GetRoot();
+        Check(button.GetParent().GetChildren().OfType<Button>().Count(b => b.IsVisibleInTree()) == 1,
+            "spare pooled rows remain hidden");
+        button.EmitSignal(BaseButton.SignalName.Pressed);
+        pass(button.MouseFilter != MouseFilterEnum.Ignore && clicks == 1, "committed catalog accepts one press");
     }
 
     private async Task VerifyListViewAsync(Action<bool, string> pass)
@@ -225,6 +301,7 @@ public partial class DemoApp
         Store.Change(s => s.FullMotion = false);
         await MouseClickAsync(_login!.GetControl<Button>("LoginCard/Enter"));
         Pass(Shell.Pages.Current == Shell.Home && Shell.Home.IsInteractive, "client entry");
+        await VerifyAnimatedCatalogAsync(Pass);
         await VerifyListViewAsync(Pass);
         await MouseClickAsync(Shell.GetControl<Button>("Bottom/Shop"));
         Pass(Shell.Pages.Current is ShopView, "mouse reaches lobby navigation through empty mounts");

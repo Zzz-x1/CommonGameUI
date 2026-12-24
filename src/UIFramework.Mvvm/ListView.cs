@@ -19,6 +19,7 @@ internal interface IListBinding
 {
     BindingScope.TypedConnection Connection { get; set; }
     void SourceChanged();
+    Task? PrepareVisible();
     void Suspend();
     void Disconnect();
     void Scroll(bool bottom);
@@ -96,11 +97,7 @@ public readonly partial struct Binder
         if (key == null) throw new ArgumentNullException(nameof(key));
         if (setup == null) throw new ArgumentNullException(nameof(setup));
         if (list.State.Binding != null) throw new InvalidOperationException("The ListView is already bound.");
-        var items = new ListBinding<T, TKey>(_scope, list, key, setup);
-        return _scope.Connect([source.Name], BindingUpdateTiming.EndOfFrame, binding =>
-        {
-            var collection = source.Read(binding).Value;
-            items.Update(binding.Ready ? collection : null);
-        }, list: items);
+        var items = new ListBinding<T, TKey>(_scope, list, binding => source.Read(binding).Value, key, setup);
+        return _scope.Connect([source.Member], BindingUpdateTiming.EndOfFrame, items.Update, list: items);
     }
 }

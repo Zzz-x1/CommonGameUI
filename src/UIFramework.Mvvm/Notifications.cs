@@ -22,10 +22,61 @@ public static class MvvmNotifications
         internal static IndexedChange[]? Changes;
     }
 
+    // A single model can notify several runtimes. New subscriptions must be newer
+    // than the snapshot taken before any of its PropertyChanged handlers ran.
+    private static long _lastSubscription;
+    internal static long LastSubscription => Volatile.Read(ref _lastSubscription);
+    internal static long NextSubscription()
+    {
+        return Interlocked.Increment(ref _lastSubscription);
+    }
+
     // One setter can reach the same binding via different models. Track only runtimes
     // actually reached by this synchronous notification, and release them before returning.
     [ThreadStatic] private static bool _collecting;
     [ThreadStatic] private static List<MvvmRuntime>? _touched;
+    [ThreadStatic] private static List<IMvvmDependencies>? _reconnect;
+    [ThreadStatic] private static (long? Snapshot, bool Forwarding) _delivery;
+
+    private static long Snapshot => _delivery is { Forwarding: true, Snapshot: { } version }
+        ? version : LastSubscription;
+
+    // A dependency continues its source notification. A setter in user code starts a new one.
+    internal static void Forward(IMvvmObject owner, string member)
+    {
+        _delivery.Forwarding = true;
+        try { owner.NotifyChanged(member); }
+        finally { _delivery.Forwarding = false; }
+    }
+
+    // Keep the current notification snapshot valid until all of its callbacks have run.
+    internal static bool DeferReconnect(IMvvmObject owner)
+    {
+        if (!_collecting) return false;
+        (_reconnect ??= new()).Add((IMvvmDependencies)owner);
+        return true;
+    }
+
+    private static int Begin()
+    {
+        if (_collecting) return -1;
+        _collecting = true;
+        return _touched?.Count ?? 0;
+    }
+
+    // A single edit can set several properties observed by independent contexts on this thread.
+    internal static int BeginEdit(MvvmRuntime runtime)
+    {
+        int start = Begin();
+        Touch(runtime);
+        return start;
+    }
+
+    internal static void EndEdit(int start, Exception? first)
+    {
+        Complete(start, ref first);
+        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+    }
 
     internal static void Touch(MvvmRuntime runtime)
     {
@@ -46,28 +97,26 @@ public static class MvvmNotifications
 
     public static void Subscribe(IMvvmObject owner, ref PropertyChangedEventHandler? handlers, ref Delegate[]? listeners, PropertyChangedEventHandler? value)
     {
-        if (handlers == null && value != null && owner is IMvvmDependencies dependencies)
+        handlers += value;
+        listeners = handlers?.GetInvocationList();
+        if (owner is IMvvmDependencies dependencies)
         {
-            handlers = value;
-            try { dependencies.ObserveDependencies(true); }
+            try { dependencies.ObserveDependencies(); }
             catch (Exception error)
             {
-                handlers = null;
-                try { dependencies.ObserveDependencies(false); }
+                try { Unsubscribe(owner, ref handlers, ref listeners, value); }
                 catch (Exception cleanup) { UIFailure.AddSecondary(error, cleanup); }
                 throw;
             }
         }
-        else handlers += value;
-        listeners = handlers?.GetInvocationList();
     }
 
     public static void Unsubscribe(IMvvmObject owner, ref PropertyChangedEventHandler? handlers, ref Delegate[]? listeners, PropertyChangedEventHandler? value)
     {
         handlers -= value;
         listeners = handlers?.GetInvocationList();
-        if (handlers == null && owner is IMvvmDependencies dependencies)
-            dependencies.ObserveDependencies(false);
+        if (owner is IMvvmDependencies dependencies)
+            dependencies.ObserveDependencies();
     }
 
     public static bool Different<T>(T previous, T current)
@@ -92,7 +141,7 @@ public static class MvvmNotifications
     {
         if (handlers == null) return;
         Exception? first = null;
-        Deliver(handlers.GetInvocationList(), owner, new PropertyChangedEventArgs(property), ref first);
+        Deliver(handlers.GetInvocationList(), owner, new PropertyChangedEventArgs(property), Snapshot, ref first);
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
@@ -102,44 +151,49 @@ public static class MvvmNotifications
         if (listeners == null) return;
         var changes = Table<T>.Changes ??= BuildTable(owner);
         var source = changes[id];
+        var snapshot = Snapshot;
         Exception? first = null;
-        bool outer = !_collecting && (source.Dependents.Length != 0 || listeners.Length > 1);
-        int start = _touched?.Count ?? 0;
-        if (outer) _collecting = true;
+        int start = source.Dependents.Length != 0 || listeners.Length > 1 ? Begin() : -1;
         try
         {
-            Deliver(listeners, owner, source, ref first);
+            Deliver(listeners, owner, source, snapshot, ref first);
             foreach (var dependent in source.Dependents)
-                Deliver(listeners, owner, changes[dependent], ref first);
+                Deliver(listeners, owner, changes[dependent], snapshot, ref first);
         }
         finally
         {
-            if (outer) Complete(start, ref first);
+            Complete(start, ref first);
         }
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
-    internal static void Replace(Delegate[] listeners)
+    internal static void Replace(Delegate[] listeners, WindowViewBase? window = null)
     {
-        bool outer = !_collecting;
-        int start = _touched?.Count ?? 0;
-        _collecting = true;
+        int start = Begin();
         Exception? first = null;
         try
         {
-            foreach (Action notify in listeners)
-                try { notify(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            foreach (Action<WindowViewBase?> notify in listeners)
+                try { notify(window); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
         }
         finally
         {
-            if (outer) Complete(start, ref first);
+            Complete(start, ref first);
         }
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
     private static void Complete(int start, ref Exception? first)
     {
+        if (start < 0) return;
         _collecting = false;
+        if (_reconnect is { } pending)
+        {
+            _reconnect = null;
+            foreach (var owner in pending)
+                try { owner.ObserveDependencies(); }
+                catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+        }
         if (_touched == null) return;
         // Draining may start a new notification. Its touched range follows ours.
         var end = _touched.Count;
@@ -162,12 +216,22 @@ public static class MvvmNotifications
         return changes;
     }
 
-    private static void Deliver(Delegate[] listeners, object owner, PropertyChangedEventArgs args, ref Exception? first)
+    private static void Deliver(Delegate[] listeners, object owner, PropertyChangedEventArgs args, long snapshot, ref Exception? first)
     {
-        foreach (PropertyChangedEventHandler listener in listeners)
+        var outer = _delivery;
+        _delivery = (snapshot, false);
+        try
         {
-            try { listener(owner, args); }
-            catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            foreach (PropertyChangedEventHandler listener in listeners)
+            {
+                try
+                {
+                    if (listener.Target is MvvmRuntime.ModelWatch watch) watch.Deliver(owner, args, snapshot);
+                    else listener(owner, args);
+                }
+                catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            }
         }
+        finally { _delivery = outer; }
     }
 }

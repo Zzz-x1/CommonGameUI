@@ -35,10 +35,19 @@ public sealed class InputGroup : IInputProtection
     }
 }
 
+internal interface IPagePresentation
+{
+    void Prepare(WindowViewBase? candidate);
+    void RefreshPending();
+    void Measure(WindowRequest request);
+    void Finish(bool published);
+}
+
 public abstract partial class PageView : UINode, IInputProtection
 {
     private List<Action>? _unbind;
     internal WindowRequest? Preparing;
+    internal IPagePresentation? OpeningBindings;
     internal abstract WindowViewBase Window { get; }
 
     private IWindowButton Button(string path)

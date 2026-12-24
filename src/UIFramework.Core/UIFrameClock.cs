@@ -9,6 +9,9 @@ public sealed class UIFrameClock
     private TimeSpan _budget = TimeSpan.FromMilliseconds(1);
     private int _overruns;
     private long _start;
+    private long? _elapsed;
+    private int _presenters;
+    private readonly List<Action> _background = new();
     private bool _running;
     internal event Action<float>? Frame;
     internal event Action<UIFrameClock>? Warmup;
@@ -41,13 +44,65 @@ public sealed class UIFrameClock
         {
             _start = Stopwatch.GetTimestamp();
             Frame?.Invoke(deltaSeconds);
-            Warmup?.Invoke(this);
+            // Scrolling can invalidate an idle list between Update and the draw hook.
+            if (_presenters == 0) RunBackground();
+            else _elapsed = Stopwatch.GetTimestamp() - _start;
         }
         finally { _running = false; }
     }
 
+    internal void AttachPresenter()
+    {
+        _presenters++;
+    }
+
+    internal void DetachPresenter()
+    {
+        if (--_presenters == 0 && !_running && _elapsed.HasValue)
+        {
+            BeginPresentation();
+            EndPresentation();
+        }
+    }
+
+    // Resume the host budget once for the entire draw, excluding the wait between hooks.
+    internal bool BeginPresentation()
+    {
+        if (_running) return false;
+        _running = true;
+        _start = Stopwatch.GetTimestamp() - _elapsed.GetValueOrDefault();
+        return true;
+    }
+
+    internal void EndPresentation()
+    {
+        try { RunBackground(); }
+        finally { _running = false; }
+    }
+
+    internal bool Defer(Action work)
+    {
+        if (!_running && !_elapsed.HasValue) return false;
+        _background.Add(work);
+        return true;
+    }
+
+    private void RunBackground()
+    {
+        try
+        {
+            for (int i = 0; i < _background.Count; i++)
+                _background[i]();
+        }
+        finally { _background.Clear(); }
+        _elapsed = null;
+        Warmup?.Invoke(this);
+    }
+
     internal bool HasTime()
     {
+        // Standalone initialization has no frame timer, but a zero budget still pauses background work.
+        if (!_running) return _budget > TimeSpan.Zero;
         return Stopwatch.GetTimestamp() - _start < _budget.TotalSeconds * Stopwatch.Frequency;
     }
 

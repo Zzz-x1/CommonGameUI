@@ -41,7 +41,7 @@ await windows.OpenAsync(Views.Item, 1002);
 await windows.CloseAsync(item);
 ```
 
-首次打开依次执行 `OnCreate()`、写入 `Parameters`、`OnSetArgs` 和 `OnOpen()`。无参页跳过参数交付。两个同步回调都返回后，才应用 `Prepare(load, apply)` 的结果。需要显示成功后的状态时使用 `OnEntered`。
+首次打开依次执行 `OnCreate()`、写入 `Parameters`、`OnSetArgs` 和 `OnOpen()`。无参页跳过参数交付。两个同步回调都返回后，才应用 `Prepare(load, apply)` 的结果。有入场动画时，框架先用本次参数刷新进入页的绑定，再准备布局并播放动画。播放成功后提交窗口，按输入保护状态开放交互。需要显示成功后的状态时使用 `OnEntered`。
 
 同一 Panel 按 View 类型复用当前打开。第二次传参只触发 `OnSetArgs`，保留 `Self` 和 `OpenLifetime`。更新失败或取消会还原 `Parameters`，业务已写入的控件不会自动还原。可通过 `item.View` 访问打开的实例。真正关闭后引用失效，令牌取消，再执行一次 `OnClose()`。窗口内可在 `OnCreate` 中用 `BindClick(button, CloseSelfAsync)` 绑定 `IWindowButton`。已受理的定向关闭只执行一次，取消只结束各自的等待。
 

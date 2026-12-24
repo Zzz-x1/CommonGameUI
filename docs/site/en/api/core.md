@@ -288,7 +288,11 @@ ValueTask DisposeAsync(UINode node)
 
 Select is synchronous/read-only; Create produces a run and Restore always executes after a run is successfully created. Progress is monotonic 0..1. UIResourceLease.Dispose releases ownership synchronously. Secondary failures do not wrap the primary. ConsoleUILog.Exception(Exception exception, string context) provides basic console logging.
 
-A configured `shared` segment runs even if one endpoint is absent. `Source` and `Target` describe the actual pages. Supply project data with `WithArgs(in TArgs args)` on a progress system. Omit `shared` for ordinary transitions or select `Transitions.None` when the project cannot resolve its item.
+For typed windows and embedded tabs, each direction of a `Pair` accepts one effect or a `Group`. Each group segment accepts one effect. Invalid nesting throws `ArgumentException` at construction or when a `Select` branch returns an invalid combination.
+
+Selectors on a window or a direction of a pair run once after the window applies preparation results and before it refreshes incoming bindings. Selecting `None` skips animation preparation. Segment selectors can read controls after layout. `Source` and `Target` describe the actual pages. A configured `shared` segment runs even if one endpoint is absent. Supply project data with `WithArgs(in TArgs args)`. See the [transition guide](../manual/transitions.md).
+
+For both typed windows and registered nodes, the `play` callback of `Transitions.Async` receives the group’s playback cancellation signal through `context.CancellationToken`.
 
 ```csharp
 IUITransition? ContainerNode.DefaultTransition { get; set; }

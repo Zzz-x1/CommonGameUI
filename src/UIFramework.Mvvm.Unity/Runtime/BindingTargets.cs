@@ -170,7 +170,7 @@ namespace UIFramework.Mvvm.Unity
 
         internal static ICommandTarget CreateClick(Button button)
         {
-            if (!button.GetComponentInParent<ListView>(true)) return new ButtonTarget(button);
+            if (!button.GetComponentInParent<ListRowRoot>(true)) return new ButtonTarget(button);
             var input = button.GetComponent<ListButtonInput>();
             if (!input) input = button.gameObject.AddComponent<ListButtonInput>();
             input.Button = button;

@@ -8,6 +8,8 @@ internal sealed partial class WindowRequest
         internal PlaybackHandle Progress;
     }
 
+    private IUITransition? _recipe;
+    private List<IPagePresentation>? _presentations;
     private WindowRef? _from;
     private PageView? _source;
     private bool _closing;
@@ -23,7 +25,7 @@ internal sealed partial class WindowRequest
     internal bool Previewing => _preview != null;
     internal bool Stopping => Revoked || _playbackFailure != null || _playback!.IsCancellationRequested;
 
-    private IUITransition? Choose()
+    private IUITransition? Choose(CancellationToken token)
     {
         if (Warm || Reason == LifecycleReason.Show || Action is WindowAction.Restore or WindowAction.Expire)
             return null;
@@ -42,7 +44,22 @@ internal sealed partial class WindowRequest
             Transition ??= source.Self.ReturnTransition;
         }
         else Transition ??= (Next ?? _source)?.Transition ?? Owner.DefaultTransition;
-        return Transition is Transitions.Paired pair ? _closing ? pair.Close : pair.Open : Transition;
+        // Freeze the opening's choice before starting any presentation work.
+        // Only segment selectors need the prepared rows and native layout.
+        if (Transition is Transitions.SelectedTransition selector)
+            Transition = Select(selector, token);
+        if (Transition is not Transitions.Paired pair) return Transition;
+        var direction = _closing ? pair.Close : pair.Open;
+        if (direction is not Transitions.SelectedTransition branch) return direction;
+        return Transitions.Paired.Direction(Select(branch, token), _closing ? "close" : "open");
+    }
+
+    private IUITransition Select(Transitions.SelectedTransition selector, CancellationToken token)
+    {
+        var principal = Describe((_closing ? _source : Next)!, !_closing, token);
+        var selected = Transitions.Resolve(selector, principal);
+        Check(token);
+        return selected;
     }
 
     private void Preview(IUIElement element)
@@ -73,10 +90,17 @@ internal sealed partial class WindowRequest
             }
         }
         _preview = null;
+        // Undo a shared mask move against the current top, never a saved sibling index.
+        if (NewOpening && Opening is { Order: > 0, Backdrop: { } mask } &&
+            Owner.Top is { Instance: { State: NodeState.Ready } prior } top && top.Backdrop == mask)
+        {
+            try { prior.Element!.BringToFront(); }
+            catch (Exception error) when (first != null) { UIFailure.AddSecondary(first, error); }
+        }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
 
-    private TransitionContext Describe(PageView node, bool entering)
+    private TransitionContext Describe(PageView node, bool entering, CancellationToken token = default)
     {
         var direction = Owner is not StackContainerNode ? TransitionDirection.None :
             _closing ? TransitionDirection.Backward : TransitionDirection.Forward;
@@ -84,13 +108,65 @@ internal sealed partial class WindowRequest
         {
             SourceIndex = (Owner as EmbeddedTabs)?.Selected?.Index,
             TargetIndex = _page?.Index,
-            CancellationToken = _playback!.Token
+            CancellationToken = _playback?.Token ?? token
         };
+    }
+
+    private void PreparePresentation(PageView page, WindowViewBase? candidate)
+    {
+        if (page.OpeningBindings is { } presentation)
+        {
+            (_presentations ??= new()).Add(presentation);
+            presentation.Prepare(candidate);
+        }
+        if (page.Groups == null) return;
+        foreach (var group in page.Groups)
+            if (Selection(group) is { } selected) PreparePresentation(selected, candidate);
+    }
+
+    internal void WaitForRows(Task ready)
+    {
+        Observe(ready);
+    }
+
+    private void PrepareLayout(CancellationToken token)
+    {
+        Check(token);
+        if (NewOpening)
+        {
+            if (Opening!.Backdrop is not { } mask) Context.Kernel.PreviewOpening(this);
+            else if (mask != Owner.Top?.Backdrop) Preview(mask);
+        }
+        if (Next is { IsVisible: false } && Owner.IsVisible) Reveal(Next);
+        (_source?.Element as ITransitionLayout)?.PrepareLayout();
+        (Next?.Element as ITransitionLayout)?.PrepareLayout();
+        Check(token);
+    }
+
+    private bool MeasurePresentation(CancellationToken token)
+    {
+        if (_presentations == null) return true;
+        PrepareLayout(token);
+        foreach (var presentation in _presentations)
+            presentation.Measure(this);
+        Check(token);
+        return _pending == 0;
+    }
+
+    private void FinishPresentation(bool published)
+    {
+        if (_presentations == null) return;
+        foreach (var presentation in _presentations)
+        {
+            try { presentation.Finish(published); }
+            catch (Exception error) { Context.Report(error, "Window presentation"); }
+        }
+        _presentations = null;
     }
 
     internal void StartPlayback(UIKernel.Receipt wake, CancellationToken token)
     {
-        var recipe = Choose();
+        var recipe = _recipe;
         if (recipe == null || recipe is InstantTransition) return;
         _wake = wake;
         _operationToken = token;
@@ -99,22 +175,10 @@ internal sealed partial class WindowRequest
         Next?.BeginTransition();
         try
         {
-            if (NewOpening && Opening!.Backdrop is { } mask)
-            {
-                if (mask != Owner.Top?.Backdrop) Preview(mask);
-                // The provisional modal may be cached below a shared backdrop.
-                // Rollback discards it without reordering committed siblings.
-                Next!.Element!.BringToFront();
-            }
-            if (Next is { IsVisible: false } && Owner.IsVisible) Reveal(Next);
-            (_source?.Element as ITransitionLayout)?.PrepareLayout();
-            (Next?.Element as ITransitionLayout)?.PrepareLayout();
-            Check(token);
+            if (_presentations == null) PrepareLayout(token);
+            // Keep the shared backdrop below the current modal while waiting for rows.
+            if (NewOpening && Opening!.Backdrop != null && Previewing) Context.Kernel.PreviewOpening(this);
             var principal = Describe((_closing ? _source : Next)!, !_closing);
-            recipe = Transitions.Resolve(recipe, principal);
-            if (Transition is not Transitions.Paired) Transition = recipe;
-            if (recipe is Transitions.Paired pair)
-                recipe = Transitions.Resolve(_closing ? pair.Close : pair.Open, principal);
             if (recipe is Transitions.Grouped group)
             {
                 if (group.Exit != null && _source != null)
@@ -134,7 +198,11 @@ internal sealed partial class WindowRequest
     private void Prepare(ref Segment segment, IUITransition effect, TransitionContext context, CancellationToken token)
     {
         Check(token);
-        effect = Transitions.Resolve(effect, context);
+        if (effect is Transitions.SelectedTransition)
+        {
+            effect = Transitions.Resolve(effect, context);
+            Transitions.Grouped.ValidateSegment(effect, nameof(effect));
+        }
         if (effect is InstantTransition) return;
         if (effect is ProgressEffect progress)
         {
@@ -200,6 +268,7 @@ internal sealed partial class WindowRequest
     internal void CancelPlayback()
     {
         if (_playback == null || _playback.IsCancellationRequested) return;
+        FinishPresentation(false);
         try { _playback.Cancel(); }
         catch (Exception error) { RecordFailure(error); }
     }

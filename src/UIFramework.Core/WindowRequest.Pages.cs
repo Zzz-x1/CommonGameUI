@@ -114,7 +114,7 @@ internal sealed partial class WindowRequest
 
     internal bool IsExiting(PageView page)
     {
-        if (_exiting == page) return true;
+        if (_exiting == page || page.Window.Self.Dialog?.Expired == true) return true;
         // Covered modals remain visible during a multi-level return.
         return Owner is ModalContainerNode && Action == WindowAction.PopTo &&
             _exiting != null && page.Window.Self.Order > Opening!.Order;

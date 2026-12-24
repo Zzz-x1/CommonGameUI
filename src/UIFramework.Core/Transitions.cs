@@ -22,8 +22,15 @@ public static class Transitions
 
         internal Paired(IUITransition open, IUITransition close)
         {
-            Open = open ?? throw new ArgumentNullException(nameof(open));
-            Close = close ?? throw new ArgumentNullException(nameof(close));
+            Open = Direction(open, nameof(open));
+            Close = Direction(close, nameof(close));
+        }
+
+        internal static IUITransition Direction(IUITransition effect, string name)
+        {
+            if (effect == null) throw new ArgumentNullException(name);
+            if (effect is Paired) throw new ArgumentException("A transition direction cannot contain another pair.", name);
+            return effect;
         }
     }
 
@@ -33,9 +40,18 @@ public static class Transitions
 
         internal Grouped(IUITransition? exit, IUITransition? enter, IUITransition? shared)
         {
+            ValidateSegment(exit, nameof(exit));
+            ValidateSegment(enter, nameof(enter));
+            ValidateSegment(shared, nameof(shared));
             Exit = exit;
             Enter = enter;
             Shared = shared;
+        }
+
+        internal static void ValidateSegment(IUITransition? effect, string name)
+        {
+            if (effect is Grouped or Paired)
+                throw new ArgumentException("A transition segment must be a single effect.", name);
         }
     }
 
@@ -71,6 +87,7 @@ public static class Transitions
 
         public Task PlayAsync(CancellationToken cancellationToken)
         {
+            _context.CancellationToken = cancellationToken;
             return _play(_context);
         }
 
@@ -80,7 +97,7 @@ public static class Transitions
         }
     }
 
-    private sealed class SelectedTransition(Func<TransitionContext, IUITransition> select) : IUITransition
+    internal sealed class SelectedTransition(Func<TransitionContext, IUITransition> select) : IUITransition
     {
         internal IUITransition Select(TransitionContext context)
         {

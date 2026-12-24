@@ -143,7 +143,7 @@ public sealed partial class ListViewTests
     }
 
     [Fact]
-    public async Task HiddenPausedDormantAndDisposedListsDropStaleInputAndDoNotFollowOldRequests()
+    public async Task HiddenDormantAndDisposedListsDropStaleInputAndDoNotFollowOldRequests()
     {
         await using var ui = Context();
         var panel = new PanelContainerNode();
@@ -165,11 +165,11 @@ public sealed partial class ListViewTests
         await panel.ShowAsync(page);
         runtime.FlushBindings();
         Assert.Equal(4, view.Get(4).Count);
-        page.PauseBinding("Items");
+        await panel.HideAsync(page);
         Assert.False(view.TryGetItemView(4, out _));
         view.ScrollToTop();
         runtime.FlushBindings();
-        page.ResumeBinding("Items");
+        await panel.ShowAsync(page);
         runtime.FlushBindings();
         Assert.Equal(21, view.Get(0).Count);
         var seek = view.ScrollToAsync(7);
@@ -239,11 +239,13 @@ public sealed partial class ListViewTests
     }
 
     [Fact]
-    public async Task ResumeEmptyAndNewEmptyBindingResetNativeContentExtent()
+    public async Task ShowingEmptyAndNewEmptyBindingResetNativeContentExtent()
     {
         await using var ui = Context();
-        var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(ui.Root, "Windows");
+        ui.Register(() => new UINode());
+        var page = await panel.OpenAsync<UINode>();
         var view = new View { Extent = 1000 };
         var data = Data(0);
         using var binding = view.Bind(page, data);
@@ -251,9 +253,9 @@ public sealed partial class ListViewTests
         data.Items = Data(10).Items;
         ui.GetMvvm().FlushBindings();
         Assert.Equal(100, view.Extent);
-        page.PauseBinding("Items");
+        await panel.HideAsync(page);
         data.Items.Clear();
-        page.ResumeBinding("Items");
+        await panel.ShowAsync(page);
         ui.GetMvvm().FlushBindings();
         Assert.Equal(0, view.Extent);
         Assert.False(view.TryGetItemView(0, out _));

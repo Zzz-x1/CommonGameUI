@@ -6,6 +6,7 @@ namespace UIFramework.Mvvm;
 public sealed class MvvmFrameDriver
 {
     private readonly List<MvvmRuntime> _runtimes = new();
+    private readonly List<UIFrameClock> _clocks = new();
 
     public bool IsEmpty => _runtimes.Count == 0;
 
@@ -15,16 +16,23 @@ public sealed class MvvmFrameDriver
         if (!_runtimes.Contains(runtime)) _runtimes.Add(runtime);
     }
 
+    internal void FlushBindings()
+    {
+        Exception? first = null;
+        MvvmRuntime.FlushBindings(_runtimes, _clocks, ref first);
+        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
     public void Tick()
     {
         Exception? first = null;
         // A binding can open another context. Its new runtime starts on the next tick.
+        int count = _runtimes.Count;
+        MvvmRuntime.FlushBindings(_runtimes, _clocks, ref first);
         int index = 0;
-        for (int remaining = _runtimes.Count; remaining > 0; remaining--)
+        for (int remaining = count; remaining > 0; remaining--)
         {
             var runtime = _runtimes[index];
-            if (!runtime.IsDisposed)
-                try { runtime.FlushBindings(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             try { runtime.ObserveTasks(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             if (runtime.IsDisposed) _runtimes.RemoveAt(index);
             else index++;

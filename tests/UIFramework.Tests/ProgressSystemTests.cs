@@ -309,6 +309,32 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void CombinationsRejectPairsInDirectionsAndCompositesInSegments()
+    {
+        var pair = Transitions.Pair(Transitions.None, Transitions.None);
+        var group = Transitions.Group(enter: Transitions.None);
+        Assert.Throws<ArgumentException>(() => Transitions.Pair(pair, group));
+        Assert.Throws<ArgumentException>(() => Transitions.Pair(group, pair));
+        Assert.Throws<ArgumentException>(() => Transitions.Group(enter: pair));
+        Assert.Throws<ArgumentException>(() => Transitions.Group(exit: group));
+        Assert.Throws<ArgumentException>(() => Transitions.Group(shared: pair));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SelectorsCannotIntroduceAnInvalidNestedPair(bool inGroup)
+    {
+        await using var ui = await Create();
+        var nested = Transitions.Select(_ => Transitions.Pair(Transitions.None, Transitions.None));
+        var effect = inGroup ? Transitions.Group(enter: nested) : Transitions.Pair(nested, Transitions.None);
+        var open = panel.OpenAsync(new Window<Card>("Card"), transition: effect);
+        host.Tick();
+        var error = Assert.Throws<ArgumentException>(() => open.GetResult());
+        Assert.Same(error, Assert.Single(host.Errors));
+    }
+
+    [Fact]
     public async Task SelectedPairPersistsForDirectReturn()
     {
         await using var ui = await Create();

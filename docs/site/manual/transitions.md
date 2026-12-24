@@ -35,7 +35,16 @@ await pages.PushAsync(itemDetails, itemId, transition: pair);
 await pages.PopAsync();
 ```
 
-本次覆盖优先，其次是目标 View 的 `Transition`，最后是容器的 `DefaultTransition`。用 `UIFramework.Transitions.None` 显式跳过。打开成功后，直接返回同一次打开的来源时沿用原组合，可用本次返回参数覆盖。跨层返回时按实际目标页重新选择。单个关闭效果作用于离开的页面，组中的两端各自作用于对应页面。配置了 `shared` 就会执行该段。`context.Source` 与 `context.Target` 表示实际两端，任一端都可能为空。使用 `context.Entering` 区分方向。若物品已移除，项目可以跳过该图标的绘制和恢复，或为该段选择 `Transitions.None`。不需要图标效果时省略 `shared`。Tab 动画可读 `context.SourceIndex` 和 `context.TargetIndex` 获取声明顺序。
+本次调用的配置优先，其次是目标 View 的 `Transition`，最后是容器的 `DefaultTransition`。直接返回原来那次打开的页面时，沿用已选组合，也可以在返回调用中覆盖。跨层返回按实际目标页重新选择。
+
+`Pair` 的每个方向可以是单个效果或一个 `Group`。单个关闭效果作用于离开的页面。组内的 `exit`、`enter` 和 `shared` 各接收单个效果。`context.Source` 与 `context.Target` 表示实际两端，任一端都可能为空。用 `context.Entering` 区分方向，Tab 动画还可通过 `SourceIndex` 和 `TargetIndex` 读取声明顺序。
+
+### 根据设置或控件选择效果
+
+- 需要根据动效设置跳过整次播放时，在窗口或 `Pair` 的对应方向使用 `Transitions.Select`。异步准备结果应用后，选择器只执行一次。返回 `Transitions.None` 与直接指定它一样，无需等待动画所需的可见行。
+- 需要查找物品图标时，在 `shared` 段使用 `Transitions.Select`，或在效果的 `Prepare` 中查找。此时绑定已刷新，布局和可见行已就绪。即使缺少一端，配置的 `shared` 仍会执行。若物品已移除，选择器可返回 `Transitions.None`，只跳过图标动画。
+
+第一次采样前，缓存重开的窗口也已排到正确层级。多个 Panel 按请求受理顺序排列。播放期间输入仍受保护，当前窗口和窗口外的参数绑定尚未切换。取消或失败会撤回入场显示并保留原页面顺序，项目负责清理自己创建的动画对象。
 
 ### 共用一个自定义效果
 
@@ -45,7 +54,7 @@ await pages.PopAsync();
 2. `Process(float progress, ref TState state, in TArgs args)` 更新画面。可重写 `Evaluate` 应用曲线。零时长只采样终点。
 3. 若同组还有原生动画，先完成的段不再采样。整组停写后执行 `Cleanup`，最后再提交窗口操作。准备中途失败也会清理，请判断资源是否已经取得。
 
-参考 仓库中的 `Demo/Godot/Scripts/CompareView.cs` 和 `Demo/Unity/Assets/Scripts/CompareView.cs`。异步效果可使用 `UIFramework.Transitions.Async(play, cleanup)`，在 `play` 中响应 `context.CancellationToken` 并等待写入停止。
+参考仓库中的 `Demo/Godot/Scripts/CompareView.cs` 和 `Demo/Unity/Assets/Scripts/CompareView.cs`。强类型窗口和注册式节点都可用 `UIFramework.Transitions.Async(play, cleanup)`。同组其他段失败时，`play` 收到的 `context.CancellationToken` 会取消。请在播放器停止写入后再结束任务。
 
 ## 注册式节点
 

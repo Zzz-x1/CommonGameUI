@@ -49,7 +49,10 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         public float ViewportSize { get; set; } = 20;
         public float Extent;
         internal int Created, Setup, Failures;
+        internal Action<int>? Creating;
+        internal Card? FailsPlacement;
         internal Queue<TaskCompletionSource<bool>> Gates = new();
+        internal Task<IUINode>? PendingRow;
         internal bool Inputs;
         internal readonly IOException Error = new("card");
 
@@ -61,6 +64,8 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         public async Task<IUINode> CreateRowAsync(IUINode owner, CancellationToken token)
         {
             int id = ++Created;
+            Creating?.Invoke(id);
+            if (PendingRow != null) return await PendingRow;
             if (Gates.Count > 0) await Gates.Dequeue().Task;
             if (Failures > 0)
             {
@@ -74,6 +79,7 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
 
         public void Place(IUINode row, float x, float y, float width, float height)
         {
+            if (row == FailsPlacement) throw Error;
             ((Card)row).Y = y;
         }
 
@@ -130,6 +136,27 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
     {
         var host = new ManualHost();
         return new UIContext(host, new TypedSourceTests.Loader(), host);
+    }
+
+    [Fact]
+    public async Task PropertyPauseDoesNotMatchTypedLists()
+    {
+        await using var ui = Context();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        var view = new View();
+        var data = Data(1);
+        using var binding = view.Bind(page, data);
+        Assert.Throws<KeyNotFoundException>(() => page.PauseBinding(nameof(Catalog.Items)));
+        var sizes = new List<int>();
+        page.GetBinder().Apply(sizes, data.AsSource().Items, static (target, items) => target.Add(items.Count));
+        page.PauseBinding(nameof(Catalog.Items));
+        data.Items = Data(2).Items;
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(1, view.Get(1).Count);
+        Assert.Equal(new[] { 1 }, sizes);
+        page.ResumeBinding(nameof(Catalog.Items));
+        Assert.Equal(new[] { 1, 2 }, sizes);
     }
 
     [Fact]
@@ -208,6 +235,59 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         runtime.FlushBindings();
         Assert.False(view.TryGetItemView(0, out _));
         Assert.Equal(1, runtime.SubscriptionCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetainedCardsMoveEvenWhenCreationIsDeferred(bool limitVisibleRows)
+    {
+        var host = new ManualHost();
+        host.Clock.PrewarmBudget = limitVisibleRows ? TimeSpan.FromSeconds(2) : TimeSpan.Zero;
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        var view = new View { Layout = new(100, 10, buffer: 2, budget: limitVisibleRows ? 1 : 2) };
+        var data = Data(2);
+        using var binding = view.Bind(page, data);
+        host.Tick();
+        ui.GetMvvm().FlushBindings();
+        var retained = view.Get(1);
+
+        data.Items.Insert(1, new Item { Id = 2 });
+        data.Items.Insert(2, new Item { Id = 3 });
+        if (limitVisibleRows) view.Offset = 10;
+        host.Tick();
+        ui.GetMvvm().FlushBindings();
+
+        Assert.Equal(10, view.Get(2).Y);
+        Assert.False(view.TryGetItemView(3, out _));
+        Assert.Same(retained, view.Get(1));
+        Assert.Equal(30, retained.Y);
+    }
+
+    [Fact]
+    public async Task MovingABufferedCardCanFailWithoutBlockingTheNewVisibleCard()
+    {
+        var host = new ManualHost();
+        host.Clock.PrewarmBudget = TimeSpan.Zero;
+        var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        var view = new View { Layout = new(100, 10, buffer: 2) };
+        var data = Data(2);
+        using var binding = view.Bind(page, data);
+        view.FailsPlacement = view.Get(1);
+        data.Items.Insert(1, new Item { Id = 2 });
+        data.Items.Insert(2, new Item { Id = 3 });
+
+        host.Tick();
+        var runtime = ui.GetMvvm();
+        runtime.FlushBindings();
+        Assert.Equal(10, view.Get(2).Y);
+        Assert.False(view.TryGetItemView(1, out _));
+        Assert.Same(view.Error, Assert.Throws<IOException>(runtime.ObserveTasks));
+        Assert.Same(view.Error, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
     }
 
     [Fact]
