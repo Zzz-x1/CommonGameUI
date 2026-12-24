@@ -368,9 +368,11 @@ internal sealed partial class UIKernel(UIContext ui)
         foreach (var queue in _queues.Values)
         {
             if (queue.Head.Window?.BelongsTo(parent) != true) continue;
-            if (queue.Head.Window.Playing || queue.Head.Window.Previewing)
-                pending = queue.Head.Result;
             var first = !queue.Head.Window.Revoked;
+            // Cancelling preparation can expire another page. Recheck the batch after
+            // the first cancellation, then wait only for writers still rolling back.
+            if (first || queue.Head.Window.Playing || queue.Head.Window.Previewing)
+                pending = queue.Head.Result;
             if (first) (cancel ??= new()).Add(queue.Head.Window);
             for (var slot = queue.Head; slot != null; slot = slot.Next)
                 slot.Window!.Revoked = true;

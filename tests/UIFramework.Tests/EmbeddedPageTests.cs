@@ -18,6 +18,17 @@ public sealed class EmbeddedPageTests
         }
     }
 
+    private sealed class Confirmation : Dialog<bool>
+    {
+        internal EmbeddedTabs Tabs = null!;
+
+        protected override void OnCreate()
+        {
+            Tabs = BindTabs("Body", "Equipment");
+            Tabs.BindView<Category>("Materials");
+        }
+    }
+
     private sealed class Display : ITransitionLayout, IWindowElement, IEmbeddedPages, IUIResource, IUIResourceLoader
     {
         internal readonly List<KeyValuePair<string, IWindowElement>> Children = new();
@@ -584,6 +595,63 @@ public sealed class EmbeddedPageTests
         await disposal;
         Assert.True(cancelled);
         Assert.Throws<ObjectDisposedException>(change.GetResult);
+    }
+
+    [Fact]
+    public async Task CancellingPreparationCanExpireAnotherDialogWithAnActiveTransition()
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.DisableBackdrop();
+        using var first = new CancellationTokenSource();
+        using var second = new CancellationTokenSource();
+        var invite = new TabbedQuestion();
+        var confirm = new Confirmation();
+        var answer = dialogs.ShowDialogAsync(new Window<TabbedQuestion, ValueTuple, bool>(
+            "Invite", () => invite, cacheMode: NodeCacheMode.KeepAlive), first.Token);
+        host.Tick();
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        var change = invite.Tabs.SwitchAsync("Other", transition: Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            return writer.Task;
+        }));
+        host.Tick();
+        var confirmation = dialogs.ShowDialogAsync(new Window<Confirmation, ValueTuple, bool>(
+            "Confirm", () => confirm), second.Token);
+        host.Tick();
+        var load = new TaskCompletionSource<int>();
+        materials.Data = load.Task;
+        var prepare = confirm.Tabs.SwitchAsync("Materials");
+        host.Tick();
+        var tab = (Category)confirm.Tabs.GetChild("Materials");
+        using var propagate = tab.Token.Register(first.Cancel);
+        var open = dialogs.OpenAsync(new Window<WindowViewForClock>("Alert"));
+        host.Tick();
+        open.GetResult();
+        var close = dialogs.CloseCurrentAsync(transition: Transitions.Async(_ =>
+        {
+            second.Cancel();
+            return Task.CompletedTask;
+        }));
+        host.Tick();
+        host.Tick();
+        bool premature = invite.IsCached || answer.IsCompleted;
+        bool cancelled = stop.IsCancellationRequested;
+        writer.SetResult(true);
+        load.SetResult(1);
+        host.Tick();
+        host.Tick();
+        Assert.True(cancelled);
+        Assert.False(premature);
+        Assert.Throws<OperationCanceledException>(change.GetResult);
+        Assert.Throws<OperationCanceledException>(prepare.GetResult);
+        Assert.Throws<OperationCanceledException>(() => answer.GetResult());
+        Assert.Throws<OperationCanceledException>(() => confirmation.GetResult());
+        close.GetResult();
+        Assert.True(invite.IsCached);
     }
 
     [Theory]
