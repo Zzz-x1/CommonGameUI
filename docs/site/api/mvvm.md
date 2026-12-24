@@ -6,6 +6,8 @@
 
 ## 生成的绑定成员
 
+`WindowView<TArgs>` 只公开 `Parameters` 一个参数属性，准备期间可见本次候选值。要跟随成功交付的参数，请绑定 `this.ArgsSource()`。整批窗口发布后，标量和嵌套 VM 路径一起切换。
+
 `Binder.Apply(target, source1, …, handler, timing)` 接收一至三个 `PropertyRef<TOwner, TValue>`。处理函数依次接收目标和强类型值。默认在 `EndOfFrame` 合并刷新，`Immediate` 同步处理。提前释放返回的句柄可解除监听。`Binder.Command(target, command, parameter)` 接受 `ICommandTarget` 和生成的 `CommandRef<TVm>`。引擎扩展 `Text`、`Visible` 和 `Value` 转发到 Apply。参见[强类型报价](../manual/mvvm.md)。
 
 ## Runtime

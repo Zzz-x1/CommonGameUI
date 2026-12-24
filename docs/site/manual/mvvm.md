@@ -39,7 +39,7 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 在顶层 `partial` 窗口中可用生成的 `Bind`。其他 View 使用 `this.GetBinder()`。固定玩家用 `player.AsSource()`，业务选择用 `new BindingSource<WalletVm>()` 的 `AsSource()`，设置 `Value` 后首次显示。直接接收 VM 的窗口使用 `this.ArgsSource().Gold`。VM 由提供者释放。
 
-结构体参数无需标记。每次成功换参让本窗口所有参数绑定各刷新一次，即使值相同。准备期间仍读上次提交值，取消或失败不发布。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
+结构体参数无需标记。每次成功换参让本窗口所有参数绑定各刷新一次，即使值相同。准备期间，窗口通过 `Parameters` 读取候选参数，`ArgsSource()` 绑定仍使用上次成功提交的值。取消或失败会恢复 `Parameters`，绑定保持不变。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
 
 ## 安装
 

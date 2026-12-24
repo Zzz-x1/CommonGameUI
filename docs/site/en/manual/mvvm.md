@@ -39,7 +39,7 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 Top-level `partial` windows get a generated `Bind` property. Other views use `this.GetBinder()`. Use `player.AsSource()` for a fixed player or call `AsSource()` on a `new BindingSource<WalletVm>()` and set its `Value` for the first display. A window receiving a VM directly uses `this.ArgsSource().Gold`. The provider owns the VM.
 
-Plain argument structs need no attributes. Each successful replacement invalidates every argument binding on that window once, even for equal values. Preparation keeps the previous committed snapshot. Cancellation and failure publish nothing. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
+Plain argument structs need no attributes. Each successful replacement invalidates every argument binding on that window once, even for equal values. During preparation, `Parameters` exposes the candidate to the view. Bindings through `ArgsSource()` keep reading the last successful values. Cancellation or failure restores `Parameters` without switching bindings. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
 
 ## Install
 

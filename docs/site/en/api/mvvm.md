@@ -6,6 +6,8 @@ Projects do not construct, enable or dispose a Runtime. Core invokes the module 
 
 ## Generated binding members
 
+`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Use `this.ArgsSource()` for bindings that follow successful deliveries. Scalar fields and nested VMs switch together after the entire batch publishes.
+
 `Binder.Apply(target, source1, …, handler, timing)` accepts one to three `PropertyRef<TOwner, TValue>` inputs. The handler receives the target followed by typed values. The default is `EndOfFrame`. Use `Immediate` for synchronous updates. Dispose the returned handle to disconnect early. `Binder.Command(target, command, parameter)` uses an `ICommandTarget` and a generated `CommandRef<TVm>`. Engine extensions `Text`, `Visible` and `Value` forward to Apply. See [typed price display](../manual/mvvm.md).
 
 ## Runtime

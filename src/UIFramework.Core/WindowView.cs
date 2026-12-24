@@ -385,8 +385,9 @@ public abstract class WindowView<TArgs> : ParameterizedWindow<TArgs>
 
 public abstract class ParameterizedWindow<TArgs> : WindowViewBase, IParameterizedNode<TArgs>
 {
-    /// <summary>The last successful delivery. Parameters also exposes the candidate during preparation.</summary>
-    public TArgs CommittedParameters { get { VerifyAccess(); return field; } private set; } = default!;
+    internal TArgs CommittedParameters { get { VerifyAccess(); return field; } private set; } = default!;
+
+    /// <summary>The candidate during preparation. Failed deliveries restore the previous value.</summary>
     public TArgs Parameters { get { VerifyAccess(); return field; } private set; } = default!;
 
     internal void SetArgs(TArgs args)

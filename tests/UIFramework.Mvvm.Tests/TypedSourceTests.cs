@@ -128,6 +128,7 @@ public sealed class TypedSourceTests
             view.Pending = wait.Task;
             var replace = panel.OpenAsync(offer, new OfferArgs(b, a, 7), stop.Token);
             host.Tick();
+            Assert.Equal(7, view.Parameters.ItemId);
             a.Gold++;
             Assert.Equal((a.Gold, 9, 42), view.Quotes.Last());
             if (cancel) stop.Cancel();
@@ -140,7 +141,10 @@ public sealed class TypedSourceTests
                 host.Tick();
             }
             else Assert.Throws<IOException>(() => replace.GetResult());
-            Assert.Equal(args, view.CommittedParameters);
+            Assert.Equal(args, view.Parameters);
+            runtime.FlushBindings();
+            Assert.Equal(42, Assert.Single(view.Ids));
+            Assert.Equal((a.Gold, 9, 42), view.Quotes.Last());
         }
         view.Pending = null;
         Assert.Equal(3, view.Quotes.Count);
@@ -205,13 +209,53 @@ public sealed class TypedSourceTests
         Assert.Equal(3, Assert.Single(page.Selection));
         Assert.Equal(6, Assert.Single(page.Fixed));
         Assert.Equal(3, Assert.Single(page.Direct));
+        page.Gate = new();
         var next = panel.OpenAsync(definition, new PlayerVm { Gold = 7 });
+        host.Tick();
+        Assert.Equal(7, page.Parameters.Gold);
+        player.Gold = 4;
+        runtime.FlushBindings();
+        Assert.Equal(new[] { 3, 4 }, page.Direct);
+        page.Gate.SetResult(6);
         host.Tick();
         next.GetResult();
         runtime.FlushBindings();
-        Assert.Equal(new[] { 3, 7 }, page.Direct);
-        Assert.Single(page.Selection);
+        Assert.Equal(new[] { 3, 4, 7 }, page.Direct);
+        Assert.Equal(new[] { 3, 4 }, page.Selection);
         Assert.Single(page.Fixed);
+    }
+
+    [Fact]
+    public async Task ArgumentCommandSwitchesOwnerOnlyWhenReplacementCommits()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var ui = new UIContext(host, new Loader(), host);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(ui.Root, "Shop");
+        var offer = new Window<OfferView, OfferArgs>("Offer");
+        var old = new PlayerVm { Gold = 300 };
+        var next = new PlayerVm { Gold = 500 };
+        var open = panel.OpenAsync(offer, new OfferArgs(old, next, 1));
+        host.Tick();
+        var view = open.GetResult().View;
+        var button = new Button();
+        using var command = view.GetBinder().Command(button, view.ArgsSource().Player.Buy);
+        var gate = new TaskCompletionSource<int>();
+        view.Pending = gate.Task;
+        var replace = panel.OpenAsync(offer, new OfferArgs(next, old, 2));
+        host.Tick();
+        Assert.Same(next, view.Parameters.Player);
+        button.Click!();
+        await ui.WhenMvvmIdleAsync();
+        Assert.Equal(200, old.Gold);
+        Assert.Equal(500, next.Gold);
+        gate.SetResult(1);
+        host.Tick();
+        replace.GetResult();
+        button.Click!();
+        await ui.WhenMvvmIdleAsync();
+        Assert.Equal(200, old.Gold);
+        Assert.Equal(400, next.Gold);
     }
 
     [Fact]
@@ -231,7 +275,9 @@ public sealed class TypedSourceTests
         int observed = 0;
         first.Applied = () =>
         {
-            observed = second.CommittedParameters.ItemId;
+            // Resolve the second window through a fresh binding before its own notification.
+            using var probe = first.GetBinder().Apply(first, second.ArgsSource().ItemId,
+                (_, id) => observed = id, BindingUpdateTiming.Immediate);
             throw error;
         };
         var player = new PlayerVm();
