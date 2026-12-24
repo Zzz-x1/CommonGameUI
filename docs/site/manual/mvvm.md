@@ -41,6 +41,34 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 结构体参数无需标记。每次成功换参让本窗口所有参数绑定各刷新一次，即使值相同。准备期间仍读上次提交值，取消或失败不发布。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
 
+## 编辑价格区间
+
+用两个 `WalletVm` 实例 `low`、`high` 表示金币下限和上限。项目控件 `PricePicker` 显示两个整数，一次提交一对值。将两次写入放在同一个同步回调里，即时报价只读最终区间。
+
+```csharp
+var range = this.GetBinder();
+range.TwoWay(picker, low.AsSource().Gold, high.AsSource().Gold,
+    static (control, min, max) => control.Display(min, max),
+    static (PricePicker control, Action<(int Min, int Max)> edit) =>
+    {
+        control.Edited += edit;
+        return () => control.Edited -= edit;
+    },
+    static (left, right, value) =>
+    {
+        left.Gold = value.Min;
+        right.Gold = value.Max;
+    });
+```
+
+单个可写生成成员可以省略最后的回调，直接调用 setter。浮点属性配合 Unity Slider 或 Godot Range 可写成 `this.GetBinder().TwoWay(slider, settings.AsSource().Volume)`。窗口参数里的标量只读，修改业务数据时使用显式提交。
+
+Unity uGUI 的 `Toggle`、`InputField` 和 Godot 的 `CheckButton`、`LineEdit` 可分别通过 `Bind.TwoWay(toggle, vm.Fullscreen)`、`Bind.TwoWay(input, vm.PlayerName)` 绑定生成的布尔和字符串成员。购买按钮使用 `Bind.Command(buyButton, vm.Buy)`，点击时再次核对命令资格。
+
+强类型输入默认使用 `Immediate`，每次编辑独立提交。写入后抛错仍会回显已生效的值，传播原始异常。显示时同步触发的编辑不会再次写回。普通展示使用 `EndOfFrame` 按声明顺序合并刷新，已经刷过的绑定再次变化时留到下一帧。即时回调引起的变化分轮处理，连续 128 轮仍有工作会报错。
+
+**升级已有 VM。** 命令资格必须是带 `[FieldNotify]` 的公开 `bool` 属性，并声明依赖，例如 `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`。通知属性可以直接继承，只读计算属性可重写并重新声明依赖。Weaver 拒绝隐藏通知属性或重写可写通知属性。自定义写入逻辑可放入基类 setter 或显式提交。
+
 ## 安装
 
 - **Unity**：运行 `scripts/Prepare-Mvvm.ps1`，通过本地 UPM 路径安装 `src/UIFramework.Mvvm.Unity`。项目 asmdef 引用 `UIFramework.Mvvm.Unity`。普通 uGUI 使用 `UIFramework.Mvvm.Unity` 命名空间；绑定 TextMeshPro 控件时，再引用 `Unity.TextMeshPro` 并导入 `UIFramework.Mvvm.Unity.TMP`。Unity 的 ILPostProcessor 自动织入项目程序集。
@@ -176,7 +204,7 @@ var player = ui.GetGlobalViewModel<PlayerVm>("Player");
 this.SetViewModel("Player", player);
 ```
 
-最后一行提供的是借用引用；共享克隆仍由 Runtime 持有。原始资产用于初始值，运行时不修改它。隐藏和 KeepAlive 缓存均保留绑定及 VM；销毁解除绑定并释放独立 VM。见[关闭后缓存](resources.md#关闭后缓存)。
+最后一行提供的是借用引用；共享克隆仍由 Runtime 持有。原始资产用于初始值，运行时不修改它。完全隐藏时只记录变化，重新显示前补齐。仍可见的模态背景照常刷新。KeepAlive 缓存保留 VM 和绑定定义，停用输入并解除监听，重开读取本次提交值；销毁解除绑定并释放独立 VM。见[关闭后缓存](resources.md#关闭后缓存)。
 
 多个 Context 需要共享资产克隆时，在创建节点前调用 `second.ShareMvvm(first)`。最后一个 Context 关闭时自动释放共享 Runtime；无需创建、初始化或释放 Runtime。
 
@@ -270,7 +298,7 @@ this.ResumeBinding(nameof(HeroVm.Power));
 
 同一来源属性绑定到多个控件时一起暂停；不影响其他属性、子节点、命令或列表。同名属性来自不同路径时使用完整路径，例如 `"Hero.Power"`。重复暂停、未暂停就恢复、缺失绑定直接报错。
 
-多来源绑定可用任一参与的路径暂停整条绑定。暂停期间忽略输入，恢复时读取各来源的最新值并重绘一次。动画结束、取消或失败时，由项目决定何时恢复。隐藏和关闭后进入缓存的节点保留绑定。释放绑定或销毁节点时会解除输入订阅。
+多来源绑定可用任一参与的路径暂停整条绑定。暂停期间忽略输入，恢复时读取各来源的最新值并重绘一次。动画结束、取消或失败时，由项目决定何时恢复。释放绑定或销毁节点时会解除输入订阅。
 
 ## 列表和命令
 
@@ -288,9 +316,9 @@ Equipment.ApplySnapshot(sortedItems,
 
 `create` 为新键创建并填充 VM。`update` 刷新保留行，其控件和进行中的加载沿用原实例。缺失的键触发移除。若同一 ID 可能改用另一种模板，将 `(InstanceId, LayoutKind)` 作为键。
 
-命令支持 `void`、`Task`，最多一个业务参数，异步命令可接收 `CancellationToken`。不支持 `async void`。`CanExecute` 和执行状态控制按钮，Runtime 持续观察同一个任务。业务先保存，再展示奖励；取消确认时不提交。
+命令支持 `void`、`Task`，最多一个业务参数，异步命令可接收 `CancellationToken`。不支持 `async void`。`CanExecute` 和执行状态控制按钮，任务完成时投递回执，UI 线程处理后解除跟踪。业务先保存，再展示奖励；取消确认时不提交。
 
-命令可以等待关闭自己的窗口或祖先节点。销毁时解除绑定，VM 保留到命令结束再释放；外部销毁仍取消并等待命令。`ui.WhenMvvmIdleAsync()` 同时等待延迟的 VM 释放。命令中等待 Runtime 关闭时先结束绑定，完整清理在该命令返回后完成。
+命令可以等待关闭自己的窗口或祖先节点。销毁时解除绑定，VM 保留到命令结束再释放；销毁时请求取消。强类型窗口允许先完成关闭，再等待命令结束，避免多个命令等待同一次关闭时互相阻塞。`ui.WhenMvvmIdleAsync()` 同时等待延迟的 VM 释放。命令中等待 Runtime 关闭时先结束绑定，完整清理在该命令返回后完成。
 
 退出前等待清理：
 

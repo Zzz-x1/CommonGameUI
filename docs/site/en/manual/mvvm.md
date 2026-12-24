@@ -41,6 +41,34 @@ Top-level `partial` windows get a generated `Bind` property. Other views use `th
 
 Plain argument structs need no attributes. Each successful replacement invalidates every argument binding on that window once, even for equal values. Preparation keeps the previous committed snapshot. Cancellation and failure publish nothing. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
 
+## Editing a price range
+
+Two `WalletVm` instances named `low` and `high` hold the minimum and maximum gold amounts. The project's `PricePicker` displays two integers and emits one pair. Apply both writes in one synchronous edit so an immediate quote only sees the final range.
+
+```csharp
+var range = this.GetBinder();
+range.TwoWay(picker, low.AsSource().Gold, high.AsSource().Gold,
+    static (control, min, max) => control.Display(min, max),
+    static (PricePicker control, Action<(int Min, int Max)> edit) =>
+    {
+        control.Edited += edit;
+        return () => control.Edited -= edit;
+    },
+    static (left, right, value) =>
+    {
+        left.Gold = value.Min;
+        right.Gold = value.Max;
+    });
+```
+
+With one generated writable member, omit the final callback to use its setter. For a float member, Unity Slider and Godot Range also support `this.GetBinder().TwoWay(slider, settings.AsSource().Volume)`. A scalar window argument is read-only. Use an explicit commit to change business data.
+
+For Unity uGUI `Toggle` and `InputField`, or Godot `CheckButton` and `LineEdit`, use `Bind.TwoWay(toggle, vm.Fullscreen)` and `Bind.TwoWay(input, vm.PlayerName)` with generated bool and string members. Use `Bind.Command(buyButton, vm.Buy)` to bind a purchase button. The command rechecks its guard when clicked.
+
+Typed input defaults to `Immediate`. Repeated edits are separate commits. An edit that fails after a write still displays the accepted value and propagates the original error. A synchronous edit caused by displaying a value is ignored. For display work, `EndOfFrame` coalesces updates in declaration order. If a callback changes a binding already visited, its next display runs on the next frame. Immediate feedback runs in rounds and raises an error after 128 rounds without settling.
+
+**Upgrading existing VMs.** A command guard must be a public `bool` property with `[FieldNotify]`. Declare its inputs, for example `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`. Inherit a notifying property directly or override a read-only computed property and redeclare its dependencies. The Weaver rejects hiding a notifying property and overriding a writable one. Move custom write logic into the base setter or an explicit commit.
+
 ## Install
 
 - **Unity**: run `scripts/Prepare-Mvvm.ps1`, then install `src/UIFramework.Mvvm.Unity` as a local UPM package. Reference `UIFramework.Mvvm.Unity` from your asmdef and import that namespace for uGUI. For TextMeshPro controls, also reference `Unity.TextMeshPro` and import `UIFramework.Mvvm.Unity.TMP`. Unity's ILPostProcessor automatically weaves project assemblies.
@@ -176,7 +204,7 @@ var player = ui.GetGlobalViewModel<PlayerVm>("Player");
 this.SetViewModel("Player", player);
 ```
 
-The last line borrows the reference; the Runtime still owns the shared clone. Original assets provide initial values and remain unchanged. Hiding and KeepAlive caching retain bindings and VMs; disposal detaches bindings and releases private VMs. See [closed-instance caching](resources.md#closed-instance-caching).
+The last line borrows the reference; the Runtime still owns the shared clone. Original assets provide initial values and remain unchanged. Fully hidden views track changes and catch up on show. Visible modal backgrounds continue updating. KeepAlive retains VMs and binding definitions, detaches listeners and input, and reads committed values on reopen; disposal detaches bindings and releases private VMs. See [closed-instance caching](resources.md#closed-instance-caching).
 
 To share asset clones across contexts, call `second.ShareMvvm(first)` before creating nodes. The last Context automatically releases their Runtime. No Runtime construction, initialization or disposal is required.
 
@@ -270,7 +298,7 @@ The VM can keep updating while paused. Bindings neither overwrite animation nor 
 
 All controls bound to the same source property pause together. Other properties, child nodes, commands and lists continue. If the name matches different source paths, specify the full path, such as `"Hero.Power"`. Repeated pause, resume without pause and missing bindings raise errors.
 
-Use any participating path to pause the whole multi-source binding. It ignores input while paused and redraws once with the latest values on resume. The project decides when to resume after animation completion, cancellation or failure. Hidden and cached nodes keep their bindings. Disposing a binding or its node disconnects the input event.
+Use any participating path to pause the whole multi-source binding. It ignores input while paused and redraws once with the latest values on resume. The project decides when to resume after animation completion, cancellation or failure. Disposing a binding or its node disconnects the input event.
 
 ## Lists and commands
 
@@ -288,9 +316,9 @@ Equipment.ApplySnapshot(sortedItems,
 
 `create` builds and populates a VM for each new key. `update` refreshes retained rows, preserving their controls and pending loads. Missing keys trigger removal. If an item can switch templates, use `(InstanceId, LayoutKind)` as its key.
 
-Commands support `void` and `Task`, at most one business parameter, and an optional `CancellationToken` for asynchronous work. `async void` is rejected. `CanExecute` and execution state control buttons; the Runtime continuously observes the same task. Save business changes before presenting rewards. Cancelled confirmations do not commit.
+Commands support `void` and `Task`, at most one business parameter, and an optional `CancellationToken` for asynchronous work. `async void` is rejected. `CanExecute` and execution state control buttons; completion posts a receipt that the UI thread processes to release tracking. Save business changes before presenting rewards. Cancelled confirmations do not commit.
 
-A command can await closure of its own window or an ancestor. Bindings detach during disposal; its VM stays alive until the command finishes. External disposal cancels and awaits commands. `ui.WhenMvvmIdleAsync()` also waits for deferred VM release. When a command awaits Runtime shutdown, it ends bindings first; full shutdown completes after that command returns.
+A command can await closure of its own window or an ancestor. Bindings detach during disposal; its VM stays alive until the command finishes. Disposal requests cancellation. Typed windows can finish closing before those commands settle so that commands awaiting the same close can return. `ui.WhenMvvmIdleAsync()` also waits for deferred VM release. When a command awaits Runtime shutdown, it ends bindings first; full shutdown completes after that command returns.
 
 Await cleanup before exiting:
 
