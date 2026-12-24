@@ -84,6 +84,9 @@ public sealed class TransitionContext
     public TransitionContext(LifecycleContext lifecycle, bool entering, TransitionDirection direction)
     { Lifecycle = lifecycle; Entering = entering; Direction = direction; }
     public LifecycleContext Lifecycle { get; }
+    public int? SourceIndex { get; internal set; }
+    public int? TargetIndex { get; internal set; }
+    public CancellationToken CancellationToken { get; internal set; }
     public bool Entering { get; }
     public TransitionDirection Direction { get; }
     public TransitionPhase Phase => (Direction, Entering) switch

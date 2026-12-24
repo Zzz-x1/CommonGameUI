@@ -15,7 +15,11 @@ public class MemoryElement : IUIElement
         if (value && EnableFailure != null) throw EnableFailure;
         Interactive = value;
     }
-    public void BringToFront() { }
+    public int Raises;
+    public void BringToFront()
+    {
+        Raises++;
+    }
     public object CaptureOrder() => 0;
     public void RestoreOrder(object order) { }
     public ValueTask DisposeAsync()

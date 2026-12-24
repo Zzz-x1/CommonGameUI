@@ -2,6 +2,53 @@
 
 Fade inventory in from the lobby, slide it in from the shop, and use a short return animation.
 
+## Typed windows and embedded tabs
+
+Open an item from inventory. Fade the inventory, slide in the details and move the item icon beside the title. On return, fade out the details and fly the icon back if it still matches. Configure the individual effects in your project and combine them with `UIFramework.Transitions`.
+
+Define project arguments for the icon effect. Read the duration in seconds from editable settings.
+
+```csharp
+public readonly struct IconArgs : ITransitionTiming
+{
+    public int ItemId { get; }
+    public float DurationSeconds { get; }
+
+    public IconArgs(int itemId, float seconds)
+    {
+        ItemId = itemId;
+        DurationSeconds = seconds;
+    }
+}
+```
+
+Here `flyIcon` is a project `TransitionSystem<IconState, IconArgs>`. Its `Prepare` can use the inventory page and the item ID to resolve the current icon. Check again on return, when the inventory is the target.
+
+```csharp
+var args = new IconArgs(itemId, settings.FlightSeconds);
+var flight = flyIcon.WithArgs(args);
+var open = UIFramework.Transitions.Group(
+    exit: fadeInventory, enter: slideDetails, shared: flight);
+var close = UIFramework.Transitions.Group(exit: fadeDetails, shared: flight);
+var pair = UIFramework.Transitions.Pair(open, close);
+await pages.PushAsync(itemDetails, itemId, transition: pair);
+await pages.PopAsync();
+```
+
+The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. Use `UIFramework.Transitions.None` to skip playback. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination. A single closing effect plays on the departing page. A group can animate both endpoints. A configured `shared` segment runs with the actual `context.Source` and `context.Target`. Either can be null. Use `context.Entering` to choose the direction. If the item is gone, let the project skip drawing and cleaning up that icon, or select `Transitions.None` for that segment. Omit `shared` when no icon effect is needed. Tab effects can read declaration order through `context.SourceIndex` and `context.TargetIndex`.
+
+### Share a custom effect
+
+Two cards in one UIContext can share a single `TransitionSystem<TState, TArgs>`. Bind a settings struct implementing `ITransitionTiming` with `slide.WithArgs(settings)` and reuse that effect. Duration is in seconds. Each playback has its own state.
+
+1. Once content is applied and both endpoints have layout, capture the target and its initial values in `Prepare`.
+2. Update the display in `Process(float progress, ref TState state, in TArgs args)`. Override `Evaluate` to apply a curve. A zero duration samples only the end.
+3. A finished segment receives no more samples. Once every writer has stopped, `Cleanup` runs before the window commits. Check for partial initialization because preparation can fail.
+
+See `Demo/Godot/Scripts/CompareView.cs` and `Demo/Unity/Assets/Scripts/CompareView.cs` in the repository. For async players, use `UIFramework.Transitions.Async(play, cleanup)`. Observe `context.CancellationToken` in `play` and wait until the player has stopped writing.
+
+## Registered nodes
+
 ## Usage
 
 Priority: node Transition → direct container ChildTransition → Context.DefaultTransition. The default is Instant; configuration does not cross descendant containers.

@@ -27,10 +27,13 @@ namespace UIFramework.Unity
                 throw new InvalidOperationException("UI access must run on Unity's main thread.");
         }
         public Task NextFrameAsync() { VerifyAccess(); return _frames.NextFrameAsync(); }
-        public event Action Frame
+        public UIFrameClock Clock
         {
-            add { VerifyAccess(); _frames.Frame += value; }
-            remove { VerifyAccess(); _frames.Frame -= value; }
+            get
+            {
+                VerifyAccess();
+                return _frames.Clock;
+            }
         }
 
         public void Observe(Task task, Action completed)

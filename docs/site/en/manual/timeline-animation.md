@@ -4,7 +4,7 @@ Save rewards first, then animate art, text and cards. Skipping changes presentat
 
 ## Usage
 
-Godot uses AnimationPlayer; Unity supports Timeline/PlayableDirector and legacy Animation/AnimationClip. Tracks affect presentation only; restore resets every owned property.
+Godot uses AnimationPlayer; Unity supports Timeline/PlayableDirector and legacy Animation/AnimationClip. Tracks affect presentation only. Use the optional restore callback for properties the project needs to reset.
 
 ```csharp
 Transition = Transitions.Animation("AnimationPlayer", "enter", "exit", root =>
@@ -38,7 +38,7 @@ Transition = Transitions.Timeline("Transitions/Enter", "Transitions/Exit", _ =>
 });
 ```
 
-Playback starts at zero before the first frame wait and uses unscaled time. Completion, cancellation and failure stop the graph, restore director settings and invoke your restore callback. A bound owner destroyed during playback cancels the transition; an unrelated external stop remains an error.
+Timeline samples the initial state before its first wait and uses unscaled time. Stopping a PlayableDirector or Godot AnimationPlayer early completes that segment. On cancellation, stop writing before returning. Optional project cleanup runs once all segments have stopped. The adapter releases its subscriptions and restores its player settings. The project chooses which control properties to keep.
 
 `playAnimation: false` skips playback. For different sources or reduced motion, use [Transitions.Select](transitions.md). Install `com.unity.timeline` to author Timeline assets; the runtime adapter depends only on Unity's Director module. Tracks must remain presentation-only and must not hide the framework root or perform purchases, saves or rewards.
 

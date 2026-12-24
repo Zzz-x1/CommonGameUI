@@ -6,7 +6,7 @@ namespace UIFramework;
 // The supplied wake action must run on the UI thread.
 public interface IUIFrameHost
 {
-    event Action Frame;
+    UIFrameClock Clock { get; }
     void Observe(Task task, Action completed);
     CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake);
 }
@@ -15,13 +15,22 @@ public interface IUIFrameHost
 // The host owns frame advancement and hands off all external signals before calling Core.
 internal sealed partial class UIKernel(UIContext ui)
 {
-    internal enum Wait { None, Preparation, Cleanup, Cancellation }
+    internal enum Wait { None, Preparation, Playback, Cleanup, Cancellation }
 
     internal readonly struct Receipt(UIKernel kernel, int index, long generation, Wait wait)
     {
         internal void Complete(Exception? error = null)
         {
             kernel.Receive(index, generation, wait, error);
+        }
+
+        // A sample is synchronous work in the current batch, not an external receipt.
+        internal void ProgressReady()
+        {
+            var slot = kernel._slots[index];
+            if (slot.Order != generation || slot.Runnable) return;
+            slot.Runnable = true;
+            kernel._batch.Add(slot);
         }
 
         internal void Wake()
@@ -59,7 +68,7 @@ internal sealed partial class UIKernel(UIContext ui)
         internal CancellationTokenRegistration Registration;
         internal Action<Receipt>? Cleanup;
         internal ExceptionDispatchInfo? Failure;
-        internal bool Runnable, Published, Enabled;
+        internal bool Runnable, Published, Enabled, Abandoned;
         internal bool ProtectNext
         {
             get
@@ -81,7 +90,7 @@ internal sealed partial class UIKernel(UIContext ui)
             Registration = default;
             Cleanup = null;
             Failure = null;
-            Published = Enabled = false;
+            Published = Enabled = Abandoned = false;
             Order = 0;
         }
     }
@@ -119,6 +128,8 @@ internal sealed partial class UIKernel(UIContext ui)
     private readonly Stack<Slot> _free = new();
     private readonly Dictionary<object, (Slot Head, Slot Tail)> _queues = new();
     private List<Slot> _ready = new(), _batch = new();
+    private List<Slot> _warm = new();
+    private readonly List<TransitionSystem> _systems = new();
     private readonly List<Change> _changes = new();
     private readonly List<Write> _writes = new();
     private readonly List<Slot> _finished = new();
@@ -214,7 +225,7 @@ internal sealed partial class UIKernel(UIContext ui)
         return false;
     }
 
-    internal UIOperation Close(WindowRef window, CancellationToken token)
+    internal UIOperation Close(WindowRef window, CancellationToken token, IUITransition? transition = null)
     {
         ui.Host.VerifyAccess();
         if (token.IsCancellationRequested)
@@ -227,7 +238,7 @@ internal sealed partial class UIKernel(UIContext ui)
         if (window.Closing == null)
         {
             window.Closing = operation;
-            Enqueue(new WindowRequest(window), operation, default);
+            Enqueue(new WindowRequest(window) { Transition = transition }, operation, default);
         }
         return !token.CanBeCanceled ? operation : Join(operation, token);
     }
@@ -331,26 +342,45 @@ internal sealed partial class UIKernel(UIContext ui)
         _ready.Add(slot);
     }
 
-    internal void CancelPages(WindowViewBase parent)
+    internal bool IsExiting(PageView page)
     {
-        if (parent.Groups == null) return;
+        while (page.Parent is EmbeddedTabs tabs)
+        {
+            if (_queues.TryGetValue(tabs, out var queue) && queue.Head.Window?.IsExiting(page) == true) return true;
+            page = tabs.ParentView;
+        }
+        object key = page.Parent is StackContainerNode or ModalContainerNode ? page.Parent : page.Window.Self.Channel!;
+        return _queues.TryGetValue(key, out var window) && window.Head.Window?.IsExiting(page) == true;
+    }
+
+    internal UIOperation? CancelPages(PageView parent)
+    {
+        if (parent.Groups == null) return null;
+        UIOperation? pending = null;
         List<WindowRequest>? cancel = null;
         foreach (var queue in _queues.Values)
         {
             if (queue.Head.Window?.BelongsTo(parent) != true) continue;
-            if (!queue.Head.Window.Revoked) (cancel ??= new()).Add(queue.Head.Window);
+            if (queue.Head.Window.Playing || queue.Head.Window.Previewing)
+                pending = queue.Head.Result;
+            var first = !queue.Head.Window.Revoked;
+            if (first) (cancel ??= new()).Add(queue.Head.Window);
             for (var slot = queue.Head; slot != null; slot = slot.Next)
                 slot.Window!.Revoked = true;
-            if (queue.Head.Waiting != Wait.Preparation) continue;
-            queue.Head.Waiting = Wait.None;
+            if (!first || queue.Head.Waiting is not (Wait.Preparation or Wait.Playback)) continue;
+            if (queue.Head.Waiting == Wait.Preparation) queue.Head.Waiting = Wait.None;
             Schedule(queue.Head);
         }
         // Token callbacks can enqueue other work. Mark every affected request first.
         if (cancel != null)
         {
             foreach (var request in cancel)
+            {
+                request.CancelPlayback();
                 request.CancelPreparation();
+            }
         }
+        return pending;
     }
 
     internal void Invalidate(UINode node)
@@ -363,9 +393,10 @@ internal sealed partial class UIKernel(UIContext ui)
             {
                 var head = pair.Head;
                 if (head.Window is { } request && request.Uses(node) &&
-                    head.Waiting == Wait.Preparation)
+                    head.Waiting is Wait.Preparation or Wait.Playback)
                 {
-                    head.Waiting = Wait.None;
+                    if (head.Waiting == Wait.Preparation) head.Waiting = Wait.None;
+                    else request.PlaybackInvalid = true;
                     Schedule(head);
                 }
             }
@@ -378,12 +409,67 @@ internal sealed partial class UIKernel(UIContext ui)
         }
     }
 
-    internal void OnFrame()
+    internal void Track(TransitionSystem system)
     {
-        Advance();
+        if (system.ActiveCount == 1 && !_systems.Contains(system)) _systems.Add(system);
     }
 
-    internal void Advance(Action? refresh = null)
+    internal void Untrack(TransitionSystem system)
+    {
+        _systems.Remove(system);
+    }
+
+    private void Sample(float deltaSeconds)
+    {
+        int count = 0;
+        for (int i = 0; i < _systems.Count; i++)
+        {
+            var system = _systems[i];
+            system.Advance(deltaSeconds);
+            if (system.ActiveCount != 0) _systems[count++] = system;
+        }
+        _systems.RemoveRange(count, _systems.Count - count);
+    }
+
+    internal void OnFrame(float deltaSeconds)
+    {
+        Advance(deltaSeconds: deltaSeconds);
+    }
+
+    internal void Prewarm(UIFrameClock clock)
+    {
+        if (_warm.Count == 0 || ui.Root.State != NodeState.Ready) return;
+        _running = true;
+        try
+        {
+            (_warm, _batch) = (_batch, _warm);
+            PrepareHeads(clock);
+            if (_shutdown != null) return;
+            // Hidden preparation only. It cannot change a committed selection or issue notifications.
+            foreach (var slot in _batch)
+            {
+                if (slot.Failure != null) continue;
+                var request = slot.Window!;
+                if (request.Revoked) slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
+                else if (!request.Valid) Fail(slot, new ObjectDisposedException("Window"));
+                else
+                {
+                    request.Publish(slot.Order);
+                    slot.Published = true;
+                }
+            }
+            ReleaseHeads();
+            Cleanup();
+            Deliver();
+        }
+        finally
+        {
+            _running = false;
+            if (_shutdown != null) DrainShutdown();
+        }
+    }
+
+    internal void Advance(Action? refresh = null, float deltaSeconds = 0)
     {
         ui.Host.VerifyAccess();
         if (ui.Root.State != NodeState.Ready) return;
@@ -394,6 +480,7 @@ internal sealed partial class UIKernel(UIContext ui)
             Collect();
             if (_shutdown != null) return;
             (_ready, _batch) = (_batch, _ready);
+            if (_systems.Count != 0) Sample(deltaSeconds);
             if (_batch.Count != 0)
             {
                 PrepareHeads();
@@ -459,7 +546,11 @@ internal sealed partial class UIKernel(UIContext ui)
     {
         ui.Host.VerifyAccess();
         var slot = _slots[index];
-        if (slot.Order != generation || (wait != Wait.Cancellation && slot.Waiting != wait)) return;
+        if (slot.Order != generation) return;
+        // A sibling can complete a writer inline during startup or cancellation,
+        // before FinishPlayback has installed the wait. Collect still checks it.
+        if (wait != Wait.Cancellation && slot.Waiting != wait &&
+            !(wait == Wait.Playback && slot.Window?.Playing == true)) return;
         _incoming.Add((index, generation, wait, error, null));
         if (_shutdown != null) DrainShutdown();
     }
@@ -483,17 +574,28 @@ internal sealed partial class UIKernel(UIContext ui)
             if (slot.Order != item.Order) continue;
             if (item.Wait == Wait.Cancellation)
             {
+                if (slot.Abandoned) continue;
                 if (slot.Previous != null) CancelQueued(slot);
-                else if (slot.Waiting == Wait.Preparation) Schedule(slot);
+                else if (slot.Waiting is Wait.Preparation or Wait.Playback) Schedule(slot);
                 continue;
             }
             if (slot.Waiting != item.Wait) continue;
+            if (item.Wait == Wait.Playback)
+            {
+                if (slot.Window!.StoppedWriting(item.Error, slot.Abandoned))
+                {
+                    if (slot.Abandoned) _batch.Add(slot);
+                    else Schedule(slot);
+                }
+                continue;
+            }
             slot.Waiting = Wait.None;
             if (item.Error != null) Fail(slot, item.Error);
             if (item.Wait == Wait.Cleanup) _finished.Add(slot);
             else Schedule(slot);
         }
         _collected.Clear();
+        if (_batch.Count != 0) Cleanup();
     }
 
     // Unlink promptly even if the head is waiting indefinitely. A targetless return
@@ -517,7 +619,7 @@ internal sealed partial class UIKernel(UIContext ui)
         else _queues[slot.Key] = (_queues[slot.Key].Head, previous);
     }
 
-    private void PrepareHeads()
+    private void PrepareHeads(UIFrameClock? budget = null)
     {
         if (_batch.Count > 1)
             _batch.Sort(static (a, b) =>
@@ -525,7 +627,6 @@ internal sealed partial class UIKernel(UIContext ui)
                 var background = (a.Window?.Warm == true).CompareTo(b.Window?.Warm == true);
                 return background == 0 ? a.Order.CompareTo(b.Order) : background;
             });
-        long started = 0;
         bool background = false;
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
@@ -534,7 +635,11 @@ internal sealed partial class UIKernel(UIContext ui)
             var slot = _batch[i];
             slot.Runnable = false;
             slot.Waiting = Wait.None;
-            if (slot.Window is { } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
+            if (slot.Window is { Playing: true })
+            {
+                if (!FinishPlayback(slot)) continue;
+            }
+            else if (slot.Window is { } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
             {
                 try
                 {
@@ -545,28 +650,34 @@ internal sealed partial class UIKernel(UIContext ui)
                         continue;
                     }
                     background |= request.Warm;
-                    if (request.Warm && !request.Demanded)
+                    if (request.Warm && !request.Demanded && budget == null)
                     {
-                        var now = System.Diagnostics.Stopwatch.GetTimestamp();
-                        if (started == 0) started = now;
-                        if (now - started >= ui.PrewarmBudget.TotalSeconds * System.Diagnostics.Stopwatch.Frequency)
+                        slot.Runnable = true;
+                        _warm.Add(slot);
+                        continue;
+                    }
+                    var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
+                    if (request.RevokeChildren() is { } child)
+                    {
+                        // Wait for rollback, then recheck any other participating child on wake.
+                        slot.Waiting = Wait.Preparation;
+                        WatchCancellation(slot);
+                        child.OnCompleted(wake.Wake);
+                        continue;
+                    }
+                    if (!request.Advance(wake, slot.Token))
+                    {
+                        if (request.BudgetPaused)
                         {
                             Schedule(slot);
                             continue;
                         }
-                    }
-                    request.RevokeChildren();
-                    var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
-                    if (!request.Advance(wake, slot.Token))
-                    {
                         slot.Waiting = Wait.Preparation;
-                        if (slot.Token.CanBeCanceled && slot.Registration == default)
-                        {
-                            var cancel = new Receipt(this, slot.Index, slot.Order, Wait.Cancellation);
-                            slot.Registration = ((IUIFrameHost)ui.Host).RegisterCancellation(slot.Token, cancel.Wake);
-                        }
+                        WatchCancellation(slot);
                         continue;
                     }
+                    request.StartPlayback(new Receipt(this, slot.Index, slot.Order, Wait.Playback), slot.Token);
+                    if (request.Playing && !FinishPlayback(slot)) continue;
                 }
                 catch (OperationCanceledException error) when (request.Revoked || slot.Token.IsCancellationRequested)
                 {
@@ -579,6 +690,41 @@ internal sealed partial class UIKernel(UIContext ui)
         _batch.RemoveRange(count, _batch.Count - count);
         if (background && count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
         if (_shutdown != null) _batch.Clear();
+    }
+
+    private void WatchCancellation(Slot slot)
+    {
+        if (!slot.Token.CanBeCanceled || slot.Registration != default) return;
+        var cancel = new Receipt(this, slot.Index, slot.Order, Wait.Cancellation);
+        slot.Registration = ((IUIFrameHost)ui.Host).RegisterCancellation(slot.Token, cancel.Wake);
+    }
+
+    private bool FinishPlayback(Slot slot)
+    {
+        var request = slot.Window!;
+        if (!request.TryFinishPlayback(slot.Token, slot.Abandoned, out var error))
+        {
+            slot.Waiting = Wait.Playback;
+            if (!slot.Abandoned) WatchCancellation(slot);
+            return false;
+        }
+        if (error != null)
+        {
+            if (slot.Failure == null) slot.Failure = ExceptionDispatchInfo.Capture(error);
+            else UIFailure.AddSecondary(slot.Failure.SourceException, error);
+        }
+        return true;
+    }
+
+    private void RestorePreview(Slot slot)
+    {
+        if (slot.Published || slot.Window?.Previewing != true) return;
+        try { slot.Window.RestorePreview(); }
+        catch (Exception error)
+        {
+            if (slot.Failure == null) Fail(slot, error);
+            Stop(slot.Failure!, error);
+        }
     }
 
     private void Validate()
@@ -684,7 +830,8 @@ internal sealed partial class UIKernel(UIContext ui)
                     }
                 }
                 var target = change.Next;
-                WriteValue(target, false, target.IsVisible, change.Visible);
+                if (slot.Window?.Previewing != true)
+                    WriteValue(target, false, target.IsVisible, change.Visible);
                 var enabled = !slot.ProtectNext && target.ButtonLocks == 0 && change.Active &&
                     (change.Nested ? slot.Enabled : _modal == null ? target.Parent!.IsInteractive : CanEnable(target.Parent!)) &&
                     target.Element != null;
@@ -728,10 +875,21 @@ internal sealed partial class UIKernel(UIContext ui)
         }
     }
 
+    private static void RestoreInput(UINode node)
+    {
+        if (!node.IsInteractive) return;
+        node.Element?.SetInteractive(true);
+        // A child canceled during its parent's exit could not enable itself under that protection.
+        if (node is not PageView { Groups: { } groups }) return;
+        foreach (var group in groups)
+            if (group.Selected?.View is { } selected) RestoreInput(selected);
+    }
+
     private void ReleaseHeads()
     {
         foreach (var slot in _batch)
         {
+            RestorePreview(slot);
             slot.Enabled = false;
             slot.Registration.Dispose();
             var key = slot.Key;
@@ -758,7 +916,7 @@ internal sealed partial class UIKernel(UIContext ui)
                     old.ProtectInput(false);
                     try
                     {
-                        if (old.IsInteractive) old.Element?.SetInteractive(true);
+                        RestoreInput(old);
                     }
                     catch (Exception error)
                     {
@@ -775,6 +933,7 @@ internal sealed partial class UIKernel(UIContext ui)
     {
         // No later structural frame is needed to drain even unready queues.
         _ready.Clear();
+        _warm.Clear();
         foreach (var queue in _queues.Values)
         {
             for (var slot = queue.Head; slot != null; slot = slot.Next)
@@ -783,6 +942,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 slot.Previous = null;
                 slot.Runnable = false;
                 slot.Waiting = Wait.None;
+                slot.Abandoned = true;
                 slot.Failure ??= failure;
                 _batch.Add(slot);
             }
@@ -836,6 +996,12 @@ internal sealed partial class UIKernel(UIContext ui)
             slot.Cleanup = null;
             if (slot.Window != null)
             {
+                if (slot.Abandoned)
+                {
+                    if (slot.Window.Playing && !FinishPlayback(slot)) continue;
+                    RestorePreview(slot);
+                    slot.Waiting = Wait.None;
+                }
                 try
                 {
                     var release = slot.Window.Cleanup(slot.Published);

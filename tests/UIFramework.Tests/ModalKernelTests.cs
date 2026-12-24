@@ -377,12 +377,19 @@ public sealed class ModalKernelTests
         var answer = modal.ShowDialogAsync(question, "Expired", token.Token);
         host.Tick();
         var old = Current;
-        var top = modal.ShowDialogAsync(prompt, 42);
+        int expiredReturns = 0;
+        var top = modal.ShowDialogAsync(prompt, 42,
+            transition: Transitions.Pair(Transitions.None, Transitions.Group(shared: Transitions.Async(_ =>
+            {
+                expiredReturns++;
+                return Task.CompletedTask;
+            }))));
         host.Tick();
         modal.RequestDismiss(DismissSource.Backdrop);
         token.Cancel();
         host.Tick();
         Assert.Equal(42, top.GetResult());
+        Assert.Equal(0, expiredReturns);
         Assert.Throws<OperationCanceledException>(() => answer.GetResult());
         Assert.Equal(1, old.Activations);
         Assert.Equal(1, old.Closes);
@@ -397,7 +404,9 @@ public sealed class ModalKernelTests
     {
         await using var ui = await Create();
         using var token = new CancellationTokenSource();
-        var first = modal.EnqueueDialogAsync(question, "Invite A");
+        Func<Window<Question, string, bool>, string, CancellationToken, IUITransition?, UIOperation<bool>> enqueue =
+            modal.EnqueueDialogAsync;
+        var first = enqueue(question, "Invite A", default, null);
         var drop = modal.EnqueueDialogAsync(question, "Expired", token.Token);
         var second = modal.EnqueueDialogAsync(prompt, 8);
         token.Cancel();
@@ -859,5 +868,29 @@ public sealed class ModalKernelTests
         Assert.Single(loader.Loaded);
         Assert.Null(modal.Current);
         Assert.True(background.IsInteractive);
+    }
+
+    [Fact]
+    public async Task FailedModalPlaybackHoldsItsMaskAndBackgroundUntilCleanup()
+    {
+        await using var ui = await Create();
+        var native = new TaskCompletionSource<bool>();
+        var bad = new Exception("failed");
+        var request = modal.OpenAsync(settings, transition: Transitions.Group(
+            enter: Transitions.Async(_ => native.Task),
+            shared: Transitions.Async(_ => throw bad)));
+        host.Tick();
+        var mask = Assert.Single(masks.Made);
+        Assert.True(mask.Visible);
+        Assert.Equal(1, Assert.Single(loader.Loaded).Raises);
+        Assert.Equal(0, mask.Disposals);
+        Assert.False(request.IsCompleted || background.IsInteractive || mask.Interactive);
+        native.SetResult(true);
+        host.Tick();
+        Assert.Same(bad, Assert.Throws<Exception>(() => request.GetResult()));
+        Assert.True(background.IsInteractive);
+        Assert.Equal(1, mask.Disposals);
+        Assert.Equal(1, Assert.Single(loader.Loaded).Disposals);
+        Assert.Null(modal.Current);
     }
 }

@@ -15,10 +15,13 @@ public sealed class UIHost : IUIHost, IUILog, IUIFrameHost
         if (System.Environment.CurrentManagedThreadId != _thread)
             throw new InvalidOperationException("UI access must run on the Godot scene thread; dispatch through the host before calling.");
     }
-    public event Action Frame
+    public UIFrameClock Clock
     {
-        add { VerifyAccess(); _frames.Frame += value; }
-        remove { VerifyAccess(); _frames.Frame -= value; }
+        get
+        {
+            VerifyAccess();
+            return _frames.Clock;
+        }
     }
 
     public void Observe(Task task, Action completed)

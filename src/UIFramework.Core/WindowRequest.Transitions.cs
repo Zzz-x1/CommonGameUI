@@ -1,0 +1,250 @@
+namespace UIFramework;
+
+internal sealed partial class WindowRequest
+{
+    private struct Segment
+    {
+        internal IUITransitionRun? Native;
+        internal PlaybackHandle Progress;
+    }
+
+    private WindowRef? _from;
+    private PageView? _source;
+    private bool _closing;
+    private Segment _exit, _enter, _shared;
+    private CancellationTokenSource? _playback;
+    private int _writers;
+    private CancellationToken _operationToken;
+    internal bool PlaybackInvalid;
+    internal bool PlaybackCancelled => PlaybackInvalid || Stopping || _operationToken.IsCancellationRequested;
+    private Exception? _playbackFailure;
+    private List<IUIElement>? _preview;
+    internal bool Playing => _playback != null;
+    internal bool Previewing => _preview != null;
+    internal bool Stopping => Revoked || _playbackFailure != null || _playback!.IsCancellationRequested;
+
+    private IUITransition? Choose()
+    {
+        if (Warm || Reason == LifecycleReason.Show || Action is WindowAction.Restore or WindowAction.Expire)
+            return null;
+        _source = Current as PageView;
+        if (_source?.IsVisible != true) _source = null;
+        if (_source == Next) return null;
+        _closing = Reason is LifecycleReason.Return or LifecycleReason.Close or LifecycleReason.Hide;
+        if (!_closing)
+        {
+            _from = (_source as WindowViewBase)?.Self;
+            Transition ??= Next?.Transition ?? Owner.DefaultTransition;
+        }
+        else if (_source is WindowViewBase source && Reason != LifecycleReason.Hide &&
+            source.Self.From == (Next as WindowViewBase)?.Self)
+        {
+            Transition ??= source.Self.ReturnTransition;
+        }
+        else Transition ??= (Next ?? _source)?.Transition ?? Owner.DefaultTransition;
+        return Transition is Transitions.Paired pair ? _closing ? pair.Close : pair.Open : Transition;
+    }
+
+    private void Preview(IUIElement element)
+    {
+        (_preview ??= new()).Add(element);
+        element.SetVisible(true);
+    }
+
+    private void Reveal(PageView page)
+    {
+        Preview(page.Element!);
+        if (page.Groups == null) return;
+        foreach (var group in page.Groups)
+            if (Selection(group) is { } selected) Reveal(selected);
+    }
+
+    internal void RestorePreview()
+    {
+        if (_preview == null) return;
+        Exception? first = null;
+        for (int i = _preview.Count - 1; i >= 0; i--)
+        {
+            try { _preview[i].SetVisible(false); }
+            catch (Exception error)
+            {
+                if (first == null) first = error;
+                else UIFailure.AddSecondary(first, error);
+            }
+        }
+        _preview = null;
+        if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
+    private TransitionContext Describe(PageView node, bool entering)
+    {
+        var direction = Owner is not StackContainerNode ? TransitionDirection.None :
+            _closing ? TransitionDirection.Backward : TransitionDirection.Forward;
+        return new TransitionContext(new LifecycleContext(node, Owner, Reason, _source, Next), entering, direction)
+        {
+            SourceIndex = (Owner as EmbeddedTabs)?.Selected?.Index,
+            TargetIndex = _page?.Index,
+            CancellationToken = _playback!.Token
+        };
+    }
+
+    internal void StartPlayback(UIKernel.Receipt wake, CancellationToken token)
+    {
+        var recipe = Choose();
+        if (recipe == null || recipe is InstantTransition) return;
+        _wake = wake;
+        _operationToken = token;
+        _playback = new CancellationTokenSource();
+        _source?.BeginTransition();
+        Next?.BeginTransition();
+        try
+        {
+            if (NewOpening && Opening!.Backdrop is { } mask)
+            {
+                if (mask != Owner.Top?.Backdrop) Preview(mask);
+                // The provisional modal may be cached below a shared backdrop.
+                // Rollback discards it without reordering committed siblings.
+                Next!.Element!.BringToFront();
+            }
+            if (Next is { IsVisible: false } && Owner.IsVisible) Reveal(Next);
+            (_source?.Element as ITransitionLayout)?.PrepareLayout();
+            (Next?.Element as ITransitionLayout)?.PrepareLayout();
+            Check(token);
+            var principal = Describe((_closing ? _source : Next)!, !_closing);
+            recipe = Transitions.Resolve(recipe, principal);
+            if (Transition is not Transitions.Paired) Transition = recipe;
+            if (recipe is Transitions.Paired pair)
+                recipe = Transitions.Resolve(_closing ? pair.Close : pair.Open, principal);
+            if (recipe is Transitions.Grouped group)
+            {
+                if (group.Exit != null && _source != null)
+                    Prepare(ref _exit, group.Exit, _closing ? principal : Describe(_source, false), token);
+                if (group.Enter != null && Next != null)
+                    Prepare(ref _enter, group.Enter, _closing ? Describe(Next, true) : principal, token);
+                if (group.Shared != null) Prepare(ref _shared, group.Shared, principal, token);
+            }
+            else Prepare(ref _enter, recipe, principal, token);
+            Play(_exit, token);
+            Play(_enter, token);
+            Play(_shared, token);
+        }
+        catch (Exception error) { RecordFailure(error); }
+    }
+
+    private void Prepare(ref Segment segment, IUITransition effect, TransitionContext context, CancellationToken token)
+    {
+        Check(token);
+        effect = Transitions.Resolve(effect, context);
+        if (effect is InstantTransition) return;
+        if (effect is ProgressEffect progress)
+        {
+            segment.Progress = progress.Reserve(this);
+            var system = segment.Progress.Owner!;
+            if (system.Activate(segment.Progress, in context))
+            {
+                _writers++;
+                Context.Kernel.Track(system);
+            }
+            return;
+        }
+        segment.Native = effect.Create(context) ?? throw new InvalidOperationException("Missing transition run.");
+    }
+
+    private void Play(Segment segment, CancellationToken token)
+    {
+        if (segment.Native == null) return;
+        Check(token);
+        var task = segment.Native.PlayAsync(_playback!.Token)
+            ?? throw new InvalidOperationException("Transition returned no task.");
+        if (task.IsCompleted) task.GetAwaiter().GetResult();
+        else
+        {
+            _writers++;
+            ObservePlayback(task, _wake);
+        }
+    }
+
+    private void ObservePlayback(Task task, UIKernel.Receipt wake)
+    {
+        bool settled = false;
+        ((IUIFrameHost)Context.Host).Observe(task, () =>
+        {
+            Context.Host.VerifyAccess();
+            if (settled) return;
+            settled = true;
+            Exception? failure = null;
+            try { task.GetAwaiter().GetResult(); }
+            catch (Exception error) { failure = error; }
+            wake.Complete(failure);
+        });
+    }
+
+    private void RecordFailure(Exception error)
+    {
+        if (_playbackFailure == null) _playbackFailure = error;
+        else UIFailure.AddSecondary(_playbackFailure, error);
+        if (error is not OperationCanceledException) Context.Report(error, "Window transition");
+    }
+
+    internal bool StoppedWriting(Exception? error, bool abandoned = false)
+    {
+        if (error != null && !(error is OperationCanceledException && Stopping)) RecordFailure(error);
+        return --_writers == 0 || !abandoned && error != null;
+    }
+
+    internal void ProgressEnded(Exception? error)
+    {
+        if (StoppedWriting(error)) _wake.ProgressReady();
+    }
+
+    internal void CancelPlayback()
+    {
+        if (_playback == null || _playback.IsCancellationRequested) return;
+        try { _playback.Cancel(); }
+        catch (Exception error) { RecordFailure(error); }
+    }
+
+    internal bool TryFinishPlayback(CancellationToken token, bool abort, out Exception? failure)
+    {
+        if (!Stopping && !abort)
+        {
+            try { Check(token); }
+            catch (Exception error) { RecordFailure(error); }
+        }
+        if (Stopping || abort)
+        {
+            CancelPlayback();
+            Stop(_exit.Progress);
+            Stop(_enter.Progress);
+            Stop(_shared.Progress);
+        }
+        failure = null;
+        if (_writers != 0) return false;
+        Release(_exit);
+        Release(_enter);
+        Release(_shared);
+        _playback!.Dispose();
+        _playback = null;
+        _source?.EndTransition();
+        Next?.EndTransition();
+        failure = _playbackFailure;
+        return true;
+    }
+
+    private void Stop(PlaybackHandle handle)
+    {
+        if (!handle.Stop()) return;
+        _writers--;
+        if (handle.Owner!.ActiveCount == 0) Context.Kernel.Untrack(handle.Owner);
+    }
+
+    private void Release(Segment segment)
+    {
+        try
+        {
+            if (segment.Native != null) segment.Native.Restore();
+            else segment.Progress.Release();
+        }
+        catch (Exception error) { RecordFailure(error); }
+    }
+}

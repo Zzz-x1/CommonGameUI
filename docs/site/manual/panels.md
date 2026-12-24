@@ -62,7 +62,7 @@ await cards.CloseAsync(right);
 
 关闭默认销毁实例。定义中指定 `cacheMode: NodeCacheMode.KeepAlive` 后可复用已关闭且空闲的实例。重开取得新的引用和令牌，旧引用失效。旧按钮回调还在运行时另建实例。用 `await cards.ClearCacheAsync<ItemView>()` 清除缓存，仍忙的实例会在回调结束后释放。
 
-强类型调用当前不播放转场。以下示例使用注册式节点。
+强类型窗口支持[入场和退场转场](transitions.md)，同一可见单实例更新参数时不重播。以下示例使用注册式节点。
 
 ## 资源结构
 

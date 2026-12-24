@@ -27,12 +27,12 @@ internal sealed class ManualHost : IUIHost, IUIFrameHost, IUILog
             throw new InvalidOperationException("Outside the host UI thread.");
     }
 
-    public event Action? Frame;
+    public UIFrameClock Clock { get; } = new();
 
-    internal void Tick()
+    internal void Tick(float deltaSeconds = 0)
     {
         Pump();
-        Frame?.Invoke();
+        Clock.Advance(deltaSeconds);
     }
 
     public void Observe(Task task, Action completed)
