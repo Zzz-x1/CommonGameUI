@@ -2,6 +2,12 @@
 
 Use it to open, hide or close independent windows: retain inventory filters and scroll while hidden, or show two equipment comparison cards together. Opening one window does not hide other windows or create return history.
 
+## Optional window generator
+
+Mark `ItemView : WindowView<int>` with `[Window("UI/Item")]` to generate `Views.Item` in the same namespace. Call `await windows.OpenAsync(Views.Item, 42)`. The generator also infers dialog result types. Specify `WindowMode` and `CacheMode` on the attribute when needed. Omit the matching hand-written definition.
+
+For Unity run `dotnet build src/UIFramework.Generators -c Release -p:UnityProject=/absolute/path/to/project` from the repository root. For Godot reference `src/UIFramework.Generators/UIFramework.Generators.csproj` from the game project with `OutputItemType="Analyzer"` and `ReferenceOutputAssembly="false"`. Use a scene path such as `res://Item.tscn`. This generator works independently of MVVM and the Weaver.
+
 ## Typed window definitions
 
 On a host that implements `IUIFrameHost`, define each single-instance window with a plain C# View and a resource path. Here `windows` is an attached Panel. The resource supplies the controls. No generator or MVVM package is required.

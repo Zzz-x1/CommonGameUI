@@ -2,6 +2,45 @@
 
 MVVM 是可选模块。它把金币、设置、背包等界面数据放在 VM 中，通过绑定更新控件。未安装时，原有框架接入方式不变。
 
+## 强类型报价
+
+打开商店时传入玩家和价格。窗口提交后显示购买资格，余额或报价变化时自动重算。安装下文的 MVVM 模块后导入 `UIFramework` 和 `UIFramework.Mvvm`。
+```csharp
+[ViewModel]
+public class WalletVm
+{
+    [FieldNotify] public int Gold { get; set; }
+}
+
+public readonly struct PriceArgs
+{
+    public readonly WalletVm Player;
+    public int Price { get; }
+
+    public PriceArgs(WalletVm player, int price)
+    {
+        Player = player;
+        Price = price;
+    }
+}
+
+public sealed partial class PriceView : WindowView<PriceArgs>
+{
+    public bool Affordable { get; private set; }
+
+    protected override void OnCreate()
+    {
+        var args = this.ArgsSource();
+        Bind.Apply(this, args.Player.Gold, args.Price,
+            static (view, gold, price) => view.Affordable = gold >= price);
+    }
+}
+```
+
+在顶层 `partial` 窗口中可用生成的 `Bind`。其他 View 使用 `this.GetBinder()`。固定玩家用 `player.AsSource()`，业务选择用 `new BindingSource<WalletVm>()` 的 `AsSource()`，设置 `Value` 后首次显示。直接接收 VM 的窗口使用 `this.ArgsSource().Gold`。VM 由提供者释放。
+
+结构体参数无需标记。每次成功换参让本窗口所有参数绑定各刷新一次，即使值相同。准备期间仍读上次提交值，取消或失败不发布。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
+
 ## 安装
 
 - **Unity**：运行 `scripts/Prepare-Mvvm.ps1`，通过本地 UPM 路径安装 `src/UIFramework.Mvvm.Unity`。项目 asmdef 引用 `UIFramework.Mvvm.Unity`。普通 uGUI 使用 `UIFramework.Mvvm.Unity` 命名空间；绑定 TextMeshPro 控件时，再引用 `Unity.TextMeshPro` 并导入 `UIFramework.Mvvm.Unity.TMP`。Unity 的 ILPostProcessor 自动织入项目程序集。

@@ -2,6 +2,45 @@
 
 MVVM is optional. Keep currency, settings and inventory data in a VM and update controls through bindings. Existing framework setup remains unchanged when the module is not installed.
 
+## Typed price display
+
+Pass the player and price when opening the shop. The view updates affordability when the window commits and when the balance or price changes. Install MVVM as described below and import `UIFramework` and `UIFramework.Mvvm`.
+```csharp
+[ViewModel]
+public class WalletVm
+{
+    [FieldNotify] public int Gold { get; set; }
+}
+
+public readonly struct PriceArgs
+{
+    public readonly WalletVm Player;
+    public int Price { get; }
+
+    public PriceArgs(WalletVm player, int price)
+    {
+        Player = player;
+        Price = price;
+    }
+}
+
+public sealed partial class PriceView : WindowView<PriceArgs>
+{
+    public bool Affordable { get; private set; }
+
+    protected override void OnCreate()
+    {
+        var args = this.ArgsSource();
+        Bind.Apply(this, args.Player.Gold, args.Price,
+            static (view, gold, price) => view.Affordable = gold >= price);
+    }
+}
+```
+
+Top-level `partial` windows get a generated `Bind` property. Other views use `this.GetBinder()`. Use `player.AsSource()` for a fixed player or call `AsSource()` on a `new BindingSource<WalletVm>()` and set its `Value` for the first display. A window receiving a VM directly uses `this.ArgsSource().Gold`. The provider owns the VM.
+
+Plain argument structs need no attributes. Each successful replacement invalidates every argument binding on that window once, even for equal values. Preparation keeps the previous committed snapshot. Cancellation and failure publish nothing. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
+
 ## Install
 
 - **Unity**: run `scripts/Prepare-Mvvm.ps1`, then install `src/UIFramework.Mvvm.Unity` as a local UPM package. Reference `UIFramework.Mvvm.Unity` from your asmdef and import that namespace for uGUI. For TextMeshPro controls, also reference `Unity.TextMeshPro` and import `UIFramework.Mvvm.Unity.TMP`. Unity's ILPostProcessor automatically weaves project assemblies.

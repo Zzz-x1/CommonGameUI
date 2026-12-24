@@ -3567,7 +3567,7 @@ public sealed class EquipmentView : TabView
 
 **两端的工作流。** [Unity 启动代码](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L58)集中注册页面类型、资源路径和实例策略。[Godot 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemDetailsView.cs#L12)把资源声明写在 View 上，由[生成器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Generators/UIResourceGenerator.cs#L14)收集。[Godot 启动代码](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L56)仍单独注册确认框。新版希望省去重复的类型和资源配置。
 
-**启用 Source Generator 后可从 View 生成相同的强类型窗口定义。** 开发者标记可打开的页面，生成器从 View 的类型契约读取创建参数和弹窗结果。项目无需逐项注册窗口。下例只展示声明头，标记和基类名称是草案。
+**启用 Source Generator 后可从 View 生成相同的强类型窗口定义。** 开发者标记可打开的页面，生成器从 View 的类型契约读取创建参数和弹窗结果。项目无需逐项注册窗口。阶段 6 使用带资源地址的标记，编辑器资源关联留待后续。
 
 ```csharp
 [Window("UI/Item")]
@@ -3577,7 +3577,7 @@ public sealed class ItemDetailsView : WindowView<int>
 public sealed class ConfirmView : Dialog<string, bool>
 ```
 
-**使用生成器时，资源由代码或编辑器配置一次。** 代码方式在标记中指定资源地址。可视化方式只写 `[Window]`，然后在编辑器里关联 Prefab 或场景。参数和结果类型都来自 View 声明。更换资源保留原有的业务调用。建议同一项重复配置时报错。
+**使用生成器时，资源由代码或编辑器配置一次。** 代码方式在标记中指定资源地址。后续可视化方案拟只写 `[Window]`，然后在编辑器里关联 Prefab 或场景。参数和结果类型都来自 View 声明。更换资源保留原有的业务调用。建议同一项重复配置时报错。
 
 | 示例声明 | 自动生成的定义 | 容器调用 |
 | --- | --- | --- |
@@ -3770,9 +3770,9 @@ private void Select(PlayerVm player)
 
 **窗口更新边界。** [SetArgs 与 FinishArgs](../src/UIFramework.Core/WindowView.cs#L373) 在回调前写入待处理的 `Parameters`，失败时恢复上一次参数。首次打开时按首显顺序准备绑定与布局，避免提交时重复首读。已有单实例 Panel 准备更新时，绑定仍读上一次成功交付的参数。成功提交后先让所有路径看到同一份新参数，再按时机运行处理函数，包括即时绑定。失败、取消和过期的请求均不发布新参数或触发换参刷新。框架无法撤销业务对 VM 的直接修改。
 
-#### 公开 API · 单向绑定（阶段 6 设计，阶段 7 接入运行时）
+#### 公开 API · 单向绑定（阶段 6 接入现有刷新队列）
 
-**已确认。** 可选 MVVM 模块为每个 View 提供 `Binder` 类型的 `Bind`。单向绑定统一调用 `Bind.Apply`。引擎和项目用扩展方法实现 `Text`、`Visible`、`Value` 等快捷写法。目标可以是原生控件、业务对象或 View 本身，无需实现接口。Core 保持独立。以下为新版 API 设计，尚未实现。
+**已确认。** 可选 MVVM 模块为每个 View 提供 `Binder` 类型的 `Bind`。单向绑定统一调用 `Bind.Apply`。引擎和项目用扩展方法实现 `Text`、`Visible`、`Value` 等快捷写法。目标可以是原生控件、业务对象或 View 本身，无需实现接口。Core 保持独立。顶层 partial 窗口可直接使用生成的 `Bind`，其他 View 通过 `this.GetBinder()` 取得。隐藏、休眠及输入批处理的完整调度留待阶段 7。
 
 **装备预览。** 玩家可以更换武器或卸下装备。面板在没有武器时隐藏伤害条，空路径时将数值清零。对比文本同时使用当前装备和商店选中的候选武器。以下展示结构体参数方案。调用方把玩家和候选武器一起交给单实例 Panel。示例使用 Unity 控件。
 
