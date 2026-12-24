@@ -37,13 +37,7 @@ public sealed class BindingSource<TVm> : IReplaceableSource where TVm : class
             if (ReferenceEquals(_value, value)) return;
             _value = value;
             if (_changed == null) return;
-            Exception? first = null;
-            foreach (Action notify in _listeners ??= _changed.GetInvocationList())
-            {
-                try { notify(); }
-                catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-            }
-            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+            MvvmNotifications.Replace(_listeners ??= _changed.GetInvocationList());
         }
     }
 

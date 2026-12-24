@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Runtime.ExceptionServices;
 
 namespace UIFramework.Mvvm;
@@ -16,7 +15,7 @@ internal sealed partial class BindingScope
             if (_dispose != null) throw new ObjectDisposedException(nameof(BindingScope));
             Own(binding);
             binding.Initialize(resultType);
-            if (!binding.Disposed) connect?.Invoke(binding);
+            binding.Attach(connect);
             return binding;
         }
         catch (Exception error)
@@ -29,12 +28,6 @@ internal sealed partial class BindingScope
 
     internal sealed class CallbackBinding : PropertyConnection
     {
-        private sealed class ModelWatch(PropertyChangedEventHandler handler)
-        {
-            internal readonly PropertyChangedEventHandler Handler = handler;
-            internal int References = 1;
-        }
-
         private readonly Path[] _paths;
         private readonly int[] _firstInput;
         private readonly Type[] _types;
@@ -44,8 +37,27 @@ internal sealed partial class BindingScope
         private readonly Func<object?[], object?>? _project;
         private readonly bool _writeBack;
         private Action? _disconnectInput;
-        private readonly Dictionary<IMvvmObject, ModelWatch> _models = new(MvvmRuntime.ReferenceComparer.Instance);
-        private bool _initialized;
+        private Action<CallbackBinding>? _connect;
+        private int _version;
+
+        internal void Attach(Action<CallbackBinding>? connect)
+        {
+            _connect = connect;
+            if (!Disposed && !Scope.Dormant) Resume();
+        }
+
+        protected override void Resume()
+        {
+            _connect?.Invoke(this);
+        }
+
+        private void Detach()
+        {
+            _version++;
+            var disconnect = _disconnectInput;
+            _disconnectInput = null;
+            disconnect?.Invoke();
+        }
 
         internal CallbackBinding(BindingScope scope, string[] paths, Type[] types, Action<object?[]>? apply, IBindingTarget? target,
             Func<object?[], object?>? project, bool writeBack, BindingUpdateTiming timing) : base(scope, paths, timing)
@@ -70,63 +82,27 @@ internal sealed partial class BindingScope
                 if (!_target.ValueType.IsAssignableFrom(resultType))
                     throw new InvalidCastException($"Binding result {resultType.FullName} cannot be assigned to {_target.ValueType.FullName}.");
             }
-            Scope.SourceChanged += SourceReplaced;
             for (int i = 0; i < _paths.Length; i++)
             {
                 if (_firstInput[i] != i) continue;
-                var path = new Path(Scope, SourcePaths[i], observe: true, group: this,
-                    deferWatch: Timing == BindingUpdateTiming.EndOfFrame);
+                var path = new Path(Scope, SourcePaths[i], observe: true);
+                path.Changed += RequestRefresh;
                 if (Disposed) { path.Dispose(); return; }
                 _paths[i] = path;
             }
-            _initialized = true;
             Refresh();
         }
 
-        // Paths may share a source, an intermediate owner or the exact same leaf.
-        // Reconnect all matching paths before rendering once for this notification.
-        internal void WatchModel(IMvvmObject model)
+        protected override void Suspend()
         {
-            if (_models.TryGetValue(model, out var watch))
-            {
-                watch.References++;
-                return;
-            }
-            watch = new ModelWatch((_, args) => OnChanged(null, model, args.PropertyName));
-            model.PropertyChanged += watch.Handler;
-            _models.Add(model, watch);
+            Exception? first = null;
+            try { Detach(); } catch (Exception error) { first = error; }
+            foreach (var path in _paths)
+                try { path?.UnsubscribeFrom(1); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            Array.Clear(_values, 0, _values.Length);
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
-        internal void UnwatchModel(IMvvmObject model)
-        {
-            var watch = _models[model];
-            if (--watch.References != 0) return;
-            _models.Remove(model);
-            model.PropertyChanged -= watch.Handler;
-        }
-        private void SourceReplaced(string source) => OnChanged(source, null, null);
-        private void OnChanged(string? source, IMvvmObject? model, string? member)
-        {
-            if (Disposed || !_initialized) return;
-            try
-            {
-                Scope.Node.Context.Host.VerifyAccess();
-                bool changed = false;
-                Exception? first = null;
-                foreach (var path in _paths)
-                {
-                    if (path == null) continue;
-                    try { changed |= model == null ? path.SourceReplaced(source!) : path.MemberChanged(model, member); }
-                    catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-                }
-                if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
-                if (changed) RequestRefresh();
-            }
-            catch (Exception error)
-            {
-                Report(error);
-                throw;
-            }
-        }
+
         private (IMvvmObject Owner, MvvmMember Member)? ResolveMember(int index, bool reconnect = false)
         {
             var (owner, name) = _paths[index].Resolve(reconnect);
@@ -154,19 +130,21 @@ internal sealed partial class BindingScope
             if (subscribe == null) throw new ArgumentNullException(nameof(subscribe));
             if (commit == null) throw new ArgumentNullException(nameof(commit));
             // A control may synchronously publish its draft while attaching the listener.
+            var version = ++_version;
             var disconnect = subscribe(value =>
             {
-                if (_disconnectInput != null) OnEdit(value, commit);
+                if (_disconnectInput != null && version == _version) OnEdit(value, commit);
             }) ?? throw new InvalidOperationException("An input subscription must return an unsubscribe action.");
-            if (Disposed) disconnect();
+            if (Disposed || _version != version) disconnect();
             else _disconnectInput = disconnect;
         }
         private void OnEdit<T>(T value, Action<T> commit)
         {
-            if (Paused || Disposed || Updating) return;
+            if (!Active || Scope.Hidden || Updating) return;
             try
             {
                 Scope.Node.Context.Host.VerifyAccess();
+                Scope._runtime.EnterInput();
                 Updating = true;
                 Exception? failure = null;
                 try { commit(value); }
@@ -174,7 +152,7 @@ internal sealed partial class BindingScope
                 finally { Updating = false; }
                 // Even a failed edit can have changed the VM. Keep the original failure if rendering also fails.
                 try { RequestRefresh(); } catch (Exception error) { MvvmRuntime.Failure(ref failure, error); }
-                if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
+                Scope._runtime.ExitInput(failure);
             }
             catch (Exception error)
             {
@@ -203,11 +181,9 @@ internal sealed partial class BindingScope
         }
         protected override void Disconnect()
         {
-            Scope.SourceChanged -= SourceReplaced;
             Exception? first = null;
-            var disconnect = _disconnectInput;
-            _disconnectInput = null;
-            try { disconnect?.Invoke(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            _connect = null;
+            try { Detach(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             foreach (var path in _paths)
                 try { path?.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             try { _target?.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }

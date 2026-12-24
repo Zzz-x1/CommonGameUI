@@ -4,57 +4,188 @@ namespace UIFramework.Mvvm;
 
 public sealed partial class MvvmRuntime
 {
-    private LinkedList<BindingScope.PropertyConnection> _pendingBindings = new();
-    private LinkedList<BindingScope.PropertyConnection> _frameBindings = new();
-    private bool _flushing;
-
-    internal void Schedule(LinkedListNode<BindingScope.PropertyConnection> entry)
+    private struct Slot
     {
-        if (entry.List == null && _dispose == null) _pendingBindings.AddLast(entry);
+        internal BindingScope.PropertyConnection? Binding;
+        internal long Version;
+        internal int Next;
+    }
+
+    private readonly struct Ticket(int index, long version, long order) : IComparable<Ticket>
+    {
+        internal readonly int Index = index;
+        internal readonly long Version = version;
+        private readonly long Order = order;
+
+        public int CompareTo(Ticket other)
+        {
+            return Order.CompareTo(other.Order);
+        }
+    }
+
+    private sealed class Batch
+    {
+        internal List<Ticket> Pending = new();
+        internal List<Ticket> Current = new();
+        internal bool Running;
+    }
+
+    private readonly Batch _immediate = new();
+    private readonly Batch _frame = new();
+    private Slot[] _slots = Array.Empty<Slot>();
+    private int _free = -1;
+    private int _used;
+    private int _depth;
+    private long _order;
+
+    internal long NextOrder()
+    {
+        return ++_order;
+    }
+
+    internal void EnterInput()
+    {
+        _depth++;
+    }
+
+    internal void ExitInput(Exception? first = null)
+    {
+        if (--_depth == 0) Drain(ref first);
+        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
+    internal void Schedule(BindingScope.PropertyConnection binding, bool immediate)
+    {
+        if (_dispose != null || binding.Pending >= 0) return;
+        int index = _free;
+        if (index >= 0) _free = _slots[index].Next;
+        else
+        {
+            if (_used == _slots.Length) Array.Resize(ref _slots, Math.Max(8, _used * 2));
+            index = _used++;
+        }
+        binding.Pending = index;
+        ref var slot = ref _slots[index];
+        slot.Binding = binding;
+        var list = (immediate ? _immediate : _frame).Pending;
+        // Bound stale work even if bindings are repeatedly created and removed between ticks.
+        if (list.Count >= 2 * _slots.Length)
+        {
+            int kept = 0;
+            for (int i = 0; i < list.Count; i++)
+                if (Valid(list[i])) list[kept++] = list[i];
+            list.RemoveRange(kept, list.Count - kept);
+        }
+        list.Add(new Ticket(index, slot.Version, binding.Order));
+        if (!immediate || _depth != 0) return;
+        Exception? first = null;
+        Drain(ref first);
+        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
+    internal void Cancel(int index)
+    {
+        if (index < 0) return;
+        ref var slot = ref _slots[index];
+        slot.Binding!.Pending = -1;
+        slot.Binding = null;
+        slot.Version++;
+        slot.Next = _free;
+        _free = index;
+    }
+
+    private bool Valid(Ticket ticket)
+    {
+        return _slots[ticket.Index].Version == ticket.Version;
+    }
+
+    private void ClearQueues()
+    {
+        foreach (var ticket in _immediate.Pending)
+            if (Valid(ticket)) Cancel(ticket.Index);
+        foreach (var ticket in _frame.Pending)
+            if (Valid(ticket)) Cancel(ticket.Index);
+        _immediate.Pending.Clear();
+        _frame.Pending.Clear();
+    }
+
+    private void Drain(ref Exception? first)
+    {
+        if (_immediate.Running) return;
+        for (int round = 0; _immediate.Pending.Count != 0; round++)
+        {
+            if (round == 128)
+            {
+                foreach (var ticket in _immediate.Pending)
+                    if (Valid(ticket)) Cancel(ticket.Index);
+                _immediate.Pending.Clear();
+                var error = new InvalidOperationException("Immediate bindings did not stabilize in 128 rounds.");
+                Report(error, "MVVM feedback cycle");
+                Failure(ref first, error);
+                return;
+            }
+            Deliver(_immediate, ref first);
+        }
+    }
+
+    private void Deliver(Batch batch, ref Exception? first)
+    {
+        (batch.Current, batch.Pending) = (batch.Pending, batch.Current);
+        batch.Running = true;
+        try
+        {
+            if (batch.Current.Count > 1) batch.Current.Sort();
+            foreach (var ticket in batch.Current)
+            {
+                if (!Valid(ticket)) continue;
+                var binding = _slots[ticket.Index].Binding!;
+                // Until this point subsequent writes still belong to this visit.
+                Cancel(ticket.Index);
+                try { binding.Refresh(); }
+                catch (Exception error) { binding.Report(error); Failure(ref first, error); }
+            }
+        }
+        finally
+        {
+            batch.Current.Clear();
+            batch.Running = false;
+        }
     }
 
     /// <summary>Present pending property bindings once at the host's UI frame boundary.</summary>
     public void FlushBindings()
     {
-        if (_flushing) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
-        if (_pendingBindings.Count == 0) return;
-        (_frameBindings, _pendingBindings) = (_pendingBindings, _frameBindings);
-        _flushing = true;
+        if (_frame.Running) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
+        if (_frame.Pending.Count == 0 || _depth != 0) return;
         Exception? first = null;
-        try
-        {
-            while (_frameBindings.First is { } entry)
-            {
-                // Remove before applying: another notification for this binding now belongs to the next frame.
-                _frameBindings.RemoveFirst();
-                try { entry.Value.Refresh(); }
-                catch (Exception error) { entry.Value.Report(error); Failure(ref first, error); }
-            }
-        }
-        finally { _flushing = false; }
+        Deliver(_frame, ref first);
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 }
 
 internal sealed partial class BindingScope
 {
-    internal abstract class PropertyConnection : IDisposable
+    internal abstract class PropertyConnection : IDisposable, ILifetimeBinding
     {
         protected readonly BindingScope Scope;
         protected readonly BindingUpdateTiming Timing;
-        private LinkedListNode<PropertyConnection>? _entry;
+        private bool _hiddenDirty;
         protected bool Updating;
+        internal readonly long Order;
+        internal int Pending = -1;
         internal IReadOnlyList<string> SourcePaths { get; }
         internal bool Disposed { get; private set; }
         internal bool Paused { get; set; }
-        protected bool Active => !Disposed && !Paused;
+        protected bool Active => !Disposed && !Paused && Scope._dispose == null && !Scope.Dormant;
 
         protected PropertyConnection(BindingScope scope, IReadOnlyList<string> paths, BindingUpdateTiming timing)
         {
             Scope = scope;
             SourcePaths = paths;
             Timing = timing;
+            Order = scope._runtime.NextOrder();
         }
+
         protected void ValidateTiming()
         {
             if (Timing != BindingUpdateTiming.Immediate && Timing != BindingUpdateTiming.EndOfFrame)
@@ -63,25 +194,75 @@ internal sealed partial class BindingScope
 
         protected void RequestRefresh()
         {
+            Request(Timing == BindingUpdateTiming.Immediate);
+        }
+
+        protected void Request(bool immediate)
+        {
             if (!Active) return;
             Scope.Node.Context.Host.VerifyAccess();
-            if (Timing == BindingUpdateTiming.Immediate) Refresh();
-            else Scope._runtime.Schedule(_entry ??= new LinkedListNode<PropertyConnection>(this));
+            if (Scope.Hidden) _hiddenDirty = true;
+            else Scope._runtime.Schedule(this, immediate);
         }
-        internal void CancelPending() => _entry?.List?.Remove(_entry);
+
+        public void Show()
+        {
+            if (!_hiddenDirty && Pending < 0) return;
+            CancelPending();
+            Request(true);
+        }
+
+        public void Sleep()
+        {
+            CancelPending();
+            if (!Disposed) Suspend();
+        }
+
+        public void Wake()
+        {
+            if (Disposed) return;
+            Resume();
+            if (RefreshOnWake) Request(true);
+        }
+
+        protected virtual bool RefreshOnWake => true;
+
+        protected virtual void Suspend()
+        { }
+        protected virtual void Resume()
+        { }
+
+        internal void CancelPending()
+        {
+            _hiddenDirty = false;
+            Scope._runtime.Cancel(Pending);
+        }
+
         internal void Refresh()
         {
             if (!Active || Updating) return;
+            if (Scope.Hidden) { _hiddenDirty = true; return; }
+            Scope._runtime.EnterInput();
             Updating = true;
+            Exception? first = null;
             try
             {
                 Scope.Node.Context.Host.VerifyAccess();
                 ApplyCurrent();
             }
-            finally { Updating = false; }
+            catch (Exception error) { first = error; }
+            finally
+            {
+                Updating = false;
+                Scope._runtime.ExitInput(first);
+            }
         }
-        internal void Report(Exception error) =>
+
+        internal void Report(Exception error)
+        {
             Scope._runtime.Report(error, $"MVVM binding {Scope.Node.Name}: {string.Join(", ", SourcePaths)}");
+        }
+
         protected abstract void ApplyCurrent();
         protected abstract void Disconnect();
         public void Dispose()

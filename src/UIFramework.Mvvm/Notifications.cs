@@ -119,6 +119,24 @@ public static class MvvmNotifications
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
+    internal static void Replace(Delegate[] listeners)
+    {
+        bool outer = !_collecting;
+        int start = _touched?.Count ?? 0;
+        _collecting = true;
+        Exception? first = null;
+        try
+        {
+            foreach (Action notify in listeners)
+                try { notify(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+        }
+        finally
+        {
+            if (outer) Complete(start, ref first);
+        }
+        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
     private static void Complete(int start, ref Exception? first)
     {
         _collecting = false;
@@ -128,9 +146,9 @@ public static class MvvmNotifications
         for (int i = start; i < end; i++)
         {
             var runtime = _touched[i];
+            runtime.InNotification = false;
             try { runtime.ExitInput(); }
             catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-            runtime.InNotification = false;
         }
         _touched.RemoveRange(start, end - start);
     }
