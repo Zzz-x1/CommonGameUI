@@ -31,7 +31,8 @@ namespace UIFramework.Tests.Unity
             }
         }
 
-        private sealed class Confirmation : Dialog<string, bool>
+        [UIFramework.Window("Tests/Item")]
+        internal sealed class Confirmation : Dialog<string, bool>
         {
             protected override void OnCreate()
             {
@@ -74,7 +75,7 @@ namespace UIFramework.Tests.Unity
             while (!close.IsInteractable()) await Task.Yield();
             Assert.IsFalse(back.interactable);
 
-            var confirm = new Window<Confirmation, string, bool>("Tests/Item");
+            var confirm = Views.Confirmation;
             var answer = modal.ShowDialogAsync(confirm, "Discard?");
             var invitation = modal.EnqueueDialogAsync(confirm, "Join?");
             while (modal.Current == draft && !answer.IsCompleted) await Task.Yield();

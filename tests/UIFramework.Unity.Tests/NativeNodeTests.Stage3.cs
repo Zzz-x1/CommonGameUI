@@ -30,7 +30,8 @@ namespace UIFramework.Tests.Unity
             }
         }
 
-        private sealed class InventoryView : WindowView
+        [UIFramework.Window("Tests/Inventory", CacheMode = NodeCacheMode.KeepAlive)]
+        internal sealed class InventoryView : WindowView
         {
             internal EmbeddedTabs Tabs;
             internal UIOperation Switch;
@@ -49,7 +50,8 @@ namespace UIFramework.Tests.Unity
             }
         }
 
-        private sealed class ComparisonView : WindowView<int>
+        [UIFramework.Window("Tests/Item", WindowMode = WindowInstanceMode.Multiple)]
+        internal sealed class ComparisonView : WindowView<int>
         {
             protected override void OnCreate()
             {
@@ -73,8 +75,8 @@ namespace UIFramework.Tests.Unity
             var mount = new GameObject("Pages", typeof(RectTransform));
             mount.transform.SetParent(_canvas.transform, false);
             var pages = await _ui.Root.CreateContainerAsync<StackContainerNode>("Pages", (RectTransform)mount.transform);
-            var inventory = new Window<InventoryView>("Tests/Inventory", cacheMode: NodeCacheMode.KeepAlive);
-            var item = new Window<ComparisonView, int>("Tests/Item", windowMode: WindowInstanceMode.Multiple);
+            var inventory = Views.Inventory;
+            var item = Views.Comparison;
             var bag = await pages.PushAsync(inventory);
             var root = bag.View.GetRoot();
             var equipment = (EquipmentView)bag.View.Tabs.GetChild("Equipment");
