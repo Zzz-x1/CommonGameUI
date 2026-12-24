@@ -7,7 +7,7 @@ namespace UIFramework.Mvvm;
 public interface IMvvmDependencies
 {
     void ObserveDependencies();
-    bool DependsOn(IMvvmObject model);
+    bool DependsOn(DependencyPath pending, DependencyPath via);
 }
 
 /// <summary>One link per observed path segment. The root is dispatched directly by woven setters.</summary>
@@ -73,9 +73,9 @@ public sealed class DependencyPath
         link?.Detach();
         link = null;
         if (source == null) return;
-        if (ReferenceEquals(source, owner) || source is IMvvmDependencies dependencies && dependencies.DependsOn(owner))
-            throw new InvalidOperationException("Circular dependency while observing " + target);
         var next = new DependencyPath(owner, target, members, index, runtime) { _source = source };
+        if (next.FormsCycle(next))
+            throw new InvalidOperationException("Circular dependency while observing " + target);
         // Adding the first listener can synchronously connect the source's own paths.
         link = next;
         try
@@ -92,13 +92,27 @@ public sealed class DependencyPath
         }
     }
 
-    public static bool Reaches(DependencyPath? link, IMvvmObject model)
+    private bool Observes(string target)
     {
+        if (_runtime == null) return true;
+        var members = _runtime.Plans.Members(_source!);
+        var source = members[target];
+        var watched = members[_members[_index]].Id;
+        return source.Id == watched || Array.IndexOf(source.Dependents, watched) >= 0;
+    }
+
+    private bool FormsCycle(DependencyPath pending)
+    {
+        return ReferenceEquals(_source, pending._owner) && Observes(pending._target) ||
+            _source is IMvvmDependencies dependencies && dependencies.DependsOn(pending, this);
+    }
+
+    public static bool Reaches(DependencyPath? link, DependencyPath pending, DependencyPath via)
+    {
+        if (link == null || !via.Observes(link._target)) return false;
         for (; link != null; link = link._child)
         {
-            if (ReferenceEquals(link._source, model) ||
-                link._source is IMvvmDependencies dependencies && dependencies.DependsOn(model))
-                return true;
+            if (link.FormsCycle(pending)) return true;
         }
         return false;
     }
@@ -118,7 +132,7 @@ public sealed class DependencyPath
     private void Notify()
     {
         ConnectChild(_source!);
-        _owner.NotifyChanged(_target);
+        MvvmNotifications.Forward(_owner, _target);
     }
 
     private void Detach()

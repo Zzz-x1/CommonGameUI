@@ -55,7 +55,8 @@ public sealed partial class ViewModelWeaver
         var il = method.Body.GetILProcessor();
         var check = new MethodDefinition("__mvvmDependsOn", method.Attributes, _module.TypeSystem.Boolean);
         check.Overrides.Add(Runtime("IMvvmDependencies", "DependsOn"));
-        check.Parameters.Add(new ParameterDefinition(RuntimeType("IMvvmObject")));
+        check.Parameters.Add(new ParameterDefinition(RuntimeType("DependencyPath")));
+        check.Parameters.Add(new ParameterDefinition(RuntimeType("DependencyPath")));
         type.Methods.Add(check);
         var test = check.Body.GetILProcessor();
         var found = Instruction.Create(OpCodes.Ldc_I4_1);
@@ -67,6 +68,7 @@ public sealed partial class ViewModelWeaver
             test.Emit(OpCodes.Ldarg_0);
             test.Emit(OpCodes.Ldfld, field);
             test.Emit(OpCodes.Ldarg_1);
+            test.Emit(OpCodes.Ldarg_2);
             test.Emit(OpCodes.Call, Runtime("DependencyPath", "Reaches"));
             test.Emit(OpCodes.Brtrue, found);
             var root = path.Path.Substring(0, path.Path.IndexOf('.'));

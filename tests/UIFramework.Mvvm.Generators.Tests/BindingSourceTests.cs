@@ -73,7 +73,7 @@ public sealed class BindingSourceTests
             {
                 public void BindPlayer(PlayerVM fixedPlayer, BindingSource<PlayerVM> selected)
                 {
-                    PlayerSource player = this.ArgsSource();
+                    PlayerVMSource player = this.ArgsSource();
                     PropertyRef<PlayerVM, string> name = fixedPlayer.AsSource().Name;
                     CommandRef<PlayerVM> buy = selected.AsSource().Buy;
                     this.GetBinder().Apply(this, player.Name, static (view, text) => { });

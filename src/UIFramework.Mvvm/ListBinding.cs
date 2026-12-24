@@ -362,16 +362,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         {
             if (!cancel.IsCancellationRequested)
             {
-                bool awaited = false;
-                // A replacement may already own the same key before the next list flush.
-                if (!row.Invalid && !_sourceDirty && _index.TryFind(row.Key, out int index) &&
-                    ReferenceEquals(_index[index], row.Item))
-                {
-                    if (_seek != null && EqualityComparer<TKey>.Default.Equals(_seek.Key, row.Key))
-                        FinishSeek(false, error);
-                    if (index >= _range.First && index < _range.End)
-                        awaited = FinishInitial(error);
-                }
+                bool awaited = FailRow(row, error);
                 Discard(row, error);
                 if (awaited) return;
             }
@@ -382,6 +373,27 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             row.Loading = null;
             cancel.Dispose();
         }
+    }
+
+    private bool FailRow(Row row, Exception error)
+    {
+        if (row.Invalid || (_initial == null && _seek == null)) return false;
+        try
+        {
+            // A replacement already ended its own seek. A player scroll can still precede this receipt.
+            if (_seek is { } seek && ReferenceEquals(seek.Item, row.Item))
+                FinishSeek(false, _view.Offset == seek.ExpectedOffset ? error : null);
+            if (_initial == null || (_sourceDirty && !ReferenceEquals(_items, _read(Connection)))) return false;
+            if (!ReferenceEquals(CurrentItem(row.Key, out int index), row.Item)) return false;
+            var range = _view.Layout.Range(_items!.Count, _view.Offset, _view.ViewportSize);
+            if (index < range.First || index >= range.End) return false;
+        }
+        catch (Exception check)
+        {
+            UIFailure.AddSecondary(error, check);
+            FinishSeek(false, error);
+        }
+        return FinishInitial(error);
     }
 
     private void Initialize(Row row, IUINode node)
@@ -516,6 +528,13 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             if (Find(_index.Key(i), out var node, out _)) visit(node, i);
     }
 
+    private T? CurrentItem(TKey key, out int index)
+    {
+        if (!_dirty) return _index.TryFind(key, out index) ? _index[index] : null;
+        index = -1;
+        return _items == null ? null : _index.FindPending(_items, key, out index);
+    }
+
     public Task<bool> ScrollToAsync(TKey key, CancellationToken token)
     {
         _scope.Node.Context.Host.VerifyAccess();
@@ -526,9 +545,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         // Observe the requested collection now so removal/reinsertion before the next flush
         // invalidates this exact item, and late events from the previous collection cannot.
         if (_sourceDirty) Subscribe(_read(Connection));
-        T? item = null;
-        if (_dirty && _items != null) item = _index.FindPending(_items, key);
-        else if (!_dirty && _index.TryFind(key, out int index)) item = _index[index];
+        var item = CurrentItem(key, out _);
         if (item == null) return Task.FromResult(false);
         var seek = _seek = new Seek(key, item, _view.Offset);
         if (token.CanBeCanceled)

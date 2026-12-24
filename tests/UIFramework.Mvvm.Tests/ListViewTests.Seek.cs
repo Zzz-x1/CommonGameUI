@@ -4,6 +4,58 @@ namespace UIFramework.Mvvm.Tests;
 
 public sealed partial class ListViewTests
 {
+    [Fact]
+    public async Task UnchangedSourceKeepsVisibleFailureWithTheOpeningAndSeek()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(ui.Root, "Shop");
+        var page = new WindowShop();
+        page.Gate.SetResult(true);
+        var gate = new TaskCompletionSource<bool>();
+        page.View.Gates.Enqueue(gate);
+        var data = Data(1);
+        var open = panel.OpenAsync(new Window<WindowShop, Catalog>("Shop", () => page), data,
+            transition: Transitions.Async(_ => throw new InvalidOperationException("Unexpected animation")));
+        host.Tick();
+        var seek = page.View.ScrollToAsync(0);
+        data.NotifyChanged(nameof(Catalog.Items));
+        gate.SetException(page.View.Error);
+        ui.GetMvvm().FlushBindings();
+        host.Tick();
+        Assert.Same(page.View.Error, Assert.Throws<IOException>(() => open.GetResult()));
+        Assert.Same(page.View.Error, await Assert.ThrowsAsync<IOException>(() => seek));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RowLeavingTheViewportBeforeTheNextFlushNoLongerBlocksOpening(bool moved)
+    {
+        var ui = Context();
+        var page = new Shop();
+        var view = page.View;
+        var gate = new TaskCompletionSource<bool>();
+        view.Gates.Enqueue(gate);
+        var opening = page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
+        var seek = moved ? null : view.ScrollToAsync(0);
+        var runtime = ui.GetMvvm();
+        runtime.FlushBindings();
+        if (moved) page.Catalog.Items.Move(0, 3);
+        else
+        {
+            view.Offset = 30;
+            view.State.Invalidate();
+        }
+        gate.SetException(view.Error);
+        runtime.FlushBindings();
+        Assert.True(opening.IsCompletedSuccessfully);
+        if (seek != null) Assert.False(await seek);
+        Assert.Same(view.Error, Assert.Throws<IOException>(runtime.ObserveTasks));
+        Assert.Same(view.Error, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

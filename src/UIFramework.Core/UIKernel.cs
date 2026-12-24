@@ -634,6 +634,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 var background = (a.Window?.Warm == true).CompareTo(b.Window?.Warm == true);
                 return background == 0 ? a.Order.CompareTo(b.Order) : background;
             });
+        Slot? modal = null;
         bool background = false;
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
@@ -646,7 +647,7 @@ internal sealed partial class UIKernel(UIContext ui)
             {
                 if (!FinishPlayback(slot)) continue;
             }
-            else if (slot.Window is { } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
+            else if (slot.Window is { WaitingForExpiredPages: false } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
             {
                 try
                 {
@@ -663,17 +664,17 @@ internal sealed partial class UIKernel(UIContext ui)
                         _warm.Add(slot);
                         continue;
                     }
-                    var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
                     if (request.RevokeChildren() is { } child)
                     {
-                        // Wait for rollback, then recheck any other participating child on wake.
-                        slot.Waiting = Wait.Preparation;
-                        WatchCancellation(slot);
-                        child.OnCompleted(wake.Wake);
+                        WaitForChild(slot, child);
                         continue;
                     }
+                    var wake = new Receipt(this, slot.Index, slot.Order, Wait.Preparation);
                     if (!request.Advance(wake, slot.Token))
                     {
+                        // Hide a measured candidate while its visible rows are still pending.
+                        RestorePreview(slot);
+                        if (_stop != null) break;
                         if (request.BudgetPaused)
                         {
                             Schedule(slot);
@@ -692,12 +693,33 @@ internal sealed partial class UIKernel(UIContext ui)
                 }
                 catch (Exception error) { Fail(slot, error); }
             }
+            if (slot.Window?.Owner is ModalContainerNode && slot.Failure == null) modal = slot;
             _batch[count++] = slot;
         }
         _batch.RemoveRange(count, _batch.Count - count);
-        if (background && count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
         // A failed preview rollback stops publication. ReleaseHeads drains all queues on stop.
-        if (_shutdown != null || _stop != null) _batch.Clear();
+        if (_shutdown != null || _stop != null)
+        {
+            _batch.Clear();
+            return;
+        }
+        // A covered dialog can expire during any preparation in this batch.
+        // Wait for its writers before publication without replaying the upper window's exit.
+        if (modal != null && !modal.Token.IsCancellationRequested && modal.Window!.RevokeExpiredPages() is { } pending)
+        {
+            _batch.Remove(modal);
+            modal.Window.WaitingForExpiredPages = true;
+            WaitForChild(modal, pending);
+        }
+        if (background && _batch.Count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+    }
+
+    private void WaitForChild(Slot slot, UIOperation child)
+    {
+        // Wait for rollback, then recheck any other participating child on wake.
+        slot.Waiting = Wait.Preparation;
+        WatchCancellation(slot);
+        child.OnCompleted(new Receipt(this, slot.Index, slot.Order, Wait.Preparation).Wake);
     }
 
     private void WatchCancellation(Slot slot)

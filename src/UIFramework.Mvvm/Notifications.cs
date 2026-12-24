@@ -36,6 +36,18 @@ public static class MvvmNotifications
     [ThreadStatic] private static bool _collecting;
     [ThreadStatic] private static List<MvvmRuntime>? _touched;
     [ThreadStatic] private static List<IMvvmDependencies>? _reconnect;
+    [ThreadStatic] private static (long? Snapshot, bool Forwarding) _delivery;
+
+    private static long Snapshot => _delivery is { Forwarding: true, Snapshot: { } version }
+        ? version : LastSubscription;
+
+    // A dependency continues its source notification. A setter in user code starts a new one.
+    internal static void Forward(IMvvmObject owner, string member)
+    {
+        _delivery.Forwarding = true;
+        try { owner.NotifyChanged(member); }
+        finally { _delivery.Forwarding = false; }
+    }
 
     // Keep the current notification snapshot valid until all of its callbacks have run.
     internal static bool DeferReconnect(IMvvmObject owner)
@@ -129,7 +141,7 @@ public static class MvvmNotifications
     {
         if (handlers == null) return;
         Exception? first = null;
-        Deliver(handlers.GetInvocationList(), owner, new PropertyChangedEventArgs(property), LastSubscription, ref first);
+        Deliver(handlers.GetInvocationList(), owner, new PropertyChangedEventArgs(property), Snapshot, ref first);
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
@@ -139,7 +151,7 @@ public static class MvvmNotifications
         if (listeners == null) return;
         var changes = Table<T>.Changes ??= BuildTable(owner);
         var source = changes[id];
-        var snapshot = LastSubscription;
+        var snapshot = Snapshot;
         Exception? first = null;
         int start = source.Dependents.Length != 0 || listeners.Length > 1 ? Begin() : -1;
         try
@@ -206,14 +218,20 @@ public static class MvvmNotifications
 
     private static void Deliver(Delegate[] listeners, object owner, PropertyChangedEventArgs args, long snapshot, ref Exception? first)
     {
-        foreach (PropertyChangedEventHandler listener in listeners)
+        var outer = _delivery;
+        _delivery = (snapshot, false);
+        try
         {
-            try
+            foreach (PropertyChangedEventHandler listener in listeners)
             {
-                if (listener.Target is MvvmRuntime.ModelWatch watch) watch.Deliver(owner, args, snapshot);
-                else listener(owner, args);
+                try
+                {
+                    if (listener.Target is MvvmRuntime.ModelWatch watch) watch.Deliver(owner, args, snapshot);
+                    else listener(owner, args);
+                }
+                catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             }
-            catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
         }
+        finally { _delivery = outer; }
     }
 }

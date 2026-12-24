@@ -92,8 +92,6 @@ public sealed partial class ControlAdapterGenerator
     private static string SourceName(INamedTypeSymbol type)
     {
         var name = type.Name;
-        if (type.IsReferenceType && name.Length > 2 && name.EndsWith("Vm", StringComparison.OrdinalIgnoreCase))
-            name = name.Substring(0, name.Length - 2);
         for (var owner = type.ContainingType; owner != null; owner = owner.ContainingType)
             name = owner.Name + "_" + name;
         return name + "Source";

@@ -71,6 +71,20 @@ public sealed class DependencyTests
         [FieldNotify("Peer.Gold")] public int PeerGold => Peer?.Gold ?? 0;
     }
 
+    [ViewModel]
+    private class PriceBase
+    {
+        [FieldNotify] public PriceBase? Peer { get; set; }
+        [FieldNotify] public virtual int RawPrice => 0;
+        [FieldNotify(nameof(RawPrice))] public int Price => RawPrice;
+    }
+
+    [ViewModel]
+    private sealed class MirroredPrice : PriceBase
+    {
+        [FieldNotify("Peer.Price")] public override int RawPrice => Peer?.Price ?? 0;
+    }
+
     private sealed class Loader : IUIResourceLoader
     {
         public Task<IUIResource> LoadAsync(string resource, CancellationToken token)
@@ -153,8 +167,63 @@ public sealed class DependencyTests
         Assert.Equal(new[] { false, true }, canBuy);
     }
 
-    [Fact]
-    public async Task OpeningShopDuringWalletChangeDisplaysTheInitialBalanceOnce()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectsCircularPriceDependenciesAcrossRuntimeTypes(bool late)
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var ui = new UIContext(host, new Loader(), host);
+        var node = new UINode();
+        await node.AttachAsync(ui.Root, "Shop");
+        var first = new MirroredPrice();
+        var second = new MirroredPrice { Peer = first };
+        node.SetViewModel("First", first);
+        if (late)
+        {
+            using var handle = node.Bind<int>("First.Price", _ => { });
+            Assert.Throws<InvalidOperationException>(() => first.Peer = second);
+        }
+        else
+        {
+            first.Peer = second;
+            Assert.Throws<InvalidOperationException>(() => node.Bind<int>("First.Price", _ => { }));
+        }
+        Assert.Equal(0, ui.GetMvvm().SubscriptionCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IndependentMembersOnMutualReferencesReleaseInEitherOrder(bool offerFirst)
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var ui = new UIContext(host, new Loader(), host);
+        var node = new UINode();
+        await node.AttachAsync(ui.Root, "Shop");
+        var market = new MarketVm { Gold = 4 };
+        var offer = new OfferVm { Market = market, Price = 5 };
+        market.Featured = offer;
+        var canBuy = new List<bool>();
+        var prices = new List<int>();
+        using var eligible = node.GetBinder().Apply(canBuy, offer.AsSource().CanBuy,
+            static (list, value) => list.Add(value), BindingUpdateTiming.Immediate);
+        using var price = node.GetBinder().Apply(prices, market.AsSource().FeaturedPrice,
+            static (list, value) => list.Add(value), BindingUpdateTiming.Immediate);
+        (offerFirst ? eligible : price).Dispose();
+        market.Gold = 7;
+        offer.Price = 6;
+        Assert.Equal(offerFirst ? new[] { false } : new[] { false, true, true }, canBuy);
+        Assert.Equal(offerFirst ? new[] { 5, 6 } : new[] { 5 }, prices);
+        (offerFirst ? price : eligible).Dispose();
+        Assert.Equal(0, ui.GetMvvm().SubscriptionCount);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task OpeningShopDuringWalletChangeDisplaysTheInitialBalanceOnce(bool sharedPath, bool changePrice)
     {
         var host = new UIFramework.Tests.ManualHost();
         await using var ui = new UIContext(host, new Loader(), host);
@@ -169,12 +238,16 @@ public sealed class DependencyTests
             vm.PropertyChanged -= OpenShop;
             node.GetBinder().Apply(writes, quote.AsSource().CanBuy,
                 static (list, canBuy) => list.Add(canBuy), BindingUpdateTiming.Immediate);
+            if (changePrice) quote.Price = 20;
         }
         vm.PropertyChanged += OpenShop;
-        using var hud = node.GetBinder().Apply(node, wallet.AsSource().Gold, static (_, _) => { });
+        using var hud = sharedPath
+            ? node.GetBinder().Apply(node, quote.AsSource().CanBuy, static (_, _) => { })
+            : node.GetBinder().Apply(node, wallet.AsSource().Gold, static (_, _) => { });
         wallet.Gold = 10;
+        Assert.Equal(changePrice ? new[] { true, false } : new[] { true }, writes);
         wallet.Gold = 2;
-        Assert.Equal(new[] { true, false }, writes);
+        Assert.Equal(changePrice ? new[] { true, false, false } : new[] { true, false }, writes);
     }
 
     [Fact]

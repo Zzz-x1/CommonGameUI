@@ -25,7 +25,7 @@ public sealed class TypedContainerTests
     private class Display(List<Display> order) : IUIElement, IUIResource
     {
         internal TaskCompletionSource<bool>? Cleanup;
-        internal Exception? RaiseFailure, RestoreFailure;
+        internal Exception? RaiseFailure, RestoreFailure, HideFailure;
         internal int Raises, Released;
 
         public IUIElement Instantiate(IUIElement? mount)
@@ -56,6 +56,7 @@ public sealed class TypedContainerTests
 
         public void SetVisible(bool visible)
         {
+            if (!visible && HideFailure != null) throw HideFailure;
         }
 
         public void SetInteractive(bool interactive)
@@ -295,6 +296,30 @@ public sealed class TypedContainerTests
         var below = Tick(open);
         Assert.Equal(new[] { below.View.Element, above.View.Element }, loader.Order);
         Assert.All(loader.Order, panel => Assert.Equal(1, panel.Raises));
+    }
+
+    [Fact]
+    public async Task FailedHideWhileWaitingForRowsStopsTheBatch()
+    {
+        await using var ui = await Create();
+        var bag = Tick(pages.PushAsync(inventory)).View;
+        var detail = Tick(pages.PushAsync(item, 1)).View;
+        var rows = new TaskCompletionSource<bool>();
+        bag.OpeningBindings = new DelayedRows(rows.Task);
+        var display = (Display)bag.Element!;
+        var error = display.HideFailure = new IOException("hide");
+        var back = pages.PopAsync(transition: Transitions.Async(_ => Task.CompletedTask));
+        var other = cards.OpenAsync(item, 2);
+        host.Tick();
+        display.HideFailure = null;
+        Assert.Same(error, Assert.Throws<IOException>(back.GetResult));
+        Assert.Same(error, Assert.Throws<IOException>(() => other.GetResult()));
+        Assert.True(ui.Kernel.Stopped);
+        Assert.Same(detail, pages.Current);
+        Assert.Empty(cards.Openings);
+        rows.SetResult(true);
+        host.Tick();
+        Assert.Same(error, Assert.Single(host.Errors));
     }
 
     [Fact]

@@ -8,6 +8,16 @@ public sealed class EmbeddedPageTests
     {
     }
 
+    private sealed class TabbedQuestion : Dialog<bool>
+    {
+        internal EmbeddedTabs Tabs = null!;
+
+        protected override void OnCreate()
+        {
+            Tabs = BindTabs("Body", "Equipment");
+        }
+    }
+
     private sealed class Display : ITransitionLayout, IWindowElement, IEmbeddedPages, IUIResource, IUIResourceLoader
     {
         internal readonly List<KeyValuePair<string, IWindowElement>> Children = new();
@@ -574,6 +584,74 @@ public sealed class EmbeddedPageTests
         await disposal;
         Assert.True(cancelled);
         Assert.Throws<ObjectDisposedException>(change.GetResult);
+    }
+
+    [Theory]
+    [InlineData("covered")]
+    [InlineData("return")]
+    [InlineData("playing")]
+    [InlineData("sameBatch")]
+    public async Task ExpiredCoveredDialogWaitsForTabWritersBeforeCaching(string action)
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.DisableBackdrop();
+        using var expiry = new CancellationTokenSource();
+        var question = new TabbedQuestion();
+        var definition = new Window<TabbedQuestion, ValueTuple, bool>("Invite", () => question, cacheMode: NodeCacheMode.KeepAlive);
+        var answer = dialogs.ShowDialogAsync(definition, expiry.Token);
+        host.Tick();
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        var change = question.Tabs.SwitchAsync("Materials", transition: Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            return writer.Task;
+        }));
+        host.Tick();
+        var open = dialogs.OpenAsync(new Window<WindowViewForClock>("Alert"));
+        host.Tick();
+        var alert = open.GetResult().View;
+        var exit = new TaskCompletionSource<bool>();
+        int plays = 0;
+        var close = action == "covered" ? null : dialogs.CloseCurrentAsync(transition: Transitions.Async(_ =>
+        {
+            plays++;
+            return exit.Task;
+        }));
+        if (action == "playing") host.Tick();
+        if (action == "sameBatch")
+        {
+            var panel = new PanelContainerNode();
+            await panel.AttachAsync(ui.Root, "Notice");
+            _ = panel.OpenAsync(new Window<WindowViewForClock>("Notice", () =>
+            {
+                expiry.Cancel();
+                return new WindowViewForClock();
+            }));
+        }
+        else expiry.Cancel();
+        exit.SetResult(true);
+        host.Tick();
+        bool cancelled = stop.IsCancellationRequested;
+        bool premature = question.IsCached || answer.IsCompleted;
+        var denied = Record.Exception(() => { question.Tabs.SwitchAsync("Other"); });
+        writer.SetResult(true);
+        host.Tick();
+        host.Tick();
+        Assert.True(cancelled);
+        Assert.False(premature);
+        Assert.IsType<InvalidOperationException>(denied);
+        Assert.Throws<OperationCanceledException>(change.GetResult);
+        Assert.Throws<OperationCanceledException>(() => answer.GetResult());
+        Assert.True(question.IsCached);
+        if (close == null) Assert.True(alert.IsInteractive);
+        else
+        {
+            close.GetResult();
+            Assert.Equal(1, plays);
+        }
     }
 
     [Fact]

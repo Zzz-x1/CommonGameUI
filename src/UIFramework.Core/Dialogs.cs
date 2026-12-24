@@ -275,7 +275,12 @@ public partial class ModalContainerNode
         {
             session.Cancelled = true;
             if (opening == Top) _ = Context.Kernel.Close(opening, default);
-            else Context.Kernel.Enqueue(new WindowRequest(this, WindowAction.Expire), new UIOperation(), default);
+            else
+            {
+                // The modal queue may still be playing the upper window's transition.
+                Context.Kernel.CancelPages(opening.Instance!);
+                Context.Kernel.Enqueue(new WindowRequest(this, WindowAction.Expire), new UIOperation(), default);
+            }
         }
     }
 

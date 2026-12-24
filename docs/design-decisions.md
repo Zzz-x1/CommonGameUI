@@ -3152,7 +3152,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 | 整批通过最终复核，首笔写入前或写入途中 | 继续本批。若写入成功，统一发布材料页。迟到取消不改变本次结果 |
 | 已发布，仍在通知或清理 | 保留材料页。同步通知错误只记日志，必要清理失败仍由本次操作传播 |
 
-**与其他事件的关系。** 外部结果仍每帧固定收集一次。父页关闭优先取消仍处于准备或转场中的子操作。最终写入期间收到关闭请求，立即受理并登记输入保护，等本批通知结束再推进，不递归提交。原生对象失效和写入失败仍走故障处理路径。已接受的弹窗答案沿用作答时点规则。
+**与其他事件的关系。** 外部结果仍每帧固定收集一次。父页关闭优先取消仍处于准备或转场中的子操作。被覆盖的弹窗过期时同样要等子转场停止写入，之后才能移除或缓存实例。最终写入期间收到关闭请求，立即受理并登记输入保护，等本批通知结束再推进，不递归提交。原生对象失效和写入失败仍走故障处理路径。已接受的弹窗答案沿用作答时点规则。
 
 #### 结构提交与异步清理
 
@@ -3725,7 +3725,7 @@ protected override void OnSetArgs(int itemId)
 
 **C# 默认使用自动生成的强类型绑定成员。** [Unity 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ItemView.cs#L25)和 [Godot 详情页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ItemDetailsView.cs#L23)目前都写 `"Item.Name"`。新版让业务代码直接选择生成的属性、命令和集合成员，IDE 可以补全，旧成员被删除或改名时由编译器暴露失效引用。
 
-**固定实例。** `itemVm.Name` 是当前字符串值。`itemVm.AsSource()` 返回生成的只读结构体 `ItemSource`，`item.Name` 是 `PropertyRef<ItemVm, string>`。创建来源和拼接路径时只描述成员，绑定生效时才订阅和读取。局部变量名 `item` 不会自动注册为编辑器可见的来源。
+**固定实例。** `itemVm.Name` 是当前字符串值。`itemVm.AsSource()` 返回生成的只读结构体 `ItemVmSource`，`item.Name` 是 `PropertyRef<ItemVm, string>`。创建来源和拼接路径时只描述成员，绑定生效时才订阅和读取。局部变量名 `item` 不会自动注册为编辑器可见的来源。
 
 ```csharp
 protected override void OnCreate()
@@ -3762,7 +3762,7 @@ private void Select(PlayerVm player)
 }
 ```
 
-**窗口参数。** `WindowView<PlayerVm>` 的 `this.ArgsSource()` 返回 `PlayerSource`。在 `OnCreate` 记录路径，此时参数还未交付。无需手写 `OnSetArgs` 转发 VM。业务仍可在 `OnSetArgs` 中处理本次实际参数。直接对一个已经取出的 VM 调用 `AsSource()` 只会固定该实例。
+**窗口参数。** `WindowView<PlayerVm>` 的 `this.ArgsSource()` 返回 `PlayerVmSource`。在 `OnCreate` 记录路径，此时参数还未交付。无需手写 `OnSetArgs` 转发 VM。业务仍可在 `OnSetArgs` 中处理本次实际参数。直接对一个已经取出的 VM 调用 `AsSource()` 只会固定该实例。
 
 **结构体参数（已确认）。** 对 `WindowView<EquipmentArgs>` 在使用它的程序集内生成只读的 `EquipmentArgsSource` 和 `ArgsSource()` 扩展。它们的可见性为 `internal`，多个功能程序集可以共用同一参数定义，参数所在程序集无需引用 MVVM。窗口提供稳定的引用身份，参数结构体无需 `[ViewModel]` 或 `[FieldNotify]`。公开的可读实例字段与属性可直接绑定。例如 `args.ItemId` 是以窗口为所有者的只读 `PropertyRef<WindowView<EquipmentArgs>, int>`。`args.Player` 和 `args.Preview` 分别提供通向 VM 的强类型路径。两个同类型的 VM 按参数成员区分。生成的访问器直接读强类型参数，避免反射、装箱和每个字段各自的来源对象。修改调用方的局部副本不会改变窗口参数。参数本身只读，VM 内部可写属性仍可用于双向绑定。
 
@@ -3814,7 +3814,7 @@ public readonly struct EquipmentArgs
 }
 ```
 
-在 `EquipmentView : WindowView<EquipmentArgs>` 中，`args.Player` 的类型是 `PlayerSource`，`args.Preview` 的类型是 `WeaponSource`。它们与 `OnSetArgs(EquipmentArgs args)` 中实际的 VM 引用用途不同。
+在 `EquipmentView : WindowView<EquipmentArgs>` 中，`args.Player` 的类型是 `PlayerVmSource`，`args.Preview` 的类型是 `WeaponVmSource`。它们与 `OnSetArgs(EquipmentArgs args)` 中实际的 VM 引用用途不同。
 
 ```csharp
 protected override void OnCreate()
@@ -3840,7 +3840,7 @@ protected override void OnCreate()
 
 例如从 `new EquipmentArgs(playerA, sword, 1)` 切换到 `new EquipmentArgs(playerA, axe, 2)` 时，所有参数绑定重新读取，沿用未变化的玩家和装备连接，仅重接候选武器。随后只修改斧头的 `Damage` 时，上例只刷新差值文本。若接下来的窗口换参失败，仍显示玩家 A 与斧头的比较。
 
-**来源的寿命。** 生成的 `PlayerSource` 和 `WeaponSource` 都是只读结构体。`PropertyRef<TOwner, TValue>` 保留从根到叶的路径，`TOwner` 是提供叶值的引用类型，VM 成员使用所属 VM，参数标量使用窗口。下面三条路径的结果类型都是 `PropertyRef<WeaponVm, int>`。
+**来源的寿命。** 生成的 `PlayerVmSource` 和 `WeaponVmSource` 都是只读结构体。来源类型名保留原类型全名中的 `Vm` 后缀，避免与同名业务参数的来源冲突。`PropertyRef<TOwner, TValue>` 保留从根到叶的路径，`TOwner` 是提供叶值的引用类型，VM 成员使用所属 VM，参数标量使用窗口。下面三条路径的结果类型都是 `PropertyRef<WeaponVm, int>`。
 
 | 写法 | 跟随哪些替换 |
 | --- | --- |
@@ -4032,7 +4032,7 @@ public bool CanBuy => Player.Gold >= Total;
 | A 的通知迟到，随后 B 的金币变化 | 旧通知不触发当前页面，B 的新余额触发购买资格更新 |
 | 移除提示，按钮仍在使用 | 只移除提示自己的绑定，按钮继续响应。最后一个观察者离开后释放对应监听 |
 
-**数据与执行。** VM 类型共享依赖路径。运行时按来源实例身份和成员编号定位观察记录，同一来源的观察者共享上游监听，分别保留各自的刷新时机和释放权。参考[现有路径重连](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L294)和[单条绑定内的复用](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.Callbacks.cs#L86)。仅在绑定观察计算属性或其下游成员时连接对应的跨 VM 路径。跨 VM 路径复用首个实际观察该成员或其下游成员的 Runtime 索引。其他 Runtime 观察无关成员时不改变这条路径。直接订阅 `PropertyChanged` 会观察全部声明的依赖，缺少相应 Runtime 观察者的路径沿用模型事件。通知只投递给开始时已登记且仍有效的订阅。普通 C# 读取无需建立监听。已打开但隐藏的页面继续记录变化，休眠页面重开时读取当前来源。
+**数据与执行。** VM 类型共享依赖路径。运行时按来源实例身份和成员编号定位观察记录，同一来源的观察者共享上游监听，分别保留各自的刷新时机和释放权。参考[现有路径重连](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.cs#L294)和[单条绑定内的复用](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/BindingScope.Callbacks.cs#L86)。仅在绑定观察计算属性或其下游成员时连接对应的跨 VM 路径。跨 VM 路径复用首个实际观察该成员或其下游成员的 Runtime 索引。其他 Runtime 观察无关成员时不改变这条路径。直接订阅 `PropertyChanged` 会观察全部声明的依赖，缺少相应 Runtime 观察者的路径沿用模型事件。按实际观察的成员和下游依赖判环。通知只投递给开始时已登记且仍有效的订阅，跨 VM 转发沿用原通知的订阅范围。回调内独立修改数据会发起新通知。普通 C# 读取无需建立监听。已打开但隐藏的页面继续记录变化，休眠页面重开时读取当前来源。
 
 **替换判断（已确认）。** [现有 setter 的相等判断](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Mvvm/Notifications.cs#L17)使用默认值比较。新版对普通值保留值比较，作为依赖来源的 VM 使用 `ReferenceEquals`。同帧 A → B → A 时，第一次连接的迟到通知不能影响第二次 A。计算属性与直接绑定共用上述路径规则。
 
@@ -4081,7 +4081,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 **单线程更新。** MVVM 共用布局和按键核对逻辑。适配器负责原生滚动、布局和行控件。只调度发生变化或尚待补建的列表，在绘制前按最新数据和最终范围更新，再刷新行绑定。按滚动偏移直接计算范围，优先重用离开范围的控件，按预算先补可见区再补缓冲区。滚动不扫描全部数据，也不触发窗口提交。每次刷新合并集合结构变化，增删、移动、替换、重置和换集合均按 O(N) 重建一次键索引。用两份可复用的快照校验唯一键后交换，失败保留上一份。普通属性变化沿用成员订阅。Budget 只限制本次刷新新建的物理行。保留行在核对时同步位置，回收行保留到峰值容量。
 
-**隐藏与释放。** 隐藏时只记录变化，恢复时先核对行的归属，再同步仍有效的行。休眠时断开订阅，销毁时清理行、回调与等待。在普通节点初始化时只等待可见行，缓冲行失败通过任务观察入口报告。无动画时强类型窗口在参数提交后的绘制前刷新挂接行，打开回执不保证异步行就绪。有入场动画时复用原准备回执等待可见行。布局后重测视口，沿用本次刷新剩余创建预算。零尺寸视口和未就绪的缓冲行不阻塞。可见行失败会中止入场，迟到行不能写入或重新分配给已撤销的打开。显式定位以受理时的集合及目标实例为准。集合或目标不存在时立即返回 `false`。从受理起，用户手动滚动优先于待执行的定位。索引待更新时先核对原位置，必要时在当前集合中按键查找。更换集合会结束旧集合的定位请求。移动同一项保留等待，移除或替换使旧等待失效。未就绪的格子保留布局位置，清除旧内容并禁止点击。局部创建失败后仍能在下一次有效变更时同步。
+**隐藏与释放。** 隐藏时只记录变化，恢复时先核对行的归属，再同步仍有效的行。休眠时断开订阅，销毁时清理行、回调与等待。在普通节点初始化时只等待可见行，缓冲行失败通过任务观察入口报告。无动画时强类型窗口在参数提交后的绘制前刷新挂接行，打开回执不保证异步行就绪。有入场动画时复用原准备回执等待可见行。布局后重测视口，沿用本次刷新剩余创建预算。零尺寸视口和未就绪的缓冲行不阻塞。行加载失败时按当前集合、行实例和视口核实归属，同一集合的重复通知不撤销等待。可见行失败会中止入场，迟到行不能写入或重新分配给已撤销的打开。显式定位以受理时的集合及目标实例为准。集合或目标不存在时立即返回 `false`。从受理起，用户手动滚动优先于待执行的定位。索引待更新时先核对原位置，必要时在当前集合中按键查找。更换集合会结束旧集合的定位请求。移动同一项保留等待，移除或替换使旧等待失效。未就绪的格子保留布局位置，清除旧内容并禁止点击。局部创建失败后仍能在下一次有效变更时同步。
 
 ### 47.15 行身份与自定义表现
 
@@ -4106,7 +4106,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 **选择与播放分开。** 窗口及 `Pair` 方向的 `Select` 各执行一次，使用本次请求令牌。选择 `Transitions.None` 和直接指定它都跳过动画准备，不等待动画所需的可见行。需要查询行或控件布局时，在组内各段的 `Select` 或效果的 `Prepare` 中读取。强类型与注册式的 `Transitions.Async` 都向 `play` 传递本组实际播放令牌，同组失败时通知其他段停写，再统一清理。
 
-**第一帧的显示顺序。** 新开和缓存重开的窗口均在首次采样前就位。共用遮罩时，等待可见行期间保持原弹窗在遮罩上方，首次采样前依次置顶遮罩和新弹窗，撤回时恢复当前顶层弹窗。Panel 首次就位后，布局重测与提交沿用已有顺序。仅在较早受理的窗口迟到时，按受理顺序调整该容器中已就位的后续窗口。原生排序写入失败时立即逆序恢复。取消或播放失败时撤回本次入场，保持其余窗口的相对顺序，避免跨帧使用已失效的原生索引。
+**第一帧的显示顺序。** 新开和缓存重开的窗口均在首次采样前就位。共用遮罩时，等待可见行期间保持原弹窗在遮罩上方，首次采样前依次置顶遮罩和新弹窗，撤回时恢复当前顶层弹窗。Panel 首次就位后，布局重测与提交沿用已有顺序。仅在较早受理的窗口迟到时，按受理顺序调整该容器中已就位的后续窗口。原生排序写入失败时立即逆序恢复。任何阶段无法撤回预览时停止同批发布。取消或播放失败时撤回本次入场，保持其余窗口的相对顺序，避免跨帧使用已失效的原生索引。
 
 准备显示期间，原窗口身份和对外参数快照不变。项目的显示回调可在提交前执行，成功后才应发生的业务放在 `OnEntered`。失败或取消时停用候选输入与订阅，迟到回执只负责必要清理。取消返回保留原本仅被覆盖的页和已创建行。项目对共享 VM 的写入及自定义效果仍由项目处理。
 

@@ -36,18 +36,18 @@ internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
         return _current.Positions.TryGetValue(key, out index);
     }
 
-    internal T? FindPending(IReadOnlyList<T> items, TKey key)
+    internal T? FindPending(IReadOnlyList<T> items, TKey key, out int index)
     {
-        // An explicit seek may arrive before the next structural refresh. Don't replace the
+        // Seeks and row failures can precede the next structural refresh. Don't replace the
         // published index while its visible range and physical rows still refer to it.
-        if (TryFind(key, out int index) && index < items.Count)
+        if (TryFind(key, out index) && index < items.Count)
         {
             var candidate = items[index];
             if (EqualityComparer<TKey>.Default.Equals(_key(candidate), key)) return candidate;
         }
-        for (int i = 0; i < items.Count; i++)
+        for (index = 0; index < items.Count; index++)
         {
-            var item = items[i];
+            var item = items[index];
             if (EqualityComparer<TKey>.Default.Equals(_key(item), key)) return item;
         }
         return null;

@@ -37,7 +37,7 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 }
 ```
 
-Top-level `partial` windows get a generated `Bind` property. Other views use `this.GetBinder()`. Use `player.AsSource()` for a fixed player or call `AsSource()` on a `new BindingSource<WalletVm>()` and set its `Value` for the first display. A window receiving a VM directly uses `this.ArgsSource().Gold`. The provider owns the VM.
+Top-level `partial` windows get a generated `Bind` property. Other views use `this.GetBinder()`. Use `player.AsSource()` for a fixed player or call `AsSource()` on a `new BindingSource<WalletVm>()` and set its `Value` for the first display. Generated sources keep the full model name, so `WalletVm` generates `WalletVmSource`. A window receiving a VM directly uses `this.ArgsSource().Gold`. The provider owns the VM.
 
 Plain argument structs need no attributes. Read this delivery through `Parameters` in `OnSetArgs` and `OnOpen`. Once asynchronous preparation finishes, the entering page uses `ArgsSource()` to draw the new values before layout and playback. A cached detail page switching from a shield to a sword shows the sword on the first frame. Commit skips a repeat draw for that delivery.
 

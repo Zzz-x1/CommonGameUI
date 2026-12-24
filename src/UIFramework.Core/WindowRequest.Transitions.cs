@@ -150,11 +150,7 @@ internal sealed partial class WindowRequest
         foreach (var presentation in _presentations)
             presentation.Measure(this);
         Check(token);
-        if (_pending == 0) return true;
-        // Rows will signal the existing preparation receipt. Keep the native
-        // candidate out of the frame until the visible range can be sampled.
-        RestorePreview();
-        return false;
+        return _pending == 0;
     }
 
     private void FinishPresentation(bool published)

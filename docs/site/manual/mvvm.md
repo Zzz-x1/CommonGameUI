@@ -37,7 +37,7 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 }
 ```
 
-在顶层 `partial` 窗口中可用生成的 `Bind`。其他 View 使用 `this.GetBinder()`。固定玩家用 `player.AsSource()`，业务选择用 `new BindingSource<WalletVm>()` 的 `AsSource()`，设置 `Value` 后首次显示。直接接收 VM 的窗口使用 `this.ArgsSource().Gold`。VM 由提供者释放。
+在顶层 `partial` 窗口中可用生成的 `Bind`。其他 View 使用 `this.GetBinder()`。固定玩家用 `player.AsSource()`，业务选择用 `new BindingSource<WalletVm>()` 的 `AsSource()`，设置 `Value` 后首次显示。来源类型保留完整的 VM 名，例如 `WalletVm` 生成 `WalletVmSource`。直接接收 VM 的窗口使用 `this.ArgsSource().Gold`。VM 由提供者释放。
 
 结构体参数无需标记。在 `OnSetArgs` 和 `OnOpen` 中通过 `Parameters` 读取本次参数。异步准备完成后，即将入场的页面通过 `ArgsSource()` 显示新值，再布局、播放动画。缓存的详情页从盾牌换成剑，第一帧就显示剑。提交时不会为这次交付再画一次。
 

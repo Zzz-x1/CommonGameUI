@@ -7,6 +7,36 @@ namespace UIFramework.Mvvm.Generators.Tests;
 public sealed class SharedArgumentsTests
 {
     [Fact]
+    public void ItemArgumentsAndItemVmKeepSeparateSources()
+    {
+        const string feature = """
+            namespace Shop
+            {
+                public readonly struct Item { public int Id { get; } }
+                public class Details : UIFramework.WindowView<Item> { }
+            }
+            """;
+        const string client = """
+            namespace Shop
+            {
+                [UIFramework.Mvvm.ViewModel]
+                public class ItemVm
+                {
+                    [UIFramework.Mvvm.FieldNotify] public int Price { get; set; }
+                    public void Read<T>(T page) where T : Details
+                    {
+                        var id = page.ArgsSource().Id;
+                        var price = this.AsSource().Price;
+                    }
+                }
+            }
+            """;
+        Emit("Shop", new[] { feature, client });
+        var shared = MetadataReference.CreateFromImage(Emit("Shared", new[] { feature }));
+        Emit("Client", new[] { client }, shared);
+    }
+
+    [Fact]
     public void SharedArgsInSeparateFeatureAssemblies()
     {
         const string args = "namespace Contract { public readonly struct ItemArgs { public int Id { get; } } }";
