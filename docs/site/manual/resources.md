@@ -1,32 +1,22 @@
-# 资源管理与预加载
+# 资源预加载与实例预热
 
-进入大厅前准备背包资源；窗口打开后有自己的持有，不依赖预加载句柄继续存在。
+关卡加载时可以先读商店资源。克隆预制体也比较耗时时，还可以提前创建一个保持关闭的副本。
 
-## 用法
+## 选择实例化时机
 
-Preload 只取得资源，不创建 Node。Loader 加载，Resource 实例化，Element 表示显示对象。
-
-```csharp
-var prepared = await ui.PreloadAsync<InventoryView>(cancellationToken);
-var inventory = await windows.OpenAsync<InventoryView>();
-prepared.Dispose();
-await windows.CloseAsync(inventory);
-await ui.DisposeAsync();
-```
-
-按类型清单预热时用非泛型重载，同一份列表可用于批量预载：
+`PreloadAsync<T>(token)` 和 `PreloadAsync(type, token)` 都只加载资源。将句柄保留到首次打开或场景结束。要把实例化提前到加载期间，在 UI 线程调用一次 `PrewarmInstance()`。
 
 ```csharp
-static readonly Type[] Warmup = { typeof(InventoryView), typeof(ShopView), typeof(SettingsView) };
-
-var leases = new List<UIResourceLease>();
-foreach (var nodeType in Warmup) leases.Add(await ui.PreloadAsync(nodeType, cancellationToken));
-
-// Release before a scene switch; warm up again on re-entry
-foreach (var lease in leases) lease.Dispose();
+using var inventory = await ui.PreloadAsync<InventoryView>(token);
+inventory.PrewarmInstance();
+var view = await windows.OpenAsync<InventoryView>(cancellationToken: token);
 ```
 
-两个重载语义相同：都只持有资源。预加载不创建实例、不执行生命周期，实例化与初始化仍在首次打开时发生。
+省略 `PrewarmInstance()`，首次打开时才实例化。批量处理时可以先按类型清单预加载，再分帧对选中的句柄调用同步的实例预热方法。
+
+- Unity 在未激活的层级下克隆并保持副本关闭。Godot 将隐藏的场景留在场景树外。预热无需参数，窗口不进入容器，不启动绑定、输入或转场。
+- 同一资源最多保留一份待用副本，取用前重复预热会复用它。下一次需要创建窗口时，框架把副本挂到实际容器，按本次参数正常初始化。恢复已打开或已缓存的窗口不会消耗副本。
+- 打开的窗口有自己的资源持有。释放最后一份持有时也会销毁未使用的副本。自定义加载器需要[支持实例预热](../integrations/custom-engine.md)才能使用显式预热。
 
 ## 要点
 

@@ -21,4 +21,5 @@
 | 嵌套弹窗与跨层关闭 | Modal.OpenAsync／CloseAsync／CloseToAsync |
 | 等待业务答案 | Modal.ShowDialogAsync + Dialog.Complete |
 | 准备资源而不显示 | Context.PreloadAsync |
+| 提前创建保持关闭的实例 | UIResourceLease.PrewarmInstance |
 | 按来源选择动画 | Transitions.Select(context => recipe) |

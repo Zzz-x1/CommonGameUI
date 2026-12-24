@@ -79,6 +79,21 @@ public sealed class NativeIdentityTests
         public override Task InitializeAsync(IUINode node, CancellationToken token) { Initialized = node; return Task.CompletedTask; }
         public override Task DisposeAsync(IUINode node) { Disposed = node; return Task.CompletedTask; }
     }
+    [Fact]
+    public async Task ResourceOnlyAdapterRejectsExplicitPrewarmingWithoutCreatingANode()
+    {
+        var host = new TestHost();
+        var loader = new Loader(() => new View());
+        await using var ui = new UIContext(host, loader, host);
+        ui.Register<View>("native");
+        using var lease = await ui.PreloadAsync<View>();
+
+        var error = Assert.Throws<NotSupportedException>(lease.PrewarmInstance);
+        Assert.Same(error, Assert.Single(host.Errors));
+        Assert.Empty(loader.Instances);
+        Assert.Empty(ui.Root.Children);
+    }
+
     [Fact] public async Task ReusableLifecycleReceivesBusinessOwnerForInitializationAndDisposal()
     {
         var handler = new OwnerLifecycle();

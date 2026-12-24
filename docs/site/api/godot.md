@@ -93,6 +93,7 @@ ValueTask UIElement.DisposeAsync()
 
 ## 参数要点
 
+- `lease.PrewarmInstance()` 在场景树外创建隐藏的 Control。首次挂载时先执行 `_Ready`，再进入框架初始化。
 - Create 要求 owner 已进入场景树；默认使用 UIResourceLoader 和 Host 日志。
 - 默认 `UIResourceLoader.LoadAsync` 在场景线程同步调用 `ResourceLoader.Load`，返回已完成任务；加载无法中断，完成后检查取消令牌。
 - targetPath 相对资源根；null 表示根。挂载／绑定借用 Control。

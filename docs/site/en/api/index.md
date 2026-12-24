@@ -21,4 +21,5 @@ Look up signatures/defaults by type; see the [Manual](../manual/concepts.md) for
 | Nest modals and return across layers | Modal.OpenAsync/CloseAsync/CloseToAsync |
 | Await a business answer | Modal.ShowDialogAsync + Dialog.Complete |
 | Prepare resources without displaying | Context.PreloadAsync |
+| Create an inactive instance in advance | UIResourceLease.PrewarmInstance |
 | Choose animation by source | Transitions.Select(context => recipe) |

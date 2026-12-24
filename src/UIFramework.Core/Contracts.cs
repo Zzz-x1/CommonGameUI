@@ -21,6 +21,12 @@ public interface IUIResource : IDisposable
     IUIElement Instantiate(IUIElement? mount);
 }
 
+/// <summary>Keep one inactive instance for the next Instantiate call. Dispose any unused instance with the resource.</summary>
+public interface IPrewarmableUIResource : IUIResource
+{
+    void PrewarmInstance();
+}
+
 public interface IUIHost
 {
     /// <summary>Fail explicitly if called outside the host UI thread.</summary>

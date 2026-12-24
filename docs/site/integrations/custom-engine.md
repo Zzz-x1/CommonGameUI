@@ -26,6 +26,10 @@ public interface IUIResource : IDisposable
 {
     IUIElement Instantiate(IUIElement? mount);
 }
+public interface IPrewarmableUIResource : IUIResource
+{
+    void PrewarmInstance();
+}
 public interface IUIHost
 {
     void VerifyAccess();
@@ -40,6 +44,8 @@ public interface IUILog
     void Exception(Exception exception, string context);
 }
 ```
+
+要支持 `lease.PrewarmInstance()`，资源实现 `IPrewarmableUIResource`，创建并保留一个未挂载的关闭实例。`Instantiate` 取走副本并挂到指定位置。释放资源时一并销毁未使用的副本。仅实现 `IUIResource` 仍支持纯资源预加载，显式实例预热会抛出 `NotSupportedException`。
 
 ## 接入
 

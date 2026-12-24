@@ -66,6 +66,77 @@ namespace UIFramework.Tests.Unity
             Assert.AreEqual(1, view.Disposals);
             var next = _windows.OpenAsync<NativeWindow>(); yield return Await(next); Assert.AreNotSame(view, next.Result);
         }
+        [UnityTest]
+        public IEnumerator PrewarmKeepsActivePrefabDormantUntilFirstOpen()
+        {
+            _ui.Register<NativeWindow>("Tests/Window", view => view.Configured = true);
+            var loading = _ui.PreloadAsync<NativeWindow>();
+            yield return Await(loading);
+            using var lease = loading.Result;
+            lease.PrewarmInstance();
+            lease.PrewarmInstance();
+            yield return null;
+            var clones = UnityObject.FindObjectsByType<NativeWindow>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            Assert.AreEqual(1, clones.Length);
+            var instance = clones[0];
+            Assert.IsFalse(instance.gameObject.activeSelf);
+            Assert.IsFalse(instance.gameObject.activeInHierarchy);
+            Assert.IsFalse(instance.Configured);
+            Assert.AreEqual(0, instance.AwakeCount);
+            Assert.AreEqual(0, instance.Initialized);
+            Assert.IsEmpty(_windows.Children);
+            Assert.AreEqual(0, _windows.GetRoot().childCount);
+
+            var opening = _windows.OpenAsync<NativeWindow>(playAnimation: false);
+            yield return Await(opening);
+            lease.Dispose();
+            Assert.AreSame(instance, opening.Result);
+            Assert.AreSame(_windows.GetRoot(), instance.transform.parent);
+            Assert.IsTrue(instance.gameObject.activeInHierarchy);
+            Assert.AreEqual(1, instance.AwakeCount);
+            Assert.AreEqual(1, instance.Initialized);
+            Assert.IsTrue(instance.CloseControl.transform.IsChildOf(instance.transform));
+        }
+
+        [UnityTest]
+        public IEnumerator UnopenedInactivePrefabIsDestroyedWithItsResource()
+        {
+            _ui.Register<NativeWindow>("Tests/InactiveWindow", view => view.Configured = true);
+            var loading = _ui.PreloadAsync(typeof(NativeWindow));
+            yield return Await(loading);
+            var lease = loading.Result;
+            lease.PrewarmInstance();
+            var clones = UnityObject.FindObjectsByType<NativeWindow>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            Assert.AreEqual(1, clones.Length);
+            Assert.AreEqual(0, clones[0].AwakeCount);
+            lease.Dispose();
+            yield return null;
+            Assert.IsFalse(clones[0]);
+            Assert.AreEqual(1, _loader.Releases);
+        }
+
+        [UnityTest]
+        public IEnumerator CustomPrefabResourceTransfersOnlyOneInstanceAndReleasesOnce()
+        {
+            var releases = 0;
+            var prefab = Resources.Load<GameObject>("Tests/InactiveWindow");
+            var resource = EngineUI.UIResourceLoader.FromPrefab(prefab, () => releases++);
+            resource.PrewarmInstance();
+            var clones = UnityObject.FindObjectsByType<NativeWindow>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            Assert.AreEqual(1, clones.Length);
+            Assert.IsFalse(clones[0].gameObject.activeSelf);
+            var first = (EngineUI.UIElement)resource.Instantiate(_windows.Element);
+            var second = (EngineUI.UIElement)resource.Instantiate(_windows.Element);
+            Assert.AreSame(clones[0].transform, first.Rect);
+            Assert.AreNotSame(first.Rect, second.Rect);
+            Assert.IsFalse(first.Rect.gameObject.activeSelf);
+            yield return Await(first.DisposeAsync().AsTask());
+            yield return Await(second.DisposeAsync().AsTask());
+            resource.Dispose();
+            resource.Dispose();
+            Assert.AreEqual(1, releases);
+        }
+
         [UnityTest] public IEnumerator InactivePrefabAwakeRunsBeforeFrameworkInitialization()
         {
             _ui.Register<NativeWindow>("Tests/InactiveWindow", view => view.Configured = true);

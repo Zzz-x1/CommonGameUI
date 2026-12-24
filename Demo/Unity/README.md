@@ -58,6 +58,8 @@ Unity 端未包含 Godot 的 Shader 揭开、Partner、粒子或跳过功能。�
 
 ## 资源与关闭
 
+进入登录页前，客户端先加载大厅预制体并调用 `PrewarmInstance()`。在登录页选择进入游戏，页面栈将已经创建的副本挂到页面层，完成初始化并释放预加载句柄。停留在登录页时大厅不会参与输入或播放转场。
+
 Resources/UI 保存业务 Prefab；ClientRoot 用于隔离测试。ClientSceneAuthoring 仅负责编辑器创作，UnityClient 管初始化、返回与任务观察。
 
 销毁 Canvas／EventSystem 前 await ui.DisposeAsync。自动化先等待 ClientAutomation.Shutdown，再停止播放；编辑器强制 Stop 不属于正常关闭。

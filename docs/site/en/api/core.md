@@ -326,6 +326,7 @@ Task<IUIBackdrop> IUIBackdropFactory.CreateAsync(IUIElement? mount, Func<Task> r
 Task IUIBackdrop.ShowAsync(bool playAnimation, CancellationToken token)
 Task IUIBackdrop.HideAsync(bool playAnimation, CancellationToken token)
 void IUIBackdrop.Restore(bool visible) // Also implements IUIElement.
+void UIResourceLease.PrewarmInstance()
 void UIResourceLease.Dispose()
 IReadOnlyList<Exception> UIFailure.GetSecondaryExceptions(Exception exception)
 ```
@@ -350,6 +351,10 @@ public interface IUIResourceLoader
 public interface IUIResource : IDisposable
 {
     IUIElement Instantiate(IUIElement? mount);
+}
+public interface IPrewarmableUIResource : IUIResource
+{
+    void PrewarmInstance();
 }
 public interface IUIHost
 {

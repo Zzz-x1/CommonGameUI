@@ -1,32 +1,22 @@
-# Resources and preloading
+# Resources and instance prewarming
 
-Prepare inventory before the lobby. An open window holds its own resource reference independently of the preload lease.
+Load the shop while a level loads. If cloning its prefab also takes time, prepare one inactive instance before the player opens it.
 
-## Usage
+## Choose when to create the instance
 
-Preload acquires resources without creating Nodes. Loader loads, Resource instantiates and Element represents the display.
-
-```csharp
-var prepared = await ui.PreloadAsync<InventoryView>(cancellationToken);
-var inventory = await windows.OpenAsync<InventoryView>();
-prepared.Dispose();
-await windows.CloseAsync(inventory);
-await ui.DisposeAsync();
-```
-
-Warm up a hand-written type list with the non-generic overload:
+Both `PreloadAsync<T>(token)` and `PreloadAsync(type, token)` load only the resource. Keep the lease until the first open or until the scene ends. To move cloning into the loading screen, call `PrewarmInstance()` on the UI thread.
 
 ```csharp
-static readonly Type[] Warmup = { typeof(InventoryView), typeof(ShopView), typeof(SettingsView) };
-
-var leases = new List<UIResourceLease>();
-foreach (var nodeType in Warmup) leases.Add(await ui.PreloadAsync(nodeType, cancellationToken));
-
-// Release before a scene switch; warm up again on re-entry
-foreach (var lease in leases) lease.Dispose();
+using var inventory = await ui.PreloadAsync<InventoryView>(token);
+inventory.PrewarmInstance();
+var view = await windows.OpenAsync<InventoryView>(cancellationToken: token);
 ```
 
-Both overloads mean the same thing: they hold resources only. Preloading creates no instance and runs no lifecycle, so instantiation and initialization still happen on first open.
+Skip `PrewarmInstance()` to defer instantiation to the first open. With a list of types, preload resources early and call the synchronous method on selected leases over several frames.
+
+- Unity clones the prefab under an inactive parent. Godot keeps the hidden scene outside the tree. No window is registered in the container, no arguments are needed, and no bindings, input or transitions start.
+- A shared resource keeps at most one unused instance. Repeated calls before it is taken reuse it. The next creation mounts it in the requested container and runs the usual initialization with the actual arguments. Restoring an open or cached window leaves it available.
+- An open window has its own resource reference. Releasing the last hold also destroys any unused instance. Custom loaders need [instance prewarming support](../integrations/custom-engine.md) for the explicit call.
 
 ## Key points
 

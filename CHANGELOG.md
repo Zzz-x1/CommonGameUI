@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布 / Unreleased
+
+- `PreloadAsync` 继续只加载资源。可在资源句柄上调用 `PrewarmInstance()`，提前创建一个关闭的 Unity 预制体或 Godot 场景实例，首次打开时复用。
+- `PreloadAsync` still loads resources only. Call `PrewarmInstance()` on the lease to create an inactive Unity prefab or detached Godot scene for the next open.
+
 ## [v0.1.0-beta.2](https://github.com/Zzz-x1/CommonGameUI/compare/v0.1.0-beta.1...v0.1.0-beta.2)
 
 ### 新增 / Added

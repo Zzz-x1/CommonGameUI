@@ -14,6 +14,73 @@ public class ResourceTests
     private static async Task<PanelContainerNode> Panels(UIContext ui)
     { var panels = new PanelContainerNode(); await panels.AttachAsync(ui.Root, "Windows"); return panels; }
 
+    [Fact]
+    public async Task PrewarmCreatesOneInactiveDisplayAndDefersFactoryAndArgumentsUntilOpen()
+    {
+        var host = new TestHost();
+        await using var ui = new UIContext(host, host, host);
+        var factories = 0;
+        ui.Register(() =>
+        {
+            factories++;
+            return new ArgumentView();
+        }, "window");
+        var panels = await Panels(ui);
+        using var first = await ui.PreloadAsync<ArgumentView>();
+        using var second = await ui.PreloadAsync(typeof(ArgumentView));
+        Assert.Empty(host.Loaded);
+
+        first.PrewarmInstance();
+        second.PrewarmInstance();
+        var prepared = Assert.Single(host.Loaded);
+        Assert.False(prepared.Visible);
+        Assert.False(prepared.Interactive);
+        Assert.Empty(panels.Children);
+        Assert.Equal(0, factories);
+        first.Dispose();
+
+        var window = await panels.OpenAsync<ArgumentView>("current", playAnimation: false);
+        second.Dispose();
+        Assert.Same(prepared, window.Element);
+        Assert.Equal("current", window.Parameters);
+        Assert.True(prepared.Visible);
+        Assert.Equal(1, factories);
+        Assert.Single(host.Loaded);
+        Assert.Equal(0, prepared.Disposals);
+        await panels.CloseAsync(window, playAnimation: false);
+        Assert.Equal(1, prepared.Disposals);
+    }
+
+    [Fact]
+    public async Task UnusedPrewarmIsReleasedOnceAndCannotBeResurrected()
+    {
+        var (ui, host) = Create();
+        var lease = await ui.PreloadAsync<CounterView>();
+        lease.PrewarmInstance();
+        var unused = Assert.Single(host.Loaded);
+        await ui.DisposeAsync();
+        lease.Dispose();
+
+        Assert.Equal(1, unused.Disposals);
+        Assert.Equal(1, Assert.Single(host.Resources).Disposals);
+        Assert.Throws<ObjectDisposedException>(lease.PrewarmInstance);
+        Assert.Single(host.Loaded);
+    }
+
+    [Fact]
+    public async Task FailedPrewarmReportsOriginalExceptionAndDoesNotOpenAWindow()
+    {
+        var (ui, host) = Create();
+        await using var scope = ui;
+        using var lease = await ui.PreloadAsync<CounterView>();
+        var failure = new IOException("inactive instance failed");
+        Assert.Single(host.Resources).InstantiateFailure = failure;
+        Assert.Same(failure, Assert.Throws<IOException>(lease.PrewarmInstance));
+        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.Empty(host.Loaded);
+        Assert.Empty(ui.Root.Children);
+    }
+
     [Fact] public async Task PreloadDoesNotConstructNodesOrRunLifecycle()
     {
         var host = new TestHost(); await using var ui = new UIContext(host, host, host);
