@@ -30,7 +30,12 @@ namespace StarCourt.UnityDemo.Tests
             {
                 this.GetBinder().Items(this.GetControl<ListView>("Cards"), this.ArgsSource().Items,
                     static item => item.Id, static (row, source) =>
-                        row.GetBinder().Command(row.GetRoot().GetComponent<Button>(), source.AsSource().Select));
+                    {
+                        var bind = row.GetBinder();
+                        var item = source.AsSource();
+                        bind.Text(row.GetControl<Text>("Text"), item.Text);
+                        bind.Command(row.GetRoot().GetComponent<Button>(), item.Select);
+                    });
             }
 
             protected override void OnSetArgs(ClientInventoryVm args)
@@ -258,6 +263,68 @@ namespace StarCourt.UnityDemo.Tests
             var list = page.GetControl<ListView>(path);
             Assert.That(list.TryGetItemView(id, out var row), Is.True);
             return row.GetRoot().GetComponent<Button>();
+        }
+
+        [UnityTest]
+        public IEnumerator AnimatedCatalogShowsPreparedRowsBeforeInput()
+        {
+            return Await(CheckAnimatedCatalog());
+        }
+
+        private async Task CheckAnimatedCatalog()
+        {
+            await using var ui = new UIContext(_app.UI.Host, _app.UI.Loader);
+            var panels = await ui.Root.CreateContainerAsync<PanelContainerNode>("Catalog");
+            var definition = new Window<Catalog, ClientInventoryVm>("UI/Shop", cacheMode: NodeCacheMode.KeepAlive);
+            int clicks = 0;
+            Task Select()
+            {
+                clicks++;
+                return Task.CompletedTask;
+            }
+
+            int samples = 0;
+            IUITransition Enter(int id, string expected)
+            {
+                return Transitions.Async(context =>
+                {
+                    var view = (Catalog)context.Node;
+                    var card = Card(view, "Cards", id);
+                    var title = card.transform.Find("Text").GetComponent<Text>();
+                    Assert.That(title.isActiveAndEnabled, Is.True);
+                    Assert.That(title.text, Is.EqualTo(expected));
+                    Assert.That(title.rectTransform.rect.width, Is.GreaterThan(0));
+                    Assert.That(view.IsInteractive || card.IsInteractable(), Is.False);
+                    ExecuteEvents.Execute(card.gameObject, new BaseEventData(EventSystem.current), ExecuteEvents.submitHandler);
+                    Assert.That(clicks, Is.Zero);
+                    samples++;
+                    return Task.CompletedTask;
+                });
+            }
+
+            var initial = new ClientInventoryVm();
+            initial.Items.Add(new ClientInventoryItemVm { Id = 1, Text = "Shield", Open = Select });
+            initial.Items.Add(new ClientInventoryItemVm { Id = 2, Text = "Boots", Open = Select });
+            var first = await panels.OpenAsync(definition, initial, transition: Enter(1, "Shield"));
+            var catalog = first.View;
+            Assert.That(samples, Is.EqualTo(1));
+            await panels.CloseAsync(first, transition: Transitions.None);
+            var gate = new TaskCompletionSource<int>();
+            catalog.Pending = gate.Task;
+            var next = new ClientInventoryVm();
+            var reopen = panels.OpenAsync(definition, next, transition: Enter(3, "Sword"));
+            await Frame();
+            Assert.That(samples, Is.EqualTo(1));
+            next.Items.Add(new ClientInventoryItemVm { Id = 3, Text = "Sword", Open = Select });
+            gate.SetResult(0);
+            var second = await reopen;
+            Assert.That(second.View, Is.SameAs(catalog));
+            Assert.That(samples, Is.EqualTo(2));
+            var button = Card(catalog, "Cards", 3);
+            Assert.That(button.transform.parent.GetComponentsInChildren<Button>().Length, Is.EqualTo(1));
+            Assert.That(button.IsInteractable(), Is.True);
+            ExecuteEvents.Execute(button.gameObject, new BaseEventData(EventSystem.current), ExecuteEvents.submitHandler);
+            Assert.That(clicks, Is.EqualTo(1));
         }
 
         [UnityTest]

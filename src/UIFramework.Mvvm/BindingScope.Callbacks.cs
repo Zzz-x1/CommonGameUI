@@ -140,7 +140,7 @@ internal sealed partial class BindingScope
         }
         private void OnEdit<T>(T value, Action<T> commit)
         {
-            if (!Active || Scope.Hidden || Updating) return;
+            if (!Active || !Scope.AcceptsInput || Updating) return;
             try
             {
                 Scope.Node.Context.Host.VerifyAccess();

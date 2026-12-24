@@ -119,7 +119,7 @@ public static class MvvmNotifications
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
-    internal static void Replace(Delegate[] listeners)
+    internal static void Replace(Delegate[] listeners, WindowViewBase? window = null)
     {
         bool outer = !_collecting;
         int start = _touched?.Count ?? 0;
@@ -127,8 +127,8 @@ public static class MvvmNotifications
         Exception? first = null;
         try
         {
-            foreach (Action notify in listeners)
-                try { notify(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+            foreach (Action<WindowViewBase?> notify in listeners)
+                try { notify(window); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
         }
         finally
         {

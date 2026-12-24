@@ -166,7 +166,8 @@ namespace UIFramework.Mvvm.Unity
         {
             var item = (Row)row;
             item.Ready = ready;
-            if (item.Rect) item.Rect.gameObject.SetActive(ready && item.IsVisible);
+            // The native parent reveals a prepared page before logical visibility and input commit.
+            if (item.Rect) item.Rect.gameObject.SetActive(ready);
         }
     }
 }

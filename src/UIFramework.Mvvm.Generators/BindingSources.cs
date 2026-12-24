@@ -127,7 +127,10 @@ public sealed partial class ControlAdapterGenerator
                 if (value is INamedTypeSymbol child && IsModel(child))
                 {
                     var nested = InNamespace(Namespace(child), SourceName(child));
-                    body.AppendLine($"    public {nested} @{member.Name} => new {nested}(_path.Child<{Name(child)}>({getter}));");
+                    var source = args
+                        ? $"{Qualified}ArgumentSelector.Child<{model}, {Name(child)}>(_path, static a => a.@{member.Name})"
+                        : $"_path.Child<{Name(child)}>({getter})";
+                    body.AppendLine($"    public {nested} @{member.Name} => new {nested}({source});");
                 }
                 else
                 {
@@ -135,7 +138,10 @@ public sealed partial class ControlAdapterGenerator
                         SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
                     if (!args && member is IPropertySymbol { SetMethod: { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } })
                         getter += $", static (v, value) => v.@{member.Name} = value";
-                    body.AppendLine($"    public {Qualified}PropertyRef<{owner}, {leaf}> @{member.Name} => _path.Property<{leaf}>({getter});");
+                    var source = args
+                        ? $"{Qualified}ArgumentSelector.Property<{model}, {leaf}>(_path, {getter}, static v => v.Parameters.@{member.Name})"
+                        : $"_path.Property<{leaf}>({getter})";
+                    body.AppendLine($"    public {Qualified}PropertyRef<{owner}, {leaf}> @{member.Name} => {source};");
                 }
             }
         }

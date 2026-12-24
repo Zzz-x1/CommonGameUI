@@ -19,6 +19,7 @@ internal interface IListBinding
 {
     BindingScope.TypedConnection Connection { get; set; }
     void SourceChanged();
+    Task? PrepareVisible();
     void Suspend();
     void Disconnect();
     void Scroll(bool bottom);

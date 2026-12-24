@@ -176,6 +176,7 @@ internal sealed partial class BindingScope
         protected readonly BindingScope Scope;
         protected readonly BindingUpdateTiming Timing;
         private bool _hiddenDirty;
+        protected bool NeedsRefresh => _hiddenDirty || Pending >= 0;
         protected bool Updating;
         internal readonly long Order;
         internal int Pending = -1;
@@ -222,7 +223,7 @@ internal sealed partial class BindingScope
 
         public void Show()
         {
-            if (!_hiddenDirty && Pending < 0) return;
+            if (!NeedsRefresh) return;
             CancelPending();
             Request(List == null);
         }

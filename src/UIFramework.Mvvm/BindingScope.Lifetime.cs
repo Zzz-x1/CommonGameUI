@@ -1,6 +1,6 @@
 namespace UIFramework.Mvvm;
 
-internal sealed partial class BindingScope
+internal sealed partial class BindingScope : IPagePresentation
 {
     internal interface ILifetimeBinding
     {
@@ -10,6 +10,8 @@ internal sealed partial class BindingScope
     }
 
     private bool _deferCommands;
+    private WindowViewBase? _candidate;
+    private bool _wasHidden;
 
     private bool InWindow()
     {
@@ -18,6 +20,8 @@ internal sealed partial class BindingScope
         return false;
     }
 
+    internal WindowViewBase? Candidate => _candidate ?? ListRow?.Candidate;
+    internal bool Previewing { get; private set; }
     internal bool Hidden { get; private set; }
     internal bool Dormant { get; private set; }
 
@@ -26,6 +30,68 @@ internal sealed partial class BindingScope
         // Warm pages and their children can exist for many frames before a selection commits.
         Hidden = Node is TabView || Node.Parent is { } parent &&
             MvvmExtensions.Scopes.TryGetValue(parent, out var owner) && owner.Hidden;
+    }
+
+    void IPagePresentation.Prepare(WindowViewBase? candidate)
+    {
+        _candidate = candidate;
+        Previewing = true;
+        _wasHidden = Hidden && !Dormant;
+        PrepareBindings();
+    }
+
+    private void PrepareBindings()
+    {
+        bool waking = Dormant;
+        Hidden = Dormant = false;
+        foreach (var binding in _bindings.ToArray())
+        {
+            if (binding is TypedConnection typed) typed.PreparePresentation(waking);
+            else if (binding is ILifetimeBinding connection)
+            {
+                if (waking) connection.Wake();
+                else connection.Show();
+            }
+        }
+    }
+
+    public void RefreshPending()
+    {
+        foreach (var binding in _bindings.ToArray())
+        {
+            if (binding is not PropertyConnection { Disposed: false } connection) continue;
+            if (connection.List is { } list)
+                list.Visit(static (row, _) => MvvmExtensions.Scope(row.Node).RefreshPending());
+            else if (connection.Pending >= 0)
+            {
+                connection.CancelPending();
+                connection.Refresh();
+            }
+        }
+    }
+
+    void IPagePresentation.Measure(WindowRequest request)
+    {
+        foreach (var binding in _bindings.ToArray())
+            if (binding is TypedConnection { List: { } list } && list.PrepareVisible() is { } ready)
+                request.WaitForRows(ready);
+    }
+
+    void IPagePresentation.Finish(bool published)
+    {
+        bool discard = !_wasHidden || _candidate != null;
+        _candidate = null;
+        Previewing = false;
+        if (published || _dispose != null) return;
+        // A canceled return keeps the hidden page and its rows subscribed.
+        // Opening with new arguments must also drop the candidate's owners.
+        Node.NotifyPresentation(dormant: discard, subtree: true);
+        if (discard && _wasHidden) Node.NotifyPresentation(subtree: true);
+    }
+
+    internal void PrepareRow()
+    {
+        if (Dormant || Hidden) PrepareBindings();
     }
 
     internal void Present(bool dormant, ref Exception? first)

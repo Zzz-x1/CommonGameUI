@@ -8,6 +8,7 @@ internal interface IListRow
 {
     bool Assigning { get; }
     bool HasItem { get; }
+    WindowViewBase? Candidate { get; }
     bool CanInteract { get; }
 }
 
@@ -25,7 +26,8 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         internal float X, Y, Width, Height;
         public bool Assigning { get; set; }
         public bool HasItem => Item != null;
-        public bool CanInteract => Ready && !Invalid && owner.Available && !owner._sourceDirty;
+        public WindowViewBase? Candidate => owner._scope.Candidate;
+        public bool CanInteract => Ready && !Invalid && owner.Available && !owner._scope.Previewing && !owner._sourceDirty;
     }
 
     private sealed class Seek(TKey key)
@@ -48,6 +50,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private NotifyCollectionChangedEventHandler? _changed;
     private ListRange _range;
     private float _size, _offset;
+    private int _remainingBudget;
     private Seek? _seek;
     private bool? _end;
     private bool _dirty, _sourceDirty = true;
@@ -139,12 +142,12 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         }
         catch (Exception error)
         {
-            Finish(false, error);
-            throw;
+            FinishSeek(false, error);
+            if (!FinishInitial(error)) throw;
         }
     }
 
-    private void Reconcile()
+    private void Reconcile(bool afterLayout = false)
     {
         var layout = _view.Layout;
         float size = _view.ViewportSize;
@@ -176,6 +179,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
                 }
             }
         }
+        int budget = afterLayout ? _remainingBudget : layout.Budget;
         _range = layout.Range(_index.Count, offset, size);
         if (_view.Offset != _range.Offset) _view.Offset = _range.Offset;
         _offset = _view.Offset;
@@ -192,11 +196,11 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             Recycle(row);
         _remove.Clear();
 
-        int budget = layout.Budget;
         bool visible = Fill(layout, _range.First, _range.End, ref budget);
         bool before = Buffer(layout, _range.Start, _range.First, ref budget);
         bool after = Buffer(layout, _range.End, _range.Limit, ref budget);
         if (!Available) return;
+        _remainingBudget = budget;
         if (!visible || !before || !after) Connection.InvalidateList();
         CheckReady();
     }
@@ -238,6 +242,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             {
                 Place(row, layout, i);
                 if (!row.Ready) Assign(row);
+                else if (_scope.Previewing) MvvmExtensions.Scope(row.Node.Node).PrepareRow();
             }
             catch (Exception error)
             {
@@ -269,7 +274,10 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         }
         if (!creation.IsCompleted)
         {
-            _scope.Observe(CompleteAsync(row, creation, cancel));
+            // Rollback can dispose the window before a canceled native load returns.
+            var completion = CompleteAsync(row, creation, cancel);
+            if (_scope.Previewing) _scope.Node.Context.GetMvvm().Observe(completion);
+            else _scope.Observe(completion);
             return;
         }
         try { Initialize(row, creation.GetAwaiter().GetResult()); }
@@ -303,15 +311,18 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         {
             if (!cancel.IsCancellationRequested)
             {
+                bool awaited = false;
                 // A replacement may already own the same key before the next list flush.
                 if (!row.Invalid && !_sourceDirty && _index.TryFind(row.Key, out int index) &&
                     ReferenceEquals(_index[index], row.Item))
                 {
                     if (_seek != null && EqualityComparer<TKey>.Default.Equals(_seek.Key, row.Key))
                         FinishSeek(false, error);
-                    if (index >= _range.First && index < _range.End) FinishInitial(error);
+                    if (index >= _range.First && index < _range.End)
+                        awaited = FinishInitial(error);
                 }
                 Discard(row, error);
+                if (awaited) return;
             }
             throw;
         }
@@ -344,6 +355,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         try { row.Source.Value = row.Item; }
         finally { row.Assigning = false; }
         if (!Available || row.Invalid) return;
+        if (_scope.Previewing) MvvmExtensions.Scope(row.Node!.Node).PrepareRow();
         _view.SetReady(row.Node!, true);
         row.Ready = true;
     }
@@ -393,13 +405,25 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         catch (Exception error) when (original != null) { UIFailure.AddSecondary(original, error); }
     }
 
-    private void CheckReady()
+    public Task? PrepareVisible()
     {
-        if (!Available || _dirty || _sourceDirty) return;
+        if (!Available) return null;
+        // Layout may give a formerly zero-sized viewport its first visible rows.
+        // An unchanged viewport keeps its remaining work on the next frame's budget.
+        if (!_dirty && !_sourceDirty && (_view.Offset != _offset || _view.ViewportSize != _size))
+            Reconcile(afterLayout: true);
+        if (CheckReady()) return null;
+        return (_initial ??= new()).Task;
+    }
+
+    private bool CheckReady()
+    {
+        if (!Available) return true;
+        if (_dirty || _sourceDirty) return false;
         if (_view.Offset != _offset || _view.ViewportSize != _size)
         {
             Connection.InvalidateList();
-            return;
+            return false;
         }
         if (_seek is { Positioned: true } seek && _index.TryFind(seek.Key, out int target) &&
             target >= _range.First && target < _range.End && Find(seek.Key, out _, out _)) FinishSeek(true);
@@ -411,11 +435,12 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             break;
         }
         if (!waiting) FinishInitial(null);
-        else if (_initial == null && _scope.Node.State == NodeState.Initializing)
+        else if (_initial == null && !_scope.Previewing && _scope.Node.State == NodeState.Initializing)
         {
             _initial = new();
             _scope.ObserveCollection(_initial.Task);
         }
+        return !waiting;
     }
 
     public bool Find(TKey key, out IUINode node, out long version)
@@ -473,18 +498,16 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         else seek.Result.TrySetException(failure);
     }
 
-    private void FinishInitial(Exception? error)
+    // Only the preview request owns its failure. Regular rows report via the MVVM runtime.
+    private bool FinishInitial(Exception? error)
     {
         var initial = _initial;
+        if (initial == null) return false;
         _initial = null;
-        if (error == null) initial?.TrySetResult(true);
-        else initial?.TrySetException(error);
-    }
-
-    private void Finish(bool ready, Exception? error)
-    {
-        FinishSeek(ready, error);
-        FinishInitial(error);
+        bool preview = _scope.Previewing;
+        if (error == null) initial.TrySetResult(true);
+        else initial.TrySetException(error);
+        return preview;
     }
 
     public void Suspend()
@@ -495,7 +518,8 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _extent = float.NaN;
         _sourceDirty = true;
         _end = null;
-        Finish(false, null);
+        FinishSeek(false);
+        FinishInitial(null);
         _remove.Clear();
         foreach (var row in _active.Values)
             _remove.Add(row);

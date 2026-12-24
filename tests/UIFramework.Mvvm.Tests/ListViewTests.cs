@@ -50,6 +50,7 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         public float Extent;
         internal int Created, Setup, Failures;
         internal Queue<TaskCompletionSource<bool>> Gates = new();
+        internal Task<IUINode>? PendingRow;
         internal bool Inputs;
         internal readonly IOException Error = new("card");
 
@@ -61,6 +62,7 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         public async Task<IUINode> CreateRowAsync(IUINode owner, CancellationToken token)
         {
             int id = ++Created;
+            if (PendingRow != null) return await PendingRow;
             if (Gates.Count > 0) await Gates.Dequeue().Task;
             if (Failures > 0)
             {

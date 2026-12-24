@@ -192,6 +192,24 @@ internal sealed partial class WindowRequest
     {
         _wake = wake;
         Check(token);
+        if (_recipe == null)
+        {
+            if (!PrepareWindow(token)) return false;
+            _recipe = Choose();
+            if (_recipe == null || _recipe is InstantTransition) return true;
+            if (Next is { IsVisible: false } && Owner.IsVisible)
+                PreparePresentation(Next, _configured && _withArgs ? View : null);
+        }
+        else
+        {
+            // A visible-row receipt can arrive before the next normal binding flush.
+            foreach (var presentation in _presentations!) presentation.RefreshPending();
+        }
+        return MeasurePresentation(token);
+    }
+
+    private bool PrepareWindow(CancellationToken token)
+    {
         if (Owner is EmbeddedTabs tabs) return AdvanceTab(tabs, token);
         if (Action == WindowAction.Restore)
         {
@@ -334,6 +352,7 @@ internal sealed partial class WindowRequest
     internal void NotifyArguments()
     {
         if (_configured && (NewOpening || _withArgs)) View!.NotifyArguments();
+        FinishPresentation(true);
     }
 
     internal void NotifyClose()
@@ -386,6 +405,7 @@ internal sealed partial class WindowRequest
         Dependencies = null;
         _wake = default;
         _apply = null;
+        if (!published) FinishPresentation(false);
         if (!published && _configured) View!.FinishArgs(false);
         if (!published && NewOpening) View!.End(false);
         if (!published && NewOpening) Opening!.Detach();

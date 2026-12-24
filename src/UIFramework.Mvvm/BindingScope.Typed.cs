@@ -4,24 +4,24 @@ namespace UIFramework.Mvvm;
 
 public sealed partial class MvvmRuntime
 {
-    private sealed class ArgumentWatch
+    private sealed class ArgumentWatch(WindowViewBase window)
     {
-        internal Action? Listeners;
+        internal Action<WindowViewBase?>? Listeners;
         internal Delegate[]? Snapshot;
 
         internal void Replace()
         {
-            if (Listeners != null) MvvmNotifications.Replace(Snapshot ??= Listeners.GetInvocationList());
+            if (Listeners != null) MvvmNotifications.Replace(Snapshot ??= Listeners.GetInvocationList(), window);
         }
     }
 
     private readonly Dictionary<WindowViewBase, ArgumentWatch> _arguments = new(ReferenceComparer.Instance);
 
-    internal void WatchArguments(WindowViewBase window, Action replace)
+    internal void WatchArguments(WindowViewBase window, Action<WindowViewBase?> replace)
     {
         if (!_arguments.TryGetValue(window, out var watch))
         {
-            watch = new ArgumentWatch();
+            watch = new ArgumentWatch(window);
             _arguments.Add(window, watch);
             window.ArgumentsCommitted += watch.Replace;
         }
@@ -29,7 +29,7 @@ public sealed partial class MvvmRuntime
         watch.Snapshot = null;
     }
 
-    internal void UnwatchArguments(WindowViewBase window, Action replace)
+    internal void UnwatchArguments(WindowViewBase window, Action<WindowViewBase?> replace)
     {
         var watch = _arguments[window];
         watch.Listeners -= replace;
@@ -67,6 +67,7 @@ internal sealed partial class BindingScope
         private WindowViewBase? _opening;
         private bool _rendered;
         private bool _ready;
+        internal WindowViewBase? Candidate => Scope.Candidate;
         internal bool Ready
         {
             get => _ready && Active;
@@ -87,7 +88,8 @@ internal sealed partial class BindingScope
         internal void Start()
         {
             ValidateTiming();
-            if (Scope.Node is WindowViewBase { State: NodeState.Initializing } window)
+            if (Scope.Node is WindowViewBase window &&
+                (window.State == NodeState.Initializing || window.Preparing?.NewOpening == true))
             {
                 _opening = window;
                 window.ArgumentsCommitted += StartAfterOpen;
@@ -96,13 +98,28 @@ internal sealed partial class BindingScope
             StartAfterOpen();
         }
 
+        internal void PreparePresentation(bool waking)
+        {
+            if (Disposed || !waking && _rendered && Candidate == null && !NeedsRefresh && List == null) return;
+            CancelPending();
+            StopWaitingForOpen();
+            Resume();
+            Refresh();
+        }
+
+        private void StopWaitingForOpen()
+        {
+            if (_opening == null) return;
+            _opening.ArgumentsCommitted -= StartAfterOpen;
+            _opening = null;
+        }
+
         private void StartAfterOpen()
         {
             if (Disposed) return;
             if (_opening != null)
             {
-                _opening.ArgumentsCommitted -= StartAfterOpen;
-                _opening = null;
+                StopWaitingForOpen();
                 // Native attachment mutates the tree. Wait until publication has finished.
                 if (List != null)
                 {
@@ -175,11 +192,18 @@ internal sealed partial class BindingScope
             else Request(!_rendered || Timing == BindingUpdateTiming.Immediate);
         }
 
+        private void ReplaceRoot(WindowViewBase? window)
+        {
+            // Only this page has already drawn its own delivery. Other windows
+            // and replaceable VM sources still invalidate it normally.
+            if (window == null || !ReferenceEquals(window, Candidate)) Replace();
+        }
+
         internal void WatchRoot(IReplaceableSource root, bool available)
         {
             Ready &= available;
             if (Tracks(root)) return;
-            root.Changed += Replace;
+            root.Changed += ReplaceRoot;
             _roots.Add(root);
         }
 
@@ -194,9 +218,10 @@ internal sealed partial class BindingScope
         {
             if (!Tracks(window))
             {
-                Scope._runtime.WatchArguments(window, _replace);
+                Scope._runtime.WatchArguments(window, ReplaceRoot);
                 _roots.Add(window);
             }
+            if (ReferenceEquals(window, Candidate)) return true;
             if (!window.HasCommittedArguments) Ready = false;
             return window.HasCommittedArguments;
         }
@@ -288,15 +313,14 @@ internal sealed partial class BindingScope
 
         protected override void Suspend()
         {
-            if (_opening != null) _opening.ArgumentsCommitted -= StartAfterOpen;
-            _opening = null;
+            StopWaitingForOpen();
             _commandOwner = null;
             _rendered = false;
             Ready = false;
             foreach (var root in _roots)
             {
-                if (root is WindowViewBase window) Scope._runtime.UnwatchArguments(window, _replace);
-                else ((IReplaceableSource)root).Changed -= Replace;
+                if (root is WindowViewBase window) Scope._runtime.UnwatchArguments(window, ReplaceRoot);
+                else ((IReplaceableSource)root).Changed -= ReplaceRoot;
             }
             _roots.Clear();
             Exception? first = null;
@@ -329,7 +353,8 @@ internal sealed partial class BindingScope
     }
 
     internal IListRow? ListRow { get; set; }
-    internal bool AcceptsInput => !Hidden && (ListRow == null || ListRow.CanInteract);
+    internal bool AcceptsInput => !Previewing && !Hidden && (Node is not PageView || Node.CommittedVisible) &&
+        (ListRow == null || ListRow.CanInteract);
 
     internal IDisposable Connect(string[] names, BindingUpdateTiming timing, Action<TypedConnection> apply,
         ICommandTarget? command = null, IListBinding? list = null)

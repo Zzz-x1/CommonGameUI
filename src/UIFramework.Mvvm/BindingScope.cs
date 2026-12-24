@@ -213,7 +213,12 @@ internal sealed partial class BindingScope : IAsyncDisposable
     public IDisposable Command(string path, ICommandTarget target, object? parameter) => Own(new CommandBinding(this, path, target, parameter));
     public IDisposable Command(string path, ICommandTarget target, CommandBindingOptions options) => Own(new CommandBinding(this, path, target, options));
     public IDisposable Collection(string path, ICollectionTarget target, bool oneTime) => Own(new CollectionBinding(this, path, target, oneTime));
-    private T Own<T>(T binding) where T : IDisposable { _bindings.Add(binding); return binding; }
+    private T Own<T>(T binding) where T : IDisposable
+    {
+        if (Node is PageView page) page.OpeningBindings = this;
+        _bindings.Add(binding);
+        return binding;
+    }
     internal void Observe(Task task)
     {
         if (_tasks.Add(task)) _runtime.Observe(task, this);
@@ -499,7 +504,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
         }
         private void WriteCurrent()
         {
-            if (!Active || Updating || Scope.Hidden) return;
+            if (!Active || Updating || !Scope.AcceptsInput) return;
             Scope.Node.Context.Host.VerifyAccess();
             Scope._runtime.EnterInput();
             Updating = true;
@@ -613,7 +618,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
         }
         private void Invoke()
         {
-            if (!Active || Scope.Hidden) return;
+            if (!Active || !Scope.AcceptsInput) return;
             try
             {
                 var (vm, member) = _path.Resolve();

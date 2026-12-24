@@ -14,7 +14,8 @@ public partial class ListView : ScrollContainer, IListViewport
         internal void SetReady(bool ready)
         {
             _ready = ready;
-            if (State == NodeState.Ready) control.Visible = ready && IsVisible;
+            // The native parent reveals a prepared page before logical visibility and input commit.
+            if (State == NodeState.Ready) control.Visible = ready;
         }
 
         protected override void OnApplyState()
