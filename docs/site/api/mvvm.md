@@ -6,7 +6,9 @@
 
 ## 生成的绑定成员
 
-`WindowView<TArgs>` 只公开 `Parameters` 一个参数属性，准备期间可见本次候选值。要跟随成功交付的参数，请绑定 `this.ArgsSource()`。整批窗口发布后，标量和嵌套 VM 路径一起切换。
+`WindowView<TArgs>` 只公开 `Parameters` 一个参数属性，准备期间可见本次候选值。播放入场动画前，进入页、选中的子页及其行绑定通过 `this.ArgsSource()` 读取本次参数。外部绑定和可见窗口的原位更新在整批提交后切换新的标量及嵌套 VM。命令和双向输入在入场期间保持禁用。
+
+升级时一并更新 Core、MVVM 和生成器，重新编译定义结构体参数来源的程序集。生成代码通过隐藏的 `ArgumentSelector` 选择参数。普通 `SourcePath<T>.Child` 和 `Property` 的签名不变。
 
 `Binder.Apply(target, source1, …, handler, timing)` 接收一至三个 `PropertyRef<TOwner, TValue>`。处理函数依次接收目标和强类型值。默认在 `EndOfFrame` 合并刷新，`Immediate` 同步处理。提前释放返回的句柄可解除监听。`Binder.Command(target, command, parameter)` 接受 `ICommandTarget` 和生成的 `CommandRef<TVm>`。引擎扩展 `Text`、`Visible` 和 `Value` 转发到 Apply。参见[强类型报价](../manual/mvvm.md)。
 

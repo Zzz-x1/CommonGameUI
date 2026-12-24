@@ -4,7 +4,7 @@ MVVM is optional. Keep currency, settings and inventory data in a VM and update 
 
 ## Typed price display
 
-Pass the player and price when opening the shop. The view updates affordability when the window commits and when the balance or price changes. Install MVVM as described below and import `UIFramework` and `UIFramework.Mvvm`.
+Pass the player and price when opening the shop. Show whether the player can buy the item from the first frame of the opening animation. The view updates when the balance or price changes. Install MVVM as described below and import `UIFramework` and `UIFramework.Mvvm`.
 ```csharp
 [ViewModel]
 public class WalletVm
@@ -39,7 +39,9 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 Top-level `partial` windows get a generated `Bind` property. Other views use `this.GetBinder()`. Use `player.AsSource()` for a fixed player or call `AsSource()` on a `new BindingSource<WalletVm>()` and set its `Value` for the first display. A window receiving a VM directly uses `this.ArgsSource().Gold`. The provider owns the VM.
 
-Plain argument structs need no attributes. Each successful replacement invalidates every argument binding on that window once, even for equal values. During preparation, `Parameters` exposes the candidate to the view. Bindings through `ArgsSource()` keep reading the last successful values. Cancellation or failure restores `Parameters` without switching bindings. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
+Plain argument structs need no attributes. Read this delivery through `Parameters` in `OnSetArgs` and `OnOpen`. Once asynchronous preparation finishes, the entering page uses `ArgsSource()` to draw the new values before layout and playback. A cached detail page switching from a shield to a sword shows the sword on the first frame. Commit skips a repeat draw for that delivery.
+
+Bindings on other pages see the new arguments only after the entire batch commits. The same rule applies to an in-place update of a visible Panel. Each successful replacement refreshes its argument bindings once, even for equal values. Failure or cancellation restores `Parameters` and discards the prepared display. Display callbacks can run before commit. Use `OnEntered` for work that requires a successful entry. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
 
 ## Editing a price range
 
@@ -204,7 +206,7 @@ var player = ui.GetGlobalViewModel<PlayerVm>("Player");
 this.SetViewModel("Player", player);
 ```
 
-The last line borrows the reference; the Runtime still owns the shared clone. Original assets provide initial values and remain unchanged. Fully hidden views track changes and catch up on show. Visible modal backgrounds continue updating. KeepAlive retains VMs and binding definitions, detaches listeners and input, and reads committed values on reopen; disposal detaches bindings and releases private VMs. See [closed-instance caching](resources.md#closed-instance-caching).
+The last line borrows the reference; the Runtime still owns the shared clone. Original assets provide initial values and remain unchanged. Fully hidden views track changes and catch up on show. Visible modal backgrounds continue updating. KeepAlive retains VMs and binding definitions, detaches listeners and input, and renders the new delivery on reopen; disposal detaches bindings and releases private VMs. See [closed-instance caching](resources.md#closed-instance-caching).
 
 To share asset clones across contexts, call `second.ShareMvvm(first)` before creating nodes. The last Context automatically releases their Runtime. No Runtime construction, initialization or disposal is required.
 
@@ -323,6 +325,8 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
     bind.Command(row.GetRoot().GetComponent<Button>(), item.Select);
 }
 ```
+
+With an opening animation, the framework checks the viewport again after layout and waits only for visible rows. Buffer rows can still be loading. A collapsed viewport adds no wait. Without a transition, typed windows attach rows at the pre-draw flush after commit. Asynchronous rows may still be loading when the open operation completes.
 
 Each physical row runs SetupItem once. Keep the bindings on the supplied source so reuse switches the command and text together. Unity's inventory and shop give Select different actions. Godot's inventory uses Label, TextureRect and a root Button. Its shop keeps the named controls used by its animation tracks.
 

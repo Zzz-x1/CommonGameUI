@@ -37,6 +37,8 @@ await pages.PopAsync();
 
 The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. Use `UIFramework.Transitions.None` to skip playback. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination. A single closing effect plays on the departing page. A group can animate both endpoints. A configured `shared` segment runs with the actual `context.Source` and `context.Target`. Either can be null. Use `context.Entering` to choose the direction. If the item is gone, let the project skip drawing and cleaning up that icon, or select `Transitions.None` for that segment. Omit `shared` when no icon effect is needed. Tab effects can read declaration order through `context.SourceIndex` and `context.TargetIndex`.
 
+At the first sample of an opening animation, the incoming window has applied asynchronous results, refreshed its bindings and prepared layout. Visible `ListView` rows are ready to read. Input is still protected. The current window and external argument bindings have yet to switch. Failure or cancellation discards the prepared display. Clean up any animation objects your project created.
+
 ### Share a custom effect
 
 Two cards in one UIContext can share a single `TransitionSystem<TState, TArgs>`. Bind a settings struct implementing `ITransitionTiming` with `slide.WithArgs(settings)` and reuse that effect. Duration is in seconds. Each playback has its own state.

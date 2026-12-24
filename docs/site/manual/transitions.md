@@ -37,6 +37,8 @@ await pages.PopAsync();
 
 本次覆盖优先，其次是目标 View 的 `Transition`，最后是容器的 `DefaultTransition`。用 `UIFramework.Transitions.None` 显式跳过。打开成功后，直接返回同一次打开的来源时沿用原组合，可用本次返回参数覆盖。跨层返回时按实际目标页重新选择。单个关闭效果作用于离开的页面，组中的两端各自作用于对应页面。配置了 `shared` 就会执行该段。`context.Source` 与 `context.Target` 表示实际两端，任一端都可能为空。使用 `context.Entering` 区分方向。若物品已移除，项目可以跳过该图标的绘制和恢复，或为该段选择 `Transitions.None`。不需要图标效果时省略 `shared`。Tab 动画可读 `context.SourceIndex` 和 `context.TargetIndex` 获取声明顺序。
 
+入场动画第一次采样时，新窗口已应用异步准备结果，刷新绑定并完成布局。使用 `ListView` 时可读取已就绪的可见行。此时输入仍受保护，当前窗口和窗口外的参数绑定尚未切换。取消或失败会撤回入场显示，项目仍负责清理自己创建的动画对象。
+
 ### 共用一个自定义效果
 
 同一 UIContext 中，两张卡可共享同一个 `TransitionSystem<TState, TArgs>`。配置时调用 `slide.WithArgs(settings)` 并复用返回的效果。参数为实现 `ITransitionTiming` 的结构体，时长单位为秒。系统为每次播放保存独立状态。

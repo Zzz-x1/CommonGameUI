@@ -6,7 +6,9 @@ Projects do not construct, enable or dispose a Runtime. Core invokes the module 
 
 ## Generated binding members
 
-`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Use `this.ArgsSource()` for bindings that follow successful deliveries. Scalar fields and nested VMs switch together after the entire batch publishes.
+`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. Commands and two-way input stay disabled during entry.
+
+Update Core, MVVM and the generator together. Recompile assemblies that define generated sources for argument structs. Generated code uses the hidden `ArgumentSelector` helper. The regular `SourcePath<T>.Child` and `Property` signatures are unchanged.
 
 `Binder.Apply(target, source1, …, handler, timing)` accepts one to three `PropertyRef<TOwner, TValue>` inputs. The handler receives the target followed by typed values. The default is `EndOfFrame`. Use `Immediate` for synchronous updates. Dispose the returned handle to disconnect early. `Binder.Command(target, command, parameter)` uses an `ICommandTarget` and a generated `CommandRef<TVm>`. Engine extensions `Text`, `Visible` and `Value` forward to Apply. See [typed price display](../manual/mvvm.md).
 

@@ -4,7 +4,7 @@ MVVM 是可选模块。它把金币、设置、背包等界面数据放在 VM �
 
 ## 强类型报价
 
-打开商店时传入玩家和价格。窗口提交后显示购买资格，余额或报价变化时自动重算。安装下文的 MVVM 模块后导入 `UIFramework` 和 `UIFramework.Mvvm`。
+打开商店时传入玩家和价格。让玩家从入场动画第一帧就看到购买资格。余额或报价变化时自动重算。安装下文的 MVVM 模块后导入 `UIFramework` 和 `UIFramework.Mvvm`。
 ```csharp
 [ViewModel]
 public class WalletVm
@@ -39,7 +39,9 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 在顶层 `partial` 窗口中可用生成的 `Bind`。其他 View 使用 `this.GetBinder()`。固定玩家用 `player.AsSource()`，业务选择用 `new BindingSource<WalletVm>()` 的 `AsSource()`，设置 `Value` 后首次显示。直接接收 VM 的窗口使用 `this.ArgsSource().Gold`。VM 由提供者释放。
 
-结构体参数无需标记。每次成功换参让本窗口所有参数绑定各刷新一次，即使值相同。准备期间，窗口通过 `Parameters` 读取候选参数，`ArgsSource()` 绑定仍使用上次成功提交的值。取消或失败会恢复 `Parameters`，绑定保持不变。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
+结构体参数无需标记。在 `OnSetArgs` 和 `OnOpen` 中通过 `Parameters` 读取本次参数。异步准备完成后，即将入场的页面通过 `ArgsSource()` 显示新值，再布局、播放动画。缓存的详情页从盾牌换成剑，第一帧就显示剑。提交时不会为这次交付再画一次。
+
+其他页面观察这个窗口时，整批提交后才看到新参数。原位更新可见 Panel 也遵守这条规则，每次成功换参只刷新一次相关绑定，即使值相同。取消或失败会还原 `Parameters` 并丢弃本次入场显示。显示回调可能在提交前执行，请在 `OnEntered` 中处理需要成功进入的业务。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
 
 ## 编辑价格区间
 
@@ -204,7 +206,7 @@ var player = ui.GetGlobalViewModel<PlayerVm>("Player");
 this.SetViewModel("Player", player);
 ```
 
-最后一行提供的是借用引用；共享克隆仍由 Runtime 持有。原始资产用于初始值，运行时不修改它。完全隐藏时只记录变化，重新显示前补齐。仍可见的模态背景照常刷新。KeepAlive 缓存保留 VM 和绑定定义，停用输入并解除监听，重开读取本次提交值；销毁解除绑定并释放独立 VM。见[关闭后缓存](resources.md#关闭后缓存)。
+最后一行提供的是借用引用；共享克隆仍由 Runtime 持有。原始资产用于初始值，运行时不修改它。完全隐藏时只记录变化，重新显示前补齐。仍可见的模态背景照常刷新。KeepAlive 缓存保留 VM 和绑定定义，停用输入并解除监听，重开按本次参数恢复显示；销毁解除绑定并释放独立 VM。见[关闭后缓存](resources.md#关闭后缓存)。
 
 多个 Context 需要共享资产克隆时，在创建节点前调用 `second.ShareMvvm(first)`。最后一个 Context 关闭时自动释放共享 Runtime；无需创建、初始化或释放 Runtime。
 
@@ -323,6 +325,8 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
     bind.Command(row.GetRoot().GetComponent<Button>(), item.Select);
 }
 ```
+
+有入场动画时，框架会在布局后复核视口，只等待可见行。缓冲区仍在加载或视口高度为零时，都不会额外等待。没有转场时，强类型窗口在提交后的绘制前刷新中挂接行，打开操作完成时异步行可能还未就绪。
 
 每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 背包与商店给 Select 提供不同的业务动作。Godot 背包用 Label、TextureRect 和根按钮，商店保留动画轨道依赖的具名控件。
 
