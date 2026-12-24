@@ -131,8 +131,21 @@ namespace UIFramework.Mvvm.Unity
             var row = new Row(rect);
             try
             {
-                await row.AttachAsync(owner, name + "_" + _created++, new UIElement(host, rect, owned: true),
-                    token, initiallyVisible: true);
+                var element = new UIElement(host, rect, owned: true);
+                var local = rect.GetComponent<CanvasGroup>();
+                bool interactive = local.interactable;
+                bool raycasts = local.blocksRaycasts;
+                await row.AttachAsync(owner, name + "_" + _created++, element, token, initiallyVisible: true);
+
+                // In-place argument preparation locks and unlocks only the window's group.
+                // Keep that lock inherited. Do not restore ignoreParentGroups while locked.
+                if (!owner.IsInteractive && owner.Element is UIElement parent && rect.IsChildOf(parent.Rect) &&
+                    parent.Rect.TryGetComponent<CanvasGroup>(out var gate) && gate.enabled &&
+                    !gate.interactable && !gate.blocksRaycasts)
+                {
+                    local.interactable = interactive;
+                    local.blocksRaycasts = raycasts;
+                }
                 return row;
             }
             catch

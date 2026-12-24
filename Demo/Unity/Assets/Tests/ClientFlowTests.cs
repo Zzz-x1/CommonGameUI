@@ -22,6 +22,23 @@ namespace StarCourt.UnityDemo.Tests
 {
     public sealed class ClientFlowTests
     {
+        private sealed class Catalog : WindowView<ClientInventoryVm>
+        {
+            internal Task<int> Pending;
+
+            protected override void OnCreate()
+            {
+                this.GetBinder().Items(this.GetControl<ListView>("Cards"), this.ArgsSource().Items,
+                    static item => item.Id, static (row, source) =>
+                        row.GetBinder().Command(row.GetRoot().GetComponent<Button>(), source.AsSource().Select));
+            }
+
+            protected override void OnSetArgs(ClientInventoryVm args)
+            {
+                if (Pending != null) Prepare(_ => Pending, _ => { });
+            }
+        }
+
         private GameObject _root;
         private UnityClient _app;
         private string _save;
@@ -231,6 +248,66 @@ namespace StarCourt.UnityDemo.Tests
             var list = page.GetControl<ListView>(path);
             Assert.That(list.TryGetItemView(id, out var row), Is.True);
             return row.GetRoot().GetComponent<Button>();
+        }
+
+        [UnityTest]
+        public IEnumerator RowsCreatedWhilePanelPreparesRespectLocalAndParentInput()
+        {
+            return Await(CheckProtectedRows());
+        }
+
+        private async Task CheckProtectedRows()
+        {
+            await using var ui = new UIContext(_app.UI.Host, _app.UI.Loader);
+            var panels = await ui.Root.CreateContainerAsync<PanelContainerNode>("Catalog");
+            var definition = new Window<Catalog, ClientInventoryVm>("UI/Shop");
+            var vm = new ClientInventoryVm();
+            var view = (await panels.OpenAsync(definition, vm)).View;
+            await Frame();
+            var list = view.GetControl<ListView>("Cards");
+            var gate = new TaskCompletionSource<int>();
+            view.Pending = gate.Task;
+            var update = panels.OpenAsync(definition, vm);
+            await Frame();
+            Assert.That(update.IsCompleted, Is.False);
+            Assert.That(view.IsInteractive, Is.False);
+
+            int clicks = 0;
+            vm.Items.Add(new ClientInventoryItemVm { Id = 1, Open = () =>
+            {
+                clicks++;
+                return Task.CompletedTask;
+            } });
+            ui.GetMvvm().FlushBindings();
+            var button = Card(view, "Cards", 1);
+            Assert.That(button.IsInteractable(), Is.False);
+            var template = UnityEngine.Object.Instantiate(list.RowPrefab);
+            try
+            {
+                template.gameObject.SetActive(false);
+                var gateOnCard = template.gameObject.AddComponent<CanvasGroup>();
+                gateOnCard.interactable = false;
+                gateOnCard.blocksRaycasts = false;
+                list.RowPrefab = template;
+                vm.Items.Add(new ClientInventoryItemVm { Id = 2 });
+                ui.GetMvvm().FlushBindings();
+                var disabled = Card(view, "Cards", 2);
+                gate.SetResult(0);
+                await update;
+                await Frame();
+                Assert.That(view.IsInteractive, Is.True);
+                Assert.That(button.IsInteractable(), Is.True);
+                Assert.That(button.GetComponent<CanvasGroup>().blocksRaycasts, Is.True);
+                Assert.That(disabled.IsInteractable(), Is.False);
+                Assert.That(disabled.GetComponent<CanvasGroup>().blocksRaycasts, Is.False);
+                await Click(button);
+                Assert.That(clicks, Is.EqualTo(1));
+            }
+            finally
+            {
+                gate.TrySetResult(0);
+                UnityEngine.Object.Destroy(template.gameObject);
+            }
         }
 
         [UnityTest]
