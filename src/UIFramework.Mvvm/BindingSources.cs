@@ -47,6 +47,17 @@ public sealed class BindingSource<TVm> : IReplaceableSource where TVm : class
     }
 }
 
+/// <summary>Projects struct members for generated window bindings at read time.</summary>
+[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+public static class ArgumentSelector
+{
+    public static TValue Read<TArgs, TValue>(WindowView<TArgs> view, Func<TArgs, TValue> select)
+        where TArgs : struct
+    {
+        return select(view.CommittedParameters);
+    }
+}
+
 /// <summary>Generated paths resolve owners only when a binding reads its inputs.</summary>
 public readonly struct SourcePath<T> where T : class
 {

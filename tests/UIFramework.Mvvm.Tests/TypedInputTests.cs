@@ -194,6 +194,39 @@ public sealed class TypedInputTests : IUIResourceLoader
     }
 
     [Fact]
+    public async Task TwoWayEditsFollowPublishedArgumentsWhileReplacementPrepares()
+    {
+        var host = new ManualHost();
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(ui.Root, "Shop");
+        var offer = new Window<OfferView, OfferArgs>("Offer");
+        var old = new PlayerVm { Gold = 3 };
+        var next = new PlayerVm { Gold = 7 };
+        var open = panel.OpenAsync(offer, new OfferArgs(old, next, 1));
+        host.Tick();
+        var view = open.GetResult().View;
+        var picker = new Picker();
+        view.GetBinder().TwoWay(picker, view.ArgsSource().Player.Gold, Picker.Apply, Picker.Subscribe);
+        var gate = new TaskCompletionSource<int>();
+        view.Pending = gate.Task;
+        var update = panel.OpenAsync(offer, new OfferArgs(next, old, 2));
+        host.Tick();
+        Assert.Same(next, view.Parameters.Player);
+        picker.Edit!(4);
+        Assert.Equal(4, old.Gold);
+        Assert.Equal(7, next.Gold);
+        gate.SetResult(1);
+        host.Tick();
+        update.GetResult();
+        ui.GetMvvm().FlushBindings();
+        picker.Edit!(8);
+        Assert.Equal(4, old.Gold);
+        Assert.Equal(8, next.Gold);
+        Assert.Equal(new[] { 3, 4, 7, 8 }, picker.Displays);
+    }
+
+    [Fact]
     public async Task StaleInputCannotWriteToReopenedWindow()
     {
         var host = new ManualHost();
