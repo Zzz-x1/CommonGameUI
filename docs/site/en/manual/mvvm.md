@@ -302,9 +302,35 @@ Use any participating path to pause the whole multi-source binding. It ignores i
 
 ## Lists and commands
 
-Dynamic lists use `ObservableCollection<T>` or `INotifyCollectionChanged`. Bind them with `BindCollection` and `CollectionTarget`. Add `MvvmBindings` to the item scene or Prefab; the framework supplies the `Item` source automatically, without an asset declaration. Items can be basic nodes without a business View class.
+### Virtualized cards
 
-Moving retains item instances; removal detaches bindings and releases the item. Ordinary arrays support one-time display. Project resources define layout. The module provides no virtualization, sorting or extra pool.
+Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` caps new physical rows per refresh.
+
+For this Unity example, mark both classes with `[ViewModel]`. Expose `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();` on InventoryVm. Each ItemVm has a stable unique Id, a [FieldNotify] Text property and a [Command] Select method. Call BindCards once on the UI thread.
+
+```csharp
+private static void BindCards(IUINode page, UIFramework.Mvvm.Unity.ListView list, InventoryVm inventory)
+{
+    page.GetBinder().Items(list, inventory.AsSource().Items,
+        key: static item => item.Id, setup: SetupItem);
+}
+
+private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
+{
+    var item = source.AsSource();
+    var bind = row.GetBinder();
+    bind.Text(row.GetControl<Text>("Text"), item.Text);
+    bind.Command(row.GetRoot().GetComponent<Button>(), item.Select);
+}
+```
+
+Each physical row runs SetupItem once. Keep the bindings on the supplied source so reuse switches the command and text together. Unity's inventory and shop give Select different actions. Godot's inventory uses Label, TextureRect and a root Button. Its shop keeps the named controls used by its animation tracks.
+
+After awaiting an icon, repeat `list.TryGetItemView(id, out var current, out var version)` and compare both row reference and version with those captured before the wait. Skip stale results even when the same item has returned. Keep effects and selection in the project. To reveal an item explicitly, use `if (await list.ScrollToAsync(id))` and query it again.
+
+### Existing collection targets
+
+Use `BindCollection` with `CollectionTarget` for existing scene bindings. This path creates every item. The item scene or prefab can use `MvvmBindings` with the supplied `Item` source.
 
 When the inventory is sorted or receives a full server snapshot, call `ApplySnapshot` on the bound collection on the UI thread. Use an instance ID to distinguish two items of the same type.
 

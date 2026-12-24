@@ -302,9 +302,35 @@ this.ResumeBinding(nameof(HeroVm.Power));
 
 ## 列表和命令
 
-动态列表使用 `ObservableCollection<T>` 或 `INotifyCollectionChanged`。通过 `BindCollection` 绑定到 `CollectionTarget`；条目场景或 Prefab 添加 `MvvmBindings`，`Item` 来源由框架自动提供，无需声明资产。条目可以是基础节点，无需业务 View 类。
+### 自动复用的物品卡
 
-移动保留条目实例，删除解除绑定并释放条目。普通数组只能一次性展示。布局由项目资源决定，模块不提供虚拟化、排序或对象池。
+Unity uGUI 在配有视口和内容节点的 `ScrollRect` 上挂 `UIFramework.Mvvm.Unity.ListView`。将根节点带 Button、子节点 Text 带同名文本控件的预制体指定给 `RowPrefab`。Godot 使用继承 ScrollContainer 的 `UIFramework.Mvvm.Godot.ListView`，将以 Control 为根的场景指定给 `RowTemplate`。在检查器设置 `CellSize`、`Horizontal`、`Lanes`（竖向为列数，横向为行数）、`Spacing` 和 `Padding`。`Buffer` 指视口每侧额外保留的行或列数，`Budget` 限制每次刷新新建的物理行数。
+
+下面的 Unity 示例中，两种 VM 都标记 `[ViewModel]`。InventoryVm 提供 `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();`。每个 ItemVm 有唯一稳定的 Id、标记 [FieldNotify] 的 Text 属性及标记 [Command] 的 Select 方法。在 UI 线程调用一次 BindCards。
+
+```csharp
+private static void BindCards(IUINode page, UIFramework.Mvvm.Unity.ListView list, InventoryVm inventory)
+{
+    page.GetBinder().Items(list, inventory.AsSource().Items,
+        key: static item => item.Id, setup: SetupItem);
+}
+
+private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
+{
+    var item = source.AsSource();
+    var bind = row.GetBinder();
+    bind.Text(row.GetControl<Text>("Text"), item.Text);
+    bind.Command(row.GetRoot().GetComponent<Button>(), item.Select);
+}
+```
+
+每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 背包与商店给 Select 提供不同的业务动作。Godot 背包用 Label、TextureRect 和根按钮，商店保留动画轨道依赖的具名控件。
+
+异步加载图标前后都调用 `list.TryGetItemView(id, out var current, out var version)`。比较行引用和代次，即使同一物品回来也要丢弃过期结果。选中状态和效果由项目维护。需要主动定位时，先用 `if (await list.ScrollToAsync(id))` 检查结果，再查询当前行。
+
+### 既有集合目标
+
+既有场景仍可使用 `BindCollection` 和 `CollectionTarget` 创建所有条目。条目场景或预制体可通过 `MvvmBindings` 使用框架提供的 `Item` 来源。
 
 背包排序或收到服务器整表时，在 UI 线程对已绑定的集合调用 `ApplySnapshot`。用装备实例 ID 区分同型号物品。
 

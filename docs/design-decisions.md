@@ -4057,7 +4057,7 @@ public bool CanBuy => Player.Gold >= Total;
 
 ### 47.14 统一列表控件
 
-**阶段 8 已确认。** Unity uGUI 提供 `UIFramework.Mvvm.Unity.ListView`，Godot 提供 `UIFramework.Mvvm.Godot.ListView`。在检查器里指定行预制体或 PackedScene、滚动方向、固定格子尺寸、行列数、间距、内边距及缓冲量。单列、单行和等尺寸网格共用一套接口。小集合自然显示全部内容，大集合只准备视口和缓冲区，无需选择列表类型或配置切换阈值。
+**阶段 8 实现。** Unity uGUI 提供 `UIFramework.Mvvm.Unity.ListView`，Godot 提供 `UIFramework.Mvvm.Godot.ListView`。在检查器里指定行预制体或 PackedScene、滚动方向、固定格子尺寸、行列数、间距、内边距及缓冲量。单列、单行和等尺寸网格共用一套接口。小集合自然显示全部内容，大集合只准备视口和缓冲区，无需选择列表类型或配置切换阈值。
 
 下面以 Unity 物品卡为例。`Items` 是业务持有的 `ObservableCollection<ItemVm>`。`key` 返回集合内唯一且稳定的实例 ID。业务负责筛选、排序以及选择命令的实现。
 
@@ -4065,23 +4065,23 @@ public bool CanBuy => Player.Gold >= Total;
 protected override void OnCreate()
 {
     var vm = this.ArgsSource();
-    Bind.Items(list, vm.Items, key: static item => item.Id, setup: SetupItem);
+    this.GetBinder().Items(list, vm.Items, key: static item => item.Id, setup: SetupItem);
 }
 
 private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 {
     var item = source.AsSource();
     var bind = row.GetBinder();
-    bind.Text(row.GetControl<Text>("Name"), item.Name);
-    bind.Command(row.GetControl<Button>("Select"), item.Select);
+    bind.Text(row.GetControl<Text>("Text"), item.Text);
+    bind.Command(row.GetRoot().GetComponent<Button>(), item.Select);
 }
 ```
 
 **一次设置，重复换绑。** 每个原生行创建时执行一次 `setup`。保留同一组控件和绑定，通过 `BindingSource<T>` 切换当前 VM。商店和背包可以共用物品卡，分别给出购买和查看命令。沿用阶段 7 的固定来源、显式替换和已提交窗口参数路径。行只借用当前 VM，解绑时断开旧监听和动作，业务负责 VM 寿命。无需额外的行基类或生成器。
 
-**单线程更新。** MVVM 共用布局和按键核对逻辑。适配器负责原生滚动、布局和行控件。只调度发生变化或尚待补建的列表，在绘制前按最新数据和最终范围更新，再刷新行绑定。按滚动偏移直接计算范围，优先重用离开范围的控件，按预算先补可见区再补缓冲区。滚动不扫描全部数据，也不触发窗口提交。首次建立索引、排序和集合重置的成本单独计量。
+**单线程更新。** MVVM 共用布局和按键核对逻辑。适配器负责原生滚动、布局和行控件。只调度发生变化或尚待补建的列表，在绘制前按最新数据和最终范围更新，再刷新行绑定。按滚动偏移直接计算范围，优先重用离开范围的控件，按预算先补可见区再补缓冲区。滚动不扫描全部数据，也不触发窗口提交。每次刷新合并集合结构变化，增删、移动、替换、重置和换集合均按 O(N) 重建一次键索引。用两份可复用的快照校验唯一键后交换，失败保留上一份。普通属性变化沿用成员订阅。Budget 只限制本次刷新新建的物理行，回收行保留到峰值容量。
 
-**隐藏与释放。** 隐藏时只记录变化，恢复时同步最新内容。休眠时断开订阅，销毁时清理行、回调与等待。首批只等待需要显示的内容，移动同一项保留等待，移除或替换使旧等待失效。未就绪的格子保留布局位置，清除旧内容并禁止点击。局部创建失败后仍能在下一次有效变更时同步。
+**隐藏与释放。** 隐藏时只记录变化，恢复时同步最新内容。休眠时断开订阅，销毁时清理行、回调与等待。在普通节点初始化时只等待可见行，缓冲行失败通过任务观察入口报告。强类型窗口在参数提交结束后的首次绘制前刷新才挂接行，窗口打开回执不保证异步行就绪。移动同一项保留等待，移除或替换使旧等待失效。未就绪的格子保留布局位置，清除旧内容并禁止点击。局部创建失败后仍能在下一次有效变更时同步。
 
 ### 47.15 行身份与自定义表现
 
@@ -4090,8 +4090,8 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 | 项目需要 | 列表提供的能力 |
 | --- | --- |
 | 获取当前控件 | `list.TryGetItemView(itemId, out var row)` 只返回现有且已经就绪的行，未命中时不滚动、不创建 |
-| 异步加载图标或持续播放效果 | 带绑定代次的查询可在等待前后核验同一行和同一次绑定，错过时丢弃旧结果 |
-| 主动定位 | `await list.ScrollToAsync(itemId)` 由项目显式请求并等待目标就绪。另有 `ScrollToTop()` 和 `ScrollToBottom()` |
+| 异步加载图标或持续播放效果 | 用相同键类型调用 `list.TryGetItemView(itemId, out var row, out var version)`，等待前后核验行引用及 long 代次，错过时丢弃旧结果 |
+| 主动定位 | `list.ScrollToAsync(itemId)` 返回 `Task<bool>`。手动滚动覆盖尚在等待的定位，目标失效或请求被取代时返回 false。另有 `ScrollToTop()` 和 `ScrollToBottom()` |
 | 为可见项播放错峰动画 | `list.ForEachVisibleItem((row, index) => ...)` 仅访问实际可见且已就绪的行，排除缓冲区 |
 
 **项目拥有表现。** 通过 `IUINode` 取得原生控件，自行决定高亮、飞行、错峰、取消与清理。列表照常处理滚动、增删和排序。返回时保留有效偏移，需要跟随某件物品时由项目显式定位。物品被删除或筛除是正常的未命中。真实加载或配置错误按原异常处理。可变动画参数交给项目资源配置。

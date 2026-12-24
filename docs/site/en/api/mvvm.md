@@ -150,6 +150,15 @@ Custom integrations implement `IViewModelAssets`, `IBindingTarget`, `ICommandTar
 
 Related: [Getting started](../manual/mvvm.md) · [GUI](../manual/mvvm-editor.md)
 
+## ListView
+
+`Binder.Items(list, source, key, setup)` returns an IDisposable. Supply a generated property of type `ObservableCollection<T>`, a unique non-null key and an `Action<IUINode, BindingSource<T>>`. One binding owns the viewport. T is a borrowed reference. Dispose to release the rows. Pausing detaches observers and keeps the pool. Hiding defers display updates.
+
+- `TryGetItemView<TKey>(key, out row, out long version)` finds a ready row including the buffer. Use the exact key type. Omit the version for synchronous reads.
+- `ForEachVisibleItem(Action<IUINode, int>)` visits ready visible rows in index order after reconciliation.
+- `ScrollToTop()` and `ScrollToBottom()` schedule a position. `ScrollToAsync<TKey>(key, cancellationToken)` returns Task&lt;bool&gt;. Missing, removed, replaced or superseded targets return false. Token cancellation cancels the task. Target creation errors fault it.
+- Structural changes rebuild the key index once per dirty refresh in O(N). Scrolling only reconciles the buffered range. Physical rows remain pooled up to peak demand. The project owns sorting, filtering and animation.
+
 ## Keyed collection snapshots
 
 ```csharp
