@@ -4043,6 +4043,42 @@ protected override void OnActivated(StateChangeContext context)
 
 **操作与表现的关系。** `pages.PushAsync(Views.ItemDetails, itemId)` 仍能直接打开详情。需要关联动画时，调用方通过 `origin` 显式传入来源图标。转场配置决定怎样播放。原物品消失时按项目配置的无关联效果处理。配置错误、资源缺失或播放失败按原异常契约处理。
 
+#### 阶段 5 评审稿 · 同一窗口的打开与关闭
+
+**设置窗滑入、淡出。** 在 `OnCreate` 一次声明两个方向。`Transitions.Pair` 的 `open` 和 `close` 对应同一次打开及其关闭。下例的 `SlideIn` 和 `FadeOut` 是项目定义的进度动画类。它们在准备时从项目资源读取可调参数。
+
+```csharp
+protected override void OnCreate()
+{
+    Transition = Transitions.Pair(
+        open: Transitions.Progress<SlideIn>(),
+        close: Transitions.Progress<FadeOut>());
+
+    BindClick("Panel/Close", CloseSelfAsync);
+}
+```
+
+两个方向使用同一种效果时只需写 `Transition = Transitions.Progress<SlideFade>();`，该效果通过 `context.Entering` 判断方向。单个效果只操作本窗口。某个方向无需动画时显式传入 `Transitions.None`。声明只保存配置，进度动画实例仍按第 47.16 节的两个空闲位置按需取得，两个位置都可以供任一方向使用。
+
+**背包与详情配合。** `Transitions.Group` 描述同一次切换中一起播放的效果。`exit` 作用于本次离开的页面，`enter` 作用于本次进入的页面，`shared` 作用于两端关联的控件。组中省略的部分保持不动。下例的各项都是项目已有的效果配置。
+
+```csharp
+var itemDetails = Transitions.Pair(
+    open: Transitions.Group(
+        exit: inventoryFadeOut, enter: detailsSlideIn, shared: expandIcon),
+    close: Transitions.Group(
+        exit: detailsFadeOut, enter: inventoryFadeIn, shared: collapseIcon));
+```
+
+玩家选择物品时，使用项目预先声明的 `itemDetails`，在本次调用中指定来源。
+
+```csharp
+await pages.PushAsync(Views.ItemDetails, itemId,
+    transition: itemDetails, origin: equipment.Origin(itemId));
+```
+
+打开时只选 `open`。稍后玩家按返回键，`await pages.PopAsync();` 直接返回背包，使用本次打开保存的 `close`。若返回调用显式指定 `transition`，以本次返回参数为准。没有传入来源或返回时原物品已消失，本例只跳过图标段。配置错误和播放失败仍传播原始异常。独立的 Tab 切换直接用单个效果或一组效果，每次按实际起点与目标选择。
+
 #### 转场配置的三层优先级
 
 **同一页面有多种入口。** [背包的两个入口](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L187)打开物品详情都需要关联动画。[购买确认结束后](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L35)购买页仍在，项目可以让奖励窗播放特别演出。若奖励窗也从其他页面进入，就需要区别普通打开和购买成功。项目中的转场资源由编辑器或代码引用。以下方法名及资源名为草案。
