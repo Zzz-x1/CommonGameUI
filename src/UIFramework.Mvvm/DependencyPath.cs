@@ -42,23 +42,26 @@ public sealed class DependencyPath
             return;
         }
         if (link != null && !rootChanged && (link._runtime == runtime || MvvmNotifications.DeferReconnect(owner))) return;
-        Attach(ref link, owner, target, link?._members ?? path.Split('.'), 1, owner, runtime);
+        var members = link?._members ?? runtime?.Plans.Path(path) ?? path.Split('.');
+        Attach(ref link, owner, target, members, 1, owner, runtime);
     }
 
     private static bool Observed(Delegate[]? listeners, string target, out MvvmRuntime? runtime)
     {
         runtime = null;
         if (listeners == null) return false;
-        // Reuse the runtime's member index only when it owns the entire subscription.
-        // Direct listeners and multiple runtimes retain the model's independent event lifetime.
+        // One interested runtime is enough. Notifying the owner reaches every observer.
+        bool direct = false;
         foreach (var listener in listeners)
         {
-            if (listener.Target is not MvvmRuntime.ModelWatch watch) return true;
-            if (!watch.Observes(target)) continue;
-            if (listeners.Length == 1) runtime = watch.Runtime;
-            return true;
+            if (listener.Target is not MvvmRuntime.ModelWatch watch) direct = true;
+            else if (watch.Observes(target))
+            {
+                runtime = watch.Runtime;
+                return true;
+            }
         }
-        return false;
+        return direct;
     }
 
     // A different instance gets a new callback identity, even on A -> B -> A.

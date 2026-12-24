@@ -84,12 +84,54 @@ public sealed partial class ListViewTests
         Assert.IsType<InvalidOperationException>(error);
     }
 
+    [Fact]
+    public async Task SharedHostRejectsNestedFlushesAndAdvancesTheNextFrame()
+    {
+        var host = new ManualHost();
+        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
+        await using var first = new UIContext(host, new TypedSourceTests.Loader(), host);
+        await using var second = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var bag = new UINode();
+        var shop = new UINode();
+        await bag.AttachAsync(first.Root, "Bag", initiallyVisible: true);
+        await shop.AttachAsync(second.Root, "Shop", initiallyVisible: true);
+        var driver = new MvvmFrameDriver();
+        driver.Attach(first.GetMvvm());
+        driver.Attach(second.GetMvvm());
+        var list = new View { Layout = new(100, 10, buffer: 1), ViewportSize = 0 };
+        Exception? nestedBuffer = null, nestedControl = null;
+        list.Creating = id =>
+        {
+            if (id == 2) nestedBuffer = Record.Exception(second.GetMvvm().FlushBindings);
+        };
+        using var inventory = new View().Bind(bag, Data(1));
+        using var offers = list.Bind(shop, Data(2));
+        var player = new PlayerVm();
+        using var label = shop.GetBinder().Apply(shop, player.AsSource().Gold, (_, gold) =>
+        {
+            if (gold == 5) nestedControl = Record.Exception(driver.Tick);
+        });
+        player.Gold = 5;
+        list.ViewportSize = 10;
+        list.State.Invalidate();
+        host.Tick();
+        driver.Tick();
+        host.Tick();
+        driver.Tick();
+        Assert.IsType<InvalidOperationException>(nestedBuffer);
+        Assert.IsType<InvalidOperationException>(nestedControl);
+    }
+
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task BothVisibleListsPrecedeBuffersAndTabWarmup(bool exhaust, bool separateRuntime)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public async Task BothVisibleListsPrecedeBuffersAndTabWarmup(bool exhaust, bool separateRuntime, bool late)
     {
         var host = new ManualHost();
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
@@ -108,7 +150,7 @@ public sealed partial class ListViewTests
             {
                 if (tabs.Children.Count == 2) calls.Add("warm");
                 calls.Add(name + id);
-                if (exhaust && id == 1) host.Clock.PrewarmBudget = TimeSpan.Zero;
+                if (exhaust && id == 1) host.Clock.PrewarmBudget = TimeSpan.FromTicks(1);
             };
             return view;
         }
@@ -124,10 +166,11 @@ public sealed partial class ListViewTests
         driver.Attach(other.GetMvvm());
         using var first = bag.Bind(panel, Data(5));
         using var second = shop.Bind(shelf, Data(5));
+        if (late) host.Tick();
         bag.ViewportSize = shop.ViewportSize = 10;
         bag.State.Invalidate();
         shop.State.Invalidate();
-        host.Tick();
+        if (!late) host.Tick();
         driver.Tick();
         Assert.Equal(exhaust ? ["bag1", "shop1"] : new[] { "bag1", "shop1", "bag2", "shop2" }, calls);
         Assert.Equal(exhaust ? 1 : 2, tabs.Children.Count);

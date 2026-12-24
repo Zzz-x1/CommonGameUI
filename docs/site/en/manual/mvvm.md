@@ -306,7 +306,7 @@ Use any participating path to pause the whole multi-source binding. It ignores i
 
 ### Virtualized cards
 
-Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` caps new physical rows per refresh. The host processes visible rows across lists first, then spends the remaining `Clock.PrewarmBudget` on buffered rows and tab prewarming.
+Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` limits only the number of new physical rows per refresh. Existing rows move into place during the same refresh when you insert or move items. Before drawing, the host processes visible rows across lists first, then spends the remaining `Clock.PrewarmBudget` on buffered rows and tab prewarming.
 
 For this Unity example, mark both classes with `[ViewModel]`. Expose `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();` on InventoryVm. Each ItemVm has a stable unique Id, a [FieldNotify] Text property and a [Command] Select method. Call BindCards once on the UI thread.
 

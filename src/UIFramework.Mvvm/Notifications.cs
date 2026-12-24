@@ -22,6 +22,15 @@ public static class MvvmNotifications
         internal static IndexedChange[]? Changes;
     }
 
+    // A single model can notify several runtimes. New subscriptions must be newer
+    // than the snapshot taken before any of its PropertyChanged handlers ran.
+    private static long _lastSubscription;
+    internal static long LastSubscription => Volatile.Read(ref _lastSubscription);
+    internal static long NextSubscription()
+    {
+        return Interlocked.Increment(ref _lastSubscription);
+    }
+
     // One setter can reach the same binding via different models. Track only runtimes
     // actually reached by this synchronous notification, and release them before returning.
     [ThreadStatic] private static bool _collecting;
@@ -120,7 +129,7 @@ public static class MvvmNotifications
     {
         if (handlers == null) return;
         Exception? first = null;
-        Deliver(handlers.GetInvocationList(), owner, new PropertyChangedEventArgs(property), ref first);
+        Deliver(handlers.GetInvocationList(), owner, new PropertyChangedEventArgs(property), LastSubscription, ref first);
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
@@ -130,13 +139,14 @@ public static class MvvmNotifications
         if (listeners == null) return;
         var changes = Table<T>.Changes ??= BuildTable(owner);
         var source = changes[id];
+        var snapshot = LastSubscription;
         Exception? first = null;
         int start = source.Dependents.Length != 0 || listeners.Length > 1 ? Begin() : -1;
         try
         {
-            Deliver(listeners, owner, source, ref first);
+            Deliver(listeners, owner, source, snapshot, ref first);
             foreach (var dependent in source.Dependents)
-                Deliver(listeners, owner, changes[dependent], ref first);
+                Deliver(listeners, owner, changes[dependent], snapshot, ref first);
         }
         finally
         {
@@ -194,11 +204,15 @@ public static class MvvmNotifications
         return changes;
     }
 
-    private static void Deliver(Delegate[] listeners, object owner, PropertyChangedEventArgs args, ref Exception? first)
+    private static void Deliver(Delegate[] listeners, object owner, PropertyChangedEventArgs args, long snapshot, ref Exception? first)
     {
         foreach (PropertyChangedEventHandler listener in listeners)
         {
-            try { listener(owner, args); }
+            try
+            {
+                if (listener.Target is MvvmRuntime.ModelWatch watch) watch.Deliver(owner, args, snapshot);
+                else listener(owner, args);
+            }
             catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
         }
     }

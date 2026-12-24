@@ -29,13 +29,18 @@ public sealed partial class MvvmRuntime
 
         internal void Changed(object? sender, PropertyChangedEventArgs args)
         {
+            Deliver(sender, args, MvvmNotifications.LastSubscription);
+        }
+
+        internal void Deliver(object? sender, PropertyChangedEventArgs args, long snapshot)
+        {
             if (Count == 0 || !ReferenceEquals(sender, Model)) return;
             if (args is MvvmNotifications.IndexedChange change)
-                Runtime.Dispatch(Heads[change.Id]);
+                Runtime.Dispatch(Heads[change.Id], snapshot);
             else if (string.IsNullOrEmpty(args.PropertyName))
-                Runtime.Dispatch(Heads);
+                Runtime.Dispatch(Heads, snapshot);
             else if (Runtime.Plans.Members(Model).TryGetValue(args.PropertyName!, out var member))
-                Runtime.Dispatch(Heads[member.Id]);
+                Runtime.Dispatch(Heads[member.Id], snapshot);
         }
     }
 
@@ -43,12 +48,13 @@ public sealed partial class MvvmRuntime
     {
         internal ModelWatch Owner;
         internal Action Changed;
-        internal int Member, Previous, Next, Version;
+        internal long Version;
+        internal int Member, Previous, Next;
     }
 
     // Index zero is the null link for heads, neighbours and the free list.
     private readonly Dictionary<IMvvmObject, ModelWatch> _watches = new(ReferenceComparer.Instance);
-    private readonly List<(int Index, int Version)> _dispatch = new();
+    private readonly List<int> _dispatch = new();
     private Edge[] _edges = Array.Empty<Edge>();
     private int _freeEdge, _lastEdge;
     internal bool InNotification;
@@ -72,6 +78,7 @@ public sealed partial class MvvmRuntime
         else _freeEdge = _edges[index].Next;
 
         ref var edge = ref _edges[index];
+        edge.Version = MvvmNotifications.NextSubscription();
         edge.Owner = watch;
         edge.Member = id;
         edge.Changed = changed;
@@ -105,7 +112,7 @@ public sealed partial class MvvmRuntime
         if (edge.Previous == 0) watch.Heads[edge.Member] = edge.Next;
         else _edges[edge.Previous].Next = edge.Next;
         if (edge.Next != 0) _edges[edge.Next].Previous = edge.Previous;
-        edge = new Edge { Next = _freeEdge, Version = edge.Version + 1 };
+        edge = new Edge { Next = _freeEdge };
         _freeEdge = index;
         if (--watch.Count == 0)
         {
@@ -119,32 +126,32 @@ public sealed partial class MvvmRuntime
     internal void NotifyCommand(IMvvmObject model, string name)
     {
         if (_watches.TryGetValue(model, out var watch))
-            Dispatch(watch.Heads[Plans.Member(model, name, MvvmMemberKind.Command).Id]);
+            Dispatch(watch.Heads[Plans.Member(model, name, MvvmMemberKind.Command).Id], MvvmNotifications.LastSubscription);
     }
 
     private void Collect(int head)
     {
         for (var index = head; index != 0; index = _edges[index].Next)
-            _dispatch.Add((index, _edges[index].Version));
+            _dispatch.Add(index);
     }
 
-    private void Dispatch(int[] heads)
+    private void Dispatch(int[] heads, long snapshot)
     {
         var start = _dispatch.Count;
         foreach (var head in heads)
             Collect(head);
-        Deliver(start);
+        Deliver(start, snapshot);
     }
 
-    private void Dispatch(int head)
+    private void Dispatch(int head, long snapshot)
     {
         if (head == 0) return;
         var start = _dispatch.Count;
         Collect(head);
-        Deliver(start);
+        Deliver(start, snapshot);
     }
 
-    private void Deliver(int start)
+    private void Deliver(int start, long snapshot)
     {
         // Callbacks can replace sources, recycle edges and synchronously append another range.
         var end = _dispatch.Count;
@@ -153,9 +160,9 @@ public sealed partial class MvvmRuntime
         Exception? first = null;
         for (var i = start; i < end; i++)
         {
-            var (index, version) = _dispatch[i];
-            if (_edges[index].Version != version) continue;
-            try { _edges[index].Changed(); }
+            ref var edge = ref _edges[_dispatch[i]];
+            if (edge.Version == 0 || edge.Version > snapshot) continue;
+            try { edge.Changed(); }
             catch (Exception error) { Failure(ref first, error); }
         }
         _dispatch.RemoveRange(start, end - start);

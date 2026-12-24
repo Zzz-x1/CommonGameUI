@@ -45,7 +45,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private readonly Action<IUINode, BindingSource<T>> _setup;
     private readonly ListIndex<T, TKey> _index;
     private readonly Dictionary<TKey, Row> _active = new();
-    private readonly List<Row> _remove = new();
+    private readonly List<Row> _rows = new();
     private readonly Stack<Row> _pool = new();
     private ObservableCollection<T>? _items;
     private NotifyCollectionChangedEventHandler? _changed;
@@ -67,6 +67,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         {
             field = value;
             _view.State.Binding = this;
+            if (_clock != null) value.Runtime.AttachList(_clock);
         }
     } = null!;
     private bool Available => !Connection.Disposed && !_scope.Hidden && !_scope.Dormant;
@@ -196,16 +197,28 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _offset = _view.Offset;
         _size = size;
 
-        _remove.Clear();
-        foreach (var row in _active.Values)
+        // Retained cards must move even if an earlier gap exhausts the creation budget.
+        // Recycle and Discard both remove from the active set.
+        _rows.Clear();
+        _rows.AddRange(_active.Values);
+        foreach (var row in _rows)
         {
             if (!_index.TryFind(row.Key, out int index) || index < _range.Start || index >= _range.Limit ||
                 row.Invalid || !ReferenceEquals(row.Item, _index[index]))
-                _remove.Add(row);
+            {
+                Recycle(row);
+                continue;
+            }
+            if (!row.Ready) continue;
+            try { Place(row, layout, index); }
+            catch (Exception error)
+            {
+                Discard(row, error);
+                if (index >= _range.First && index < _range.End) throw;
+                _scope.Observe(Task.FromException(error));
+            }
         }
-        foreach (var row in _remove)
-            Recycle(row);
-        _remove.Clear();
+        _rows.Clear();
 
         bool visible = Fill(layout, _range.First, _range.End, ref budget);
         if (!Available) return;
@@ -263,12 +276,15 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
                     continue;
                 }
             }
-            if (row.Node == null) continue;
+            if (row.Node == null || (row.Ready && !_scope.Previewing)) continue;
             try
             {
-                Place(row, layout, i);
-                if (!row.Ready) Assign(row);
-                else if (_scope.Previewing) MvvmExtensions.Scope(row.Node.Node).PrepareRow();
+                if (!row.Ready)
+                {
+                    Place(row, layout, i);
+                    Assign(row);
+                }
+                else MvvmExtensions.Scope(row.Node.Node).PrepareRow();
             }
             catch (Exception error)
             {
@@ -552,20 +568,23 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _end = null;
         FinishSeek(false);
         FinishInitial(null);
-        _remove.Clear();
-        foreach (var row in _active.Values)
-            _remove.Add(row);
+        _rows.Clear();
+        _rows.AddRange(_active.Values);
         Exception? first = null;
-        foreach (var row in _remove)
+        foreach (var row in _rows)
             try { Recycle(row); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-        _remove.Clear();
+        _rows.Clear();
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 
     public void Disconnect()
     {
         _view.State.Binding = null;
+        Exception? first = null;
         while (_pool.Count > 0)
-            Release(_pool.Pop());
+            try { Release(_pool.Pop()); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+        try { if (_clock != null) Connection.Runtime.DetachList(_clock); }
+        catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 }

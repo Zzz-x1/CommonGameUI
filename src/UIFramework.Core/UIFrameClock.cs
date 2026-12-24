@@ -9,12 +9,11 @@ public sealed class UIFrameClock
     private TimeSpan _budget = TimeSpan.FromMilliseconds(1);
     private int _overruns;
     private long _start;
-    private long _elapsed;
-    private int _presentations;
+    private long? _elapsed;
+    private int _presenters;
     private readonly List<Action> _background = new();
     private bool _running;
     internal event Action<float>? Frame;
-    internal event Action<UIFrameClock>? BeforeWarmup;
     internal event Action<UIFrameClock>? Warmup;
 
     public TimeSpan PrewarmBudget
@@ -45,38 +44,45 @@ public sealed class UIFrameClock
         {
             _start = Stopwatch.GetTimestamp();
             Frame?.Invoke(deltaSeconds);
-            BeforeWarmup?.Invoke(this);
-            if (_presentations == 0) RunBackground();
+            // Scrolling can invalidate an idle list between Update and the draw hook.
+            if (_presenters == 0) RunBackground();
             else _elapsed = Stopwatch.GetTimestamp() - _start;
         }
         finally { _running = false; }
     }
 
-    // The rendering hook can be later than the structural tick. Count only UI work in between.
-    internal void AwaitPresentation()
+    internal void AttachPresenter()
     {
-        _presentations++;
+        _presenters++;
     }
 
-    internal void BeginPresentation()
+    internal void DetachPresenter()
     {
+        if (--_presenters == 0 && !_running && _elapsed.HasValue)
+        {
+            BeginPresentation();
+            EndPresentation();
+        }
+    }
+
+    // Resume the host budget once for the entire draw, excluding the wait between hooks.
+    internal bool BeginPresentation()
+    {
+        if (_running) return false;
         _running = true;
-        _start = Stopwatch.GetTimestamp() - _elapsed;
+        _start = Stopwatch.GetTimestamp() - _elapsed.GetValueOrDefault();
+        return true;
     }
 
     internal void EndPresentation()
     {
-        try
-        {
-            if (--_presentations == 0) RunBackground();
-            else _elapsed = Stopwatch.GetTimestamp() - _start;
-        }
+        try { RunBackground(); }
         finally { _running = false; }
     }
 
     internal bool Defer(Action work)
     {
-        if (!_running && _presentations == 0) return false;
+        if (!_running && !_elapsed.HasValue) return false;
         _background.Add(work);
         return true;
     }
@@ -89,6 +95,7 @@ public sealed class UIFrameClock
                 _background[i]();
         }
         finally { _background.Clear(); }
+        _elapsed = null;
         Warmup?.Invoke(this);
     }
 

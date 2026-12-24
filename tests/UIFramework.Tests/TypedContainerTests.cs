@@ -7,8 +7,8 @@ public sealed class TypedContainerTests
     private sealed class Display(List<Display> order) : IUIElement, IUIResource
     {
         internal TaskCompletionSource<bool>? Cleanup;
-        internal Exception? RaiseFailure;
-        internal int Released;
+        internal Exception? RaiseFailure, RestoreFailure;
+        internal int Raises, Released;
 
         public IUIElement Instantiate(IUIElement? mount)
         {
@@ -18,6 +18,7 @@ public sealed class TypedContainerTests
 
         public void BringToFront()
         {
+            Raises++;
             order.Remove(this);
             order.Add(this);
             if (RaiseFailure != null) throw RaiseFailure;
@@ -30,6 +31,7 @@ public sealed class TypedContainerTests
 
         public void RestoreOrder(object index)
         {
+            if (RestoreFailure != null) throw RestoreFailure;
             order.Remove(this);
             order.Insert((int)index, this);
         }
@@ -64,6 +66,26 @@ public sealed class TypedContainerTests
             var pending = Pending;
             Pending = null;
             return pending?.Task ?? Task.FromResult<IUIResource>(new Display(Order));
+        }
+    }
+
+    private sealed class DelayedRows(Task ready) : IPagePresentation
+    {
+        public void Prepare(WindowViewBase? candidate)
+        {
+        }
+
+        public void RefreshPending()
+        {
+        }
+
+        public void Measure(WindowRequest request)
+        {
+            request.WaitForRows(ready);
+        }
+
+        public void Finish(bool published)
+        {
         }
     }
 
@@ -145,6 +167,56 @@ public sealed class TypedContainerTests
         host.Tick();
         Assert.True(operation.IsCompleted);
         return operation.GetResult();
+    }
+
+    [Fact]
+    public async Task AnimatedPanelsArePlacedOnlyOnceInAcceptanceOrder()
+    {
+        await using var ui = await Create();
+        var entries = new List<UIOperation<WindowRef<Item>>>();
+        var effect = Transitions.Async(_ => Task.CompletedTask);
+        for (int i = 0; i < 32; i++)
+            entries.Add(cards.OpenAsync(item, i, transition: effect));
+        host.Tick();
+        Assert.Equal(entries.Select(op => op.GetResult().View.Element), loader.Order);
+        Assert.Equal(32, loader.Order.Sum(panel => panel.Raises));
+    }
+
+    [Fact]
+    public async Task RemeasuringAfterRowsArriveKeepsThePanelInPlace()
+    {
+        await using var ui = await Create();
+        var rows = new TaskCompletionSource<bool>();
+        var shop = new Window<Item, int>("Shop", () => new Item { OpeningBindings = new DelayedRows(rows.Task) });
+        var open = cards.OpenAsync(shop, 1, transition: Transitions.Async(_ => Task.CompletedTask));
+        host.Tick();
+        Assert.False(open.IsCompleted);
+        var above = Tick(cards.OpenAsync(inventory));
+        rows.SetResult(true);
+        var below = Tick(open);
+        Assert.Equal(new[] { below.View.Element, above.View.Element }, loader.Order);
+        Assert.All(loader.Order, panel => Assert.Equal(1, panel.Raises));
+    }
+
+    [Fact]
+    public async Task FailedPreviewRollbackStopsUnpublishedOperationsInTheSameContext()
+    {
+        await using var ui = await Create();
+        var prior = Tick(pages.PushAsync(inventory)).View;
+        var load = loader.Pending = new();
+        var earlier = cards.OpenAsync(item, 1, transition: Transitions.Async(_ => Task.CompletedTask));
+        var later = Tick(cards.OpenAsync(item, 2));
+        var display = (Display)later.View.Element!;
+        var error = display.RaiseFailure = new IOException("placement");
+        var restoreError = display.RestoreFailure = new IOException("restore");
+        load.SetResult(new Display(loader.Order));
+        var other = pages.PopAsync();
+        host.Tick();
+        Assert.Same(error, Assert.Throws<IOException>(() => earlier.GetResult()));
+        Assert.Contains(restoreError, UIFailure.GetSecondaryExceptions(error));
+        Assert.True(other.IsCompleted);
+        Assert.Same(prior, pages.Current);
+        Assert.Same(error, Assert.Throws<IOException>(() => other.GetResult()));
     }
 
     [Fact]

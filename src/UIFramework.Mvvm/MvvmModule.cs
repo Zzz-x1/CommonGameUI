@@ -58,11 +58,6 @@ public static class MvvmModule
             foreach (var factory in factories) Runtime.RegisterGlobalViewModelProvider(factory());
             _nodes = new MvvmNodeExtension(Runtime, _adapter?.Configuration, _adapter?.Assets);
             ui.AddNodeExtension(_nodes);
-            if (ui.Host is IUIFrameHost frames) frames.Clock.BeforeWarmup += BeforeWarmup;
-        }
-        private void BeforeWarmup(UIFrameClock clock)
-        {
-            Runtime.BeforeWarmup(clock);
         }
         private void SetRuntime(MvvmRuntime runtime)
         { _lease = Leases.GetValue(runtime, value => new RuntimeLease(value)); _lease.References++; _adapter?.Observe(runtime); }
@@ -75,7 +70,6 @@ public static class MvvmModule
         }
         public async ValueTask DisposeAsync()
         {
-            if (_ui.Host is IUIFrameHost frames) frames.Clock.BeforeWarmup -= BeforeWarmup;
             var first = await MvvmRuntime.WaitForTasksAsync(_retired);
             try { await _lease.Release(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();

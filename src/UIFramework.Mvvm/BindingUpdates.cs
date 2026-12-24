@@ -27,17 +27,18 @@ public sealed partial class MvvmRuntime
     {
         internal List<Ticket> Pending = new();
         internal List<Ticket> Current = new();
-        internal bool Running;
     }
 
     private readonly Batch _immediate = new();
     private readonly Batch _lists = new();
-    private readonly List<UIFrameClock> _clocks = new();
+    private readonly Dictionary<UIFrameClock, int> _listHosts = new();
+    private MvvmFrameDriver? _manual;
     private readonly Batch _frame = new();
     private Slot[] _slots = Array.Empty<Slot>();
     private int _free = -1;
     private int _used;
     private int _depth;
+    private bool _draining, _flushing;
     private long _order;
 
     internal long NextOrder()
@@ -112,13 +113,11 @@ public sealed partial class MvvmRuntime
             if (Valid(ticket)) Cancel(ticket.Index);
         _lists.Pending.Clear();
         _frame.Pending.Clear();
-        // Disposing between the structural tick and draw must release this runtime's turn.
-        if (!_lists.Running && _clocks.Count != 0) Deliver(_lists, ref _idleFailure);
     }
 
     private void Drain(ref Exception? first)
     {
-        if (_immediate.Running) return;
+        if (_draining) return;
         for (int round = 0; _immediate.Pending.Count != 0; round++)
         {
             if (round == 128)
@@ -131,18 +130,17 @@ public sealed partial class MvvmRuntime
                 Failure(ref first, error);
                 return;
             }
-            Deliver(_immediate, ref first);
+            _draining = true;
+            try { Deliver(_immediate, ref first); }
+            finally { _draining = false; }
         }
     }
 
     private void Deliver(Batch batch, ref Exception? first)
     {
         (batch.Current, batch.Pending) = (batch.Pending, batch.Current);
-        batch.Running = true;
         try
         {
-            if (batch == _lists)
-                foreach (var clock in _clocks) clock.BeginPresentation();
             if (batch.Current.Count > 1) batch.Current.Sort();
             foreach (var ticket in batch.Current)
             {
@@ -154,37 +152,70 @@ public sealed partial class MvvmRuntime
                 catch (Exception error) { binding.Report(error); Failure(ref first, error); }
             }
         }
-        finally
-        {
-            batch.Current.Clear();
-            if (batch == _lists)
-            {
-                foreach (var clock in _clocks)
-                    try { clock.EndPresentation(); }
-                    catch (Exception error) { Failure(ref first, error); }
-                _clocks.Clear();
-            }
-            batch.Running = false;
-        }
+        finally { batch.Current.Clear(); }
     }
 
-    internal void BeforeWarmup(UIFrameClock clock)
+    internal void AttachList(UIFrameClock clock)
     {
-        if (_lists.Pending.Count == 0 || _clocks.Contains(clock)) return;
-        _clocks.Add(clock);
-        clock.AwaitPresentation();
+        if (!_listHosts.TryGetValue(clock, out int count)) clock.AttachPresenter();
+        _listHosts[clock] = count + 1;
+    }
+
+    internal void DetachList(UIFrameClock clock)
+    {
+        if (--_listHosts[clock] != 0) return;
+        _listHosts.Remove(clock);
+        clock.DetachPresenter();
+    }
+
+    internal static void FlushBindings(List<MvvmRuntime> runtimes, List<UIFrameClock> clocks, ref Exception? first)
+    {
+        // Take the frame boundary before running any callbacks, including across shared hosts.
+        int count = runtimes.Count;
+        int entered = 0;
+        try
+        {
+            for (; entered < count; entered++)
+            {
+                var runtime = runtimes[entered];
+                if (runtime._flushing) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
+                runtime._flushing = true;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                var runtime = runtimes[i];
+                if (runtime._depth != 0) continue;
+                foreach (var clock in runtime._listHosts.Keys)
+                    if (clock.BeginPresentation()) clocks.Add(clock);
+                if (runtime._lists.Pending.Count != 0) runtime.Deliver(runtime._lists, ref first);
+            }
+            // All visible rows are in place. Spend each host's remaining time once.
+            foreach (var clock in clocks)
+                try { clock.EndPresentation(); }
+                catch (Exception error) { Failure(ref first, error); }
+            clocks.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                var runtime = runtimes[i];
+                if (runtime._depth == 0 && runtime._frame.Pending.Count != 0) runtime.Deliver(runtime._frame, ref first);
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < entered; i++)
+                runtimes[i]._flushing = false;
+        }
     }
 
     /// <summary>Present pending property bindings once at the host's UI frame boundary.</summary>
     public void FlushBindings()
     {
-        if (_frame.Running || _lists.Running) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
-        if (_depth != 0) return;
-        Exception? first = null;
-        // Reassign rows and cancel obsolete tickets before presenting their controls.
-        if (_lists.Pending.Count != 0) Deliver(_lists, ref first);
-        if (_frame.Pending.Count != 0) Deliver(_frame, ref first);
-        if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+        if (_manual == null)
+        {
+            _manual = new MvvmFrameDriver();
+            _manual.Attach(this);
+        }
+        _manual.FlushBindings();
     }
 }
 

@@ -55,6 +55,7 @@ internal sealed partial class BindingScope
         }
 
         internal override IListBinding? List { get; }
+        internal MvvmRuntime Runtime => Scope._runtime;
         internal bool IsProperty => _command == null && List == null;
         private readonly Action<TypedConnection> _apply;
         private readonly List<Watch> _models = new();

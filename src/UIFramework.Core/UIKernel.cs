@@ -132,10 +132,10 @@ internal sealed partial class UIKernel(UIContext ui)
     private readonly List<TransitionSystem> _systems = new();
     private readonly List<Change> _changes = new();
     private readonly List<Write> _writes = new();
-    private readonly List<(long Order, IUIElement Element)> _laterPanels = new();
+    private readonly List<WindowRef> _laterPanels = new();
     private readonly List<Slot> _finished = new();
     private readonly List<UIOperation> _delivery = new();
-    private long _order;
+    private long _order, _lastPanelOrder;
     private bool _running;
     private int _accepting;
     private TaskCompletionSource<bool>? _shutdown;
@@ -632,7 +632,7 @@ internal sealed partial class UIKernel(UIContext ui)
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
         {
-            if (_shutdown != null) break;
+            if (_shutdown != null || _stop != null) break;
             var slot = _batch[i];
             slot.Runnable = false;
             slot.Waiting = Wait.None;
@@ -690,7 +690,8 @@ internal sealed partial class UIKernel(UIContext ui)
         }
         _batch.RemoveRange(count, _batch.Count - count);
         if (background && count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
-        if (_shutdown != null) _batch.Clear();
+        // A failed preview rollback stops publication. ReleaseHeads drains all queues on stop.
+        if (_shutdown != null || _stop != null) _batch.Clear();
     }
 
     private void WatchCancellation(Slot slot)
@@ -812,24 +813,29 @@ internal sealed partial class UIKernel(UIContext ui)
     private void RaiseOpening(Slot slot)
     {
         var request = slot.Window!;
+        // A panel keeps its place across remeasurement and publication, even while hidden.
+        if (request.Opening!.Order != 0) return;
         Raise(request.Next!.Element!);
-        if (slot.Order == _order || request.Owner is not PanelContainerNode panel) return;
+        if (request.Owner is not PanelContainerNode panel) return;
+        if (slot.Order > _lastPanelOrder) _lastPanelOrder = slot.Order;
+        else RaiseLaterPanels(panel, slot.Order);
+        request.Opening.Order = slot.Order;
+    }
 
-        // A slower panel can become ready after newer panels have started playing
-        // or committed. Preserve their acceptance order across both sets.
-        foreach (var opening in panel.Openings)
-            if (opening.Order > slot.Order) _laterPanels.Add((opening.Order, opening.Instance!.Element!));
+    private void RaiseLaterPanels(PanelContainerNode panel, long order)
+    {
+        // Only out-of-order arrivals need to merge committed and entering panels.
+        var history = panel.Openings;
+        for (int i = history.Count - 1; i >= 0 && history[i].Order > order; i--)
+            _laterPanels.Add(history[i]);
         foreach (var queue in _queues.Values)
-        {
-            var other = queue.Head;
-            if (other.Order > slot.Order && other.Window is { NewOpening: true, Previewing: true } later &&
-                later.Owner == panel)
-                _laterPanels.Add((other.Order, later.Next!.Element!));
-        }
+            if (queue.Head.Window is { NewOpening: true, Opening: { } opening } later &&
+                later.Owner == panel && opening.Order > order)
+                _laterPanels.Add(opening);
         try
         {
             _laterPanels.Sort(static (a, b) => a.Order.CompareTo(b.Order));
-            foreach (var later in _laterPanels) Raise(later.Element);
+            foreach (var later in _laterPanels) Raise(later.Instance!.Element!);
         }
         finally { _laterPanels.Clear(); }
     }

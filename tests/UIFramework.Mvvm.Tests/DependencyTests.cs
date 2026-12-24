@@ -20,6 +20,22 @@ public sealed class DependencyTests
     }
 
     [ViewModel]
+    public sealed class MarketVm
+    {
+        [FieldNotify] public int Gold { get; set; }
+        [FieldNotify] public OfferVm? Featured { get; set; }
+        [FieldNotify("Featured.Price")] public int FeaturedPrice => Featured?.Price ?? 0;
+    }
+
+    [ViewModel]
+    public sealed class OfferVm
+    {
+        [FieldNotify] public MarketVm? Market { get; set; }
+        [FieldNotify] public int Price { get; set; }
+        [FieldNotify("Market.Gold", nameof(Price))] public bool CanBuy => Market?.Gold >= Price;
+    }
+
+    [ViewModel]
     public sealed class WalletSummary
     {
         [FieldNotify] public WalletVm? Player { get; set; }
@@ -114,6 +130,51 @@ public sealed class DependencyTests
         Assert.Equal(new[] { "CanBuy" }, changes);
         vm.PropertyChanged -= listener;
         Assert.Null(Handlers(second));
+    }
+
+    [Fact]
+    public async Task BindingPriceInAnotherRuntimeDoesNotActivateTheMarketsFeaturedPrice()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var first = new UIContext(host, new Loader(), host);
+        await using var second = new UIContext(host, new Loader(), host);
+        var hud = new UINode();
+        var shop = new UINode();
+        await hud.AttachAsync(first.Root, "Hud");
+        await shop.AttachAsync(second.Root, "Shop");
+        var market = new MarketVm { Gold = 4 };
+        var offer = new OfferVm { Market = market, Price = 5 };
+        market.Featured = offer;
+        var canBuy = new List<bool>();
+        using var eligible = shop.GetBinder().Apply(canBuy, offer.AsSource().CanBuy,
+            static (list, value) => list.Add(value), BindingUpdateTiming.Immediate);
+        using var price = hud.GetBinder().Apply(hud, offer.AsSource().Price, static (_, _) => { });
+        market.Gold = 7;
+        Assert.Equal(new[] { false, true }, canBuy);
+    }
+
+    [Fact]
+    public async Task OpeningShopDuringWalletChangeDisplaysTheInitialBalanceOnce()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        await using var ui = new UIContext(host, new Loader(), host);
+        var node = new UINode();
+        await node.AttachAsync(ui.Root, "Shop");
+        var wallet = new WalletVm { Gold = 1 };
+        var quote = new QuoteVm { Player = wallet, Price = 5 };
+        var writes = new List<bool>();
+        var vm = (IMvvmObject)(object)wallet;
+        void OpenShop(object? sender, PropertyChangedEventArgs args)
+        {
+            vm.PropertyChanged -= OpenShop;
+            node.GetBinder().Apply(writes, quote.AsSource().CanBuy,
+                static (list, canBuy) => list.Add(canBuy), BindingUpdateTiming.Immediate);
+        }
+        vm.PropertyChanged += OpenShop;
+        using var hud = node.GetBinder().Apply(node, wallet.AsSource().Gold, static (_, _) => { });
+        wallet.Gold = 10;
+        wallet.Gold = 2;
+        Assert.Equal(new[] { true, false }, writes);
     }
 
     [Fact]
