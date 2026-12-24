@@ -27,9 +27,8 @@ public sealed class BindingSourceTests
         }
         """;
 
-    private const string Client = """
+    private const string Arguments = """
         using Domain;
-        using UIFramework;
         using UIFramework.Mvvm;
         namespace Screens
         {
@@ -39,8 +38,19 @@ public sealed class BindingSourceTests
                 public readonly PlayerVM Preview;
                 public int ItemId { get; }
                 public static int Count => 0;
+                [Command] public void Ignore()
+                {
+                }
             }
+        }
+        """;
 
+    private const string Client = """
+        using Domain;
+        using UIFramework;
+        using UIFramework.Mvvm;
+        namespace Screens
+        {
             public sealed partial class Equipment : WindowView<EquipmentArgs>
             {
                 private string label;
@@ -51,6 +61,7 @@ public sealed class BindingSourceTests
                     var damage = args.Player.Weapon.Damage.WhenNull(0);
                     Bind.TwoWay(this, damage, static (v, value) => v.label = value.ToString(),
                         static (v, edit) => () => { });
+                    CommandRef<PlayerVM> command = args.Player.Buy;
                     Bind.Apply(this, id, static (v, value) => v.label = value.ToString());
                     Bind.Apply(this, damage, args.Preview.Name, static (v, n, name) => v.label = name + n);
                     Bind.Apply(this, damage, args.Preview.Weapon.Damage, id,
@@ -72,11 +83,25 @@ public sealed class BindingSourceTests
         """;
 
     [Fact]
+    public void ExternalViewsCanReadOnlyThePublicParametersProperty()
+    {
+        var models = MetadataReference.CreateFromImage(Emit("Domain", new[] { Models }));
+        const string read = "public EquipmentArgs Current => this.Parameters;";
+        var client = Client.Replace("private string label;", "private string label; " + read);
+        Emit("Screens", new[] { Arguments, client }, models);
+        var invalid = client.Replace("this.Parameters", "this.CommittedParameters");
+        var result = Generate("Screens", new[] { Arguments, invalid }, models);
+        Assert.Equal("CS1061", Assert.Single(result.Errors).Id);
+    }
+
+    [Fact]
     public void ConsumersCompileWithLocalAndReferencedSources()
     {
-        Emit("Game", new[] { Models, Client });
+        Emit("Game", new[] { Models, Arguments, Client });
         var models = MetadataReference.CreateFromImage(Emit("Domain", new[] { Models }));
-        Emit("Screens", new[] { Client }, models);
+        Emit("Screens", new[] { Arguments, Client }, models);
+        var arguments = MetadataReference.CreateFromImage(Emit("Contracts", new[] { Arguments }, models));
+        Emit("Screens", new[] { Client }, models, arguments);
     }
 
     [Fact]
@@ -111,10 +136,11 @@ public sealed class BindingSourceTests
     [Theory]
     [InlineData("args.ItemId", "args.Player.Name", "CS0029")]
     [InlineData("args.ItemId", "args.Count", "CS1061")]
+    [InlineData("args.Player.Buy", "args.Ignore", "CS1061")]
     [InlineData("fixedPlayer.AsSource().Name", "fixedPlayer.AsSource().Missing", "CS1061")]
     public void InvalidPathsFailAtCompileTime(string original, string replacement, string code)
     {
-        var result = Generate("Invalid", new[] { Models, Client.Replace(original, replacement) });
+        var result = Generate("Invalid", new[] { Models, Arguments, Client.Replace(original, replacement) });
         Assert.Equal(code, Assert.Single(result.Errors).Id);
     }
 }

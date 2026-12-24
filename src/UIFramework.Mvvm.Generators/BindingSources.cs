@@ -106,7 +106,7 @@ public sealed partial class ControlAdapterGenerator
             foreach (var member in current.GetMembers())
             {
                 if (member.IsStatic || members.Contains(member.Name)) continue;
-                if (member is IMethodSymbol && member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == Api + "CommandAttribute"))
+                if (!args && member is IMethodSymbol && member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == Api + "CommandAttribute"))
                 {
                     members.Add(member.Name);
                     body.AppendLine($"    public {Qualified}CommandRef<{owner}> @{member.Name} => _path.Command({Literal(member.Name)});");
@@ -120,7 +120,9 @@ public sealed partial class ControlAdapterGenerator
                 };
                 if (value == null || value.IsRefLikeType || value.TypeKind == TypeKind.Pointer) continue;
                 members.Add(member.Name);
-                var read = args ? $"v.CommittedParameters.@{member.Name}" : $"v.@{member.Name}";
+                var read = args
+                    ? $"{Qualified}ArgumentSelector.Read(v, static a => a.@{member.Name})"
+                    : $"v.@{member.Name}";
                 var getter = $"{Literal(member.Name)}, static v => {read}";
                 if (value is INamedTypeSymbol child && IsModel(child))
                 {
