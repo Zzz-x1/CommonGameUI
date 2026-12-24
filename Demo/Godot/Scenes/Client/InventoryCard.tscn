@@ -1,0 +1,43 @@
+[gd_scene format=3]
+
+[ext_resource type="Texture2D" path="res://Assets/Items/bow-arrow.svg" id="1_pppau"]
+
+[node name="Card" type="Button"]
+
+[node name="Icon" type="TextureRect" parent="." unique_id=1552956412]
+layout_mode = 1
+anchors_preset = -1
+anchor_left = 0.04
+anchor_top = 0.1
+anchor_right = 0.27
+anchor_bottom = 0.6
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("1_pppau")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Title" type="Label" parent="." unique_id=1220544219]
+layout_mode = 1
+anchors_preset = -1
+anchor_left = 0.32
+anchor_top = 0.08
+anchor_right = 0.95
+anchor_bottom = 0.4
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_font_sizes/font_size = 21
+autowrap_mode = 2
+
+[node name="Info" type="Label" parent="." unique_id=1678381804]
+layout_mode = 1
+anchors_preset = -1
+anchor_left = 0.32
+anchor_top = 0.4
+anchor_right = 0.95
+anchor_bottom = 0.9
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_font_sizes/font_size = 17
+autowrap_mode = 2

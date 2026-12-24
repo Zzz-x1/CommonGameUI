@@ -125,7 +125,7 @@ public partial class DemoApp
         await OpenAsync("Home");
         await OpenAsync("Inventory");
         var inventory = (InventoryView)Shell.Pages.Current!;
-        var item = PressAsync(inventory.GetRoot().GetNode<Button>("Pages/装备/C0"));
+        var item = PressAsync(await FirstCardAsync(inventory));
         await CaptureDuringAsync("partner-mid", item);
         await item;
         await CaptureAsync("item-details");

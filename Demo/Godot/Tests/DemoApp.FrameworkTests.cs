@@ -31,7 +31,7 @@ public partial class DemoApp
         await OpenAsync("Inventory");
         var inventory = (InventoryView)Shell.Pages.Current!;
         pass(ReferenceEquals(inventory, await Shell.Pages.PushAsync<InventoryView>()), "single inventory push reuses the current page");
-        await PressAsync(inventory.GetControl<Button>("Pages/装备/C0"));
+        await PressAsync(await FirstCardAsync(inventory));
         var openedDetails = (ItemDetailsView)Shell.Pages.Current!;
         string itemId = openedDetails.Parameters;
         var detailsClosed = openedDetails.WaitForCloseAsync();

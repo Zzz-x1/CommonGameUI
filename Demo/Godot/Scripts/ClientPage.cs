@@ -40,13 +40,11 @@ public abstract partial class ClientPage : ClientView
         if (Module == "Inventory")
         {
             _inventoryVm = this.CreateViewModel<ClientInventoryVm>("Inventory");
-            var row = GD.Load<PackedScene>("res://Scenes/Client/InventoryRow.tscn");
-            foreach (var name in new[] { "装备", "材料" })
-            {
-                var mount = Get<Control>("Pages/" + name);
-                foreach (var child in mount.GetChildren()) child.Free();
-                this.BindCollection(name == "装备" ? "Inventory.Equipment" : "Inventory.Materials", new InventoryGridTarget(this, mount, row));
-            }
+            Refresh();
+            var sources = _inventoryVm.AsSource();
+            var bind = this.GetBinder();
+            bind.Items(Get<ListView>("Pages/装备"), sources.Equipment, static item => item.Id, SetupCard);
+            bind.Items(Get<ListView>("Pages/材料"), sources.Materials, static item => item.Id, SetupCard);
         }
         if (Module == "Shop")
         {
@@ -184,12 +182,24 @@ public abstract partial class ClientPage : ClientView
 
         items.ApplySnapshot(Entries(tab).ToArray(), row => row.Id, id => id, CreateRow, RefreshRow);
     }
-    private Task OpenInventoryAsync(string tab, ClientInventoryItemVm row)
+    internal static void SetupCard(IUINode row, BindingSource<ClientInventoryItemVm> source)
     {
-        var items = tab == "装备" ? _inventoryVm!.Equipment : _inventoryVm!.Materials;
-        SelectedIcon = Get<Control>("Pages/" + tab).GetChild<Control>(items.IndexOf(row)).GetNode<TextureRect>("Icon");
-        return App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(Catalog.Items[row.Id].Id));
+        var bind = row.GetBinder();
+        var item = source.AsSource();
+        bind.Text(row.GetControl<Label>("Title"), item.Title);
+        bind.Text(row.GetControl<Label>("Info"), item.Info);
+        bind.Apply(row.GetControl<TextureRect>("Icon"), item.Icon, static (icon, value) => icon.Texture = value);
+        bind.Command((Button)row.GetRoot(), item.Select);
     }
+
+    private Task OpenInventoryAsync(string tab, ClientInventoryItemVm item)
+    {
+        if (!Get<ListView>("Pages/" + tab).TryGetItemView(item.Id, out var row))
+            return Task.CompletedTask;
+        SelectedIcon = row.GetControl<TextureRect>("Icon");
+        return App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(Catalog.Items[item.Id].Id));
+    }
+
     private IEnumerable<int> Entries(string tab)
     {
         var ids = Module switch
@@ -259,13 +269,6 @@ public abstract partial class ClientPage : ClientView
         if (Module == "Characters")
         {
             await App.RunAsync(() => App.Shell.Pages.PushAsync<HeroDetailsView>(id));
-            return;
-        }
-
-        if (Module == "Inventory")
-        {
-            SelectedIcon = Get<TextureRect>(path + "/Icon");
-            await App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(Catalog.Items[id].Id));
             return;
         }
 

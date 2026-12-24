@@ -1,11 +1,7 @@
-using Transitions = global::UIFramework.Transitions;
-using UINode = global::UIFramework.UINode;
-using EngineMvvm = global::UIFramework.Mvvm.Godot;
 using System.Collections.ObjectModel;
 using Godot;
-using UIFramework;
 using UIFramework.Mvvm;
-using UIFramework.Mvvm.Godot;
+
 namespace HierarchyDemo;
 [ViewModel]
 public class ClientInventoryVm
@@ -22,29 +18,4 @@ public class ClientInventoryItemVm
     [FieldNotify] public Texture2D Icon { get; set; } = null!;
     public Func<Task> Open { get; set; } = null!;
     [Command] public Task Select() => Open();
-}
-// The project owns its four-column layout; the module owns instances and bindings.
-internal sealed class InventoryGridTarget : ICollectionTarget, IAsyncDisposable
-{
-    private readonly EngineMvvm.CollectionTarget _items;
-    private readonly Control _mount;
-    public InventoryGridTarget(IUINode owner, Control mount, PackedScene row) { _mount = mount; _items = new(owner, mount, row); _items.Changed += Arrange; }
-    public void Insert(int index, object item) { _items.Insert(index, item); Arrange(); }
-    public void Remove(int index) { _items.Remove(index); Arrange(); }
-    public void Move(int oldIndex, int newIndex) { _items.Move(oldIndex, newIndex); Arrange(); }
-    public void Clear() => _items.Clear();
-    public void Dispose() { _items.Changed -= Arrange; _items.Dispose(); }
-    public ValueTask DisposeAsync() { _items.Changed -= Arrange; return _items.DisposeAsync(); }
-    private void Arrange()
-    {
-        var rows = _mount.GetChildren().Cast<Control>().ToArray();
-        for (int i = 0; i < rows.Length; i++) rows[i].Name = "MovingRow" + i;
-        for (int i = 0; i < rows.Length; i++)
-        {
-            var row = rows[i]; row.Name = "C" + i;
-            row.AnchorLeft = .006f + .25f * (i % 4); row.AnchorRight = row.AnchorLeft + .238f;
-            row.AnchorTop = .012f + i / 4 / 3f; row.AnchorBottom = row.AnchorTop + .3093333f;
-            row.OffsetLeft = row.OffsetRight = row.OffsetTop = row.OffsetBottom = 0;
-        }
-    }
 }

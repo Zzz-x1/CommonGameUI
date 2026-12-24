@@ -165,7 +165,7 @@ public partial class DemoApp
         var pages = await ui.Root.CreateContainerAsync<StackContainerNode>("InspectionPages");
         var inventory = await pages.PushAsync<InventoryView>(playAnimation: false);
         await inventory.Tabs.SwitchAsync("材料", playAnimation: false);
-        var row = inventory.GetControl<Button>("Pages/材料/C0");
+        var row = await FirstCardAsync(inventory, "材料");
         row.GrabFocus();
         var details = await pages.PushAsync<ItemDetailsView>("mat0", playAnimation: false);
         pass(!row.IsVisibleInTree() && details.IsInteractive, "item details cover the retained inventory row");
@@ -179,7 +179,7 @@ public partial class DemoApp
         pass(details.State == NodeState.Disposed && pages.History.Count == 1 && ReferenceEquals(pages.Current, inventory),
             "destroying the inspected item returns to the original inventory");
         pass(inventory.IsInteractive && inventory.Tabs.CurrentName == "材料" && row.IsVisibleInTree()
-            && ReferenceEquals(inventory.GetControl<Button>("Pages/材料/C0"), row),
+            && ReferenceEquals(await FirstCardAsync(inventory, "材料"), row),
             "restored inventory retains the materials tab and its native row");
         pass(GetViewport().GuiGetFocusOwner() == row, "return restores keyboard focus to the original material row");
 

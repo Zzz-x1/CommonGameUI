@@ -37,6 +37,115 @@ public partial class DemoApp
         await ToSignal(GetTree().CreateTimer(0), SceneTreeTimer.SignalName.Timeout);
     }
 
+    private async Task<Button> FirstCardAsync(InventoryView inventory, string tab = "装备")
+    {
+        // A cached window reconnects its lists at the next pre-draw boundary.
+        await WaitForUIFrameAsync();
+        var list = inventory.GetControl<ListView>("Pages/" + tab);
+        Button? first = null;
+        list.ForEachVisibleItem((row, _) => first ??= (Button)row.GetRoot());
+        return first ?? throw new InvalidOperationException($"No ready card in {tab}.");
+    }
+
+    private async Task VerifyListViewAsync(Action<bool, string> pass)
+    {
+        var list = new ListView
+        {
+            RowTemplate = GD.Load<PackedScene>("res://Scenes/Client/InventoryCard.tscn"),
+            Position = new Vector2(560, 260), Size = new Vector2(320, 128),
+            CellSize = new Vector2(288, 128), Buffer = 0
+        };
+        AddChild(list);
+        await using var owner = new UINode();
+        await owner.AttachAsync(_ui.Root, "Cards", new EngineUI.UIElement(list, owned: true), initiallyVisible: true);
+        var inventory = new ClientInventoryVm();
+        var picks = new List<int>();
+        var icon = GD.Load<Texture2D>("res://Assets/Items/hood.svg");
+        for (int id = 0; id < 1000; id++)
+        {
+            var item = new ClientInventoryItemVm { Id = id, Title = $"Item {id}", Icon = icon };
+            item.Open = () =>
+            {
+                picks.Add(item.Id);
+                return Task.CompletedTask;
+            };
+            inventory.Equipment.Add(item);
+        }
+        int setups = 0;
+        using var binding = owner.GetBinder().Items(list, inventory.AsSource().Equipment, key: static item => item.Id,
+            setup: (row, source) =>
+            {
+                setups++;
+                ClientPage.SetupCard(row, source);
+            });
+        await WaitForUIFrameAsync();
+        pass(list.TryGetItemView(0, out var original, out var version) && !list.TryGetItemView(999, out _),
+            "initial item ready and offscreen lookup leaves the viewport alone");
+        var button = (Button)original.GetRoot();
+        var load = new TaskCompletionSource<Texture2D>();
+        async Task DeliverIconAsync()
+        {
+            var texture = await load.Task;
+            if (!list.TryGetItemView(0, out var live, out var stamp)
+                || !ReferenceEquals(original, live) || version != stamp) return;
+            live.GetControl<TextureRect>("Icon").Texture = texture;
+            live.GetRoot().SelfModulate = Colors.Red;
+        }
+
+        var late = DeliverIconAsync();
+        button.EmitSignal(BaseButton.SignalName.ButtonDown);
+        list.ScrollVertical = 128;
+        await WaitForUIFrameAsync();
+        pass(list.TryGetItemView(1, out var next) && ReferenceEquals(original, next)
+            && next.GetControl<Label>("Title").Text == "Item 1", "native scroll recycles and redraws the card");
+        list.ScrollToTop();
+        await WaitForUIFrameAsync();
+        pass(list.TryGetItemView(0, out var current, out var generation) && ReferenceEquals(original, current)
+            && version != generation && setups == 1, "A to B to A invalidates earlier deliveries without rebuilding");
+        load.SetResult(GD.Load<Texture2D>("res://Assets/Items/boots.svg"));
+        await late;
+        pass(ReferenceEquals(button.GetNode<TextureRect>("Icon").Texture, icon) && button.SelfModulate != Colors.Red,
+            "an earlier icon completion and highlight cannot write into a later binding");
+        button.EmitSignal(BaseButton.SignalName.Pressed);
+        button.EmitSignal(BaseButton.SignalName.ButtonUp);
+        pass(picks.Count == 0, "release after recycle cannot invoke the new command");
+        PushMouseClick(button);
+        await WaitForUIFrameAsync();
+        pass(picks.SequenceEqual(new[] { 0 }), "a fresh native click invokes the current action once");
+        list.ScrollToBottom();
+        await WaitForUIFrameAsync();
+        pass(list.ScrollVertical == 999 * 128 && list.TryGetItemView(999, out _), "bottom reaches the last native row");
+        pass(await list.ScrollToAsync(500), "locate a distant item and wait for its ready row");
+        var visible = new List<int>();
+        list.ForEachVisibleItem((row, index) => visible.Add(index));
+        pass(visible.SequenceEqual(new[] { 500 }) && setups == 1, "visible traversal excludes offscreen items");
+        inventory.Equipment.RemoveAt(500);
+        await WaitForUIFrameAsync();
+        pass(!await list.ScrollToAsync(500) && list.TryGetItemView(501, out _), "removed item is a normal miss");
+    }
+
+    private async Task VerifyFavoriteReturnAsync(InventoryView inventory, Action<bool, string> pass)
+    {
+        var list = inventory.GetControl<ListView>("Pages/装备");
+        var filter = inventory.GetControl<Button>("FavoriteFilter");
+        Store.Favorite("eq0");
+        await PressAsync(filter);
+        await WaitForUIFrameAsync();
+        pass(list.TryGetItemView(0, out var card), "favorite filter keeps the selected item");
+        await PressAsync((Button)card.GetRoot());
+        var details = (ItemDetailsView)Shell.Pages.Current!;
+        await PressAsync(details.GetControl<Button>("Favorite"));
+        await Shell.Pages.PopAsync(playAnimation: false);
+        await WaitForUIFrameAsync();
+        pass(Shell.Pages.Current == inventory && !list.TryGetItemView(0, out _),
+            "unfavorite in details removes the card on return");
+        await PressAsync(filter);
+        await WaitForUIFrameAsync();
+        pass(await list.ScrollToAsync(0), "clearing the filter restores the item");
+        list.ScrollToTop();
+        await WaitForUIFrameAsync();
+    }
+
     private async Task RunClientTestsAsync()
     {
         int checks = 0;
@@ -116,6 +225,7 @@ public partial class DemoApp
         Store.Change(s => s.FullMotion = false);
         await MouseClickAsync(_login!.GetControl<Button>("LoginCard/Enter"));
         Pass(Shell.Pages.Current == Shell.Home && Shell.Home.IsInteractive, "client entry");
+        await VerifyListViewAsync(Pass);
         await MouseClickAsync(Shell.GetControl<Button>("Bottom/Shop"));
         Pass(Shell.Pages.Current is ShopView, "mouse reaches lobby navigation through empty mounts");
         await MouseClickAsync(Shell.GetControl<Button>("Bottom/Home"));
@@ -149,7 +259,8 @@ public partial class DemoApp
         await OpenAsync("Inventory");
         inventory = (InventoryView)Shell.Pages.Current!;
         await inventory.SelectTabAsync("装备");
-        await PressAsync(inventory.GetRoot().GetNode<Button>("Pages/装备/C0"));
+        await VerifyFavoriteReturnAsync(inventory, Pass);
+        await PressAsync(await FirstCardAsync(inventory));
         var item = (ItemDetailsView)Shell.Pages.Current!;
         Pass(!inventory.IsInteractive && item.IsInteractive, "partner activation");
         Pass(!ClientView.Descendants(GetNode<Control>("ShellMount")).Any(n => n.Name == "FlyingItemPortrait"), "partner cleanup");
@@ -479,7 +590,7 @@ public partial class DemoApp
         pass(GetViewport().GuiGetFocusOwner() == settings, "modal restores original focus");
         await OpenAsync("Inventory");
         var inventory = (InventoryView)Shell.Pages.Current!;
-        await PressAsync(inventory.GetControl<Button>("Pages/装备/C0"));
+        await PressAsync(await FirstCardAsync(inventory));
         await OpenAsync("Home");
         pass(Shell.Pages.Current == Shell.Home && !ClientView.Descendants(GetNode<Control>("ShellMount")).Any(n => n.Name == "FlyingItemPortrait"), "item detail direct home uses explicit transition");
     }
