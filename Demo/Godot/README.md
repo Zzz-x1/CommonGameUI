@@ -54,9 +54,13 @@ Godot 4.7.2 .NET / .NET 10 的纯 UI 客户端，包含本地业务与存档。
 
 设置／确认等模态窗口与新遮罩同时入场；关闭最后一层时窗口与遮罩同时退出，两者结束后才恢复输入。嵌套窗口复用的 Shared 遮罩不重复播放。
 
-背包和商店在窗口入场前自动等待初始异步条目与布局完成；显示后的筛选、分类数据刷新继续增量更新。
+背包的「装备」和「材料」使用原生 `ScrollContainer` 上的 `ListView`。在 `Scenes/Client/Inventory.tscn` 里选择 `Pages/装备`，可调整行场景 `RowTemplate`、格子尺寸、间距、内边距和列数。打开 `Horizontal` 后，`Lanes` 表示行数。缓冲量 `Buffer` 按视口两侧各自多准备的行或列计算，`Budget` 限制每帧新建的格子数。
 
-在背包反复切换排序和筛选，再点击移动后的物品。列表按物品 ID 应用快照；保留项使用原来的控件，详情仍显示该物品。
+打开装备详情并收藏，返回背包后选择「仅收藏」。再次进入详情取消收藏，返回后这张卡片会移出列表。清除筛选，再滚动或更换排序。点击移动过的卡片，详情应对应卡片当前的物品。
+
+`ClientPage.SetupCard` 在每张原生卡片创建时执行一次。标题、图标和 `Select` 命令随当前 VM 切换。业务通过 `ClientInventoryItemVm.Open` 指定动作。背包按物品 ID 调用 `TryGetItemView` 取得详情入口图标。转场记录物品、位置和绑定代次。进入详情前核对卡片代次，返回时核对当前筛选、排序和滚动位置。物品已移除或卡片已换绑时，跳过飞回动画。时长在 `ItemDetails.tscn` 根节点的 `PartnerDurationSeconds` 中设置，单位为秒。飞行图使用详情 VM 的贴图，筛选或滚动时原卡片可以继续复用。异步加载后需再次核对原生行及绑定代次。测试中同一张卡片用于记录选择，并验证按下后滚走再滚回不会触发旧点击。
+
+需要主动定位时用 `await list.ScrollToAsync(id)`。物品被筛掉或删除时返回 `false`。可用 `ScrollToTop()` 和 `ScrollToBottom()` 回到两端，`ForEachVisibleItem` 只访问已就绪的可见行。
 
 ## 代码与资源
 
@@ -88,7 +92,7 @@ SelfTest 使用隔离档案，VerifySave 在独立进程检查重启状态。Cap
 
 创建 UIContext 即自动启用 MVVM，关闭 Context 时自动清理；Demo 不创建或释放 Runtime。
 
-大厅金币使用 Shared Asset 克隆；设置和装备详情使用节点独立实例；背包使用 ObservableCollection 与条目场景，筛选／排序由项目 VM 维护。购买确认由单个命令提交业务、等待关闭自身确认窗口，再展示奖励；VM 在命令完成后释放。编辑器底部 View Bindings 可编辑条目绑定，原始玩家模板位于 Assets/Mvvm。
+大厅金币使用 Shared Asset 克隆；设置和装备详情使用节点独立实例；背包使用 ObservableCollection 与条目场景，筛选／排序由项目 VM 维护。购买确认由单个命令提交业务、等待关闭自身确认窗口，再展示奖励；VM 在命令完成后释放。背包用 `InventoryCard.tscn` 和 `Bind.Items` 声明绑定。编辑器底部 View Bindings 仍可编辑序列化示例 `InventoryRow.tscn`，原始玩家模板位于 Assets/Mvvm。
 
 在设置窗口拖动音量滑杆时，`this.GetBinder().TwoWay(volumeSlider, vm.AsSource().Volume)` 将输入写回 `Settings.Volume`。若改用 View Bindings，先移除代码绑定，再选择滑杆的 `Value` 和 `TwoWay`。代码补全依照控件的声明类型显示成员，例如 `HSlider` 可选 `Value`，`Label` 可选 `Text`，按钮命令使用 `button.Bindable().Click`。
 

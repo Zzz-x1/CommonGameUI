@@ -4,6 +4,7 @@
 
 [node name="ItemDetails" type="Control"]
 script = ExtResource("native_ui")
+PartnerDurationSeconds = 0.48
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0

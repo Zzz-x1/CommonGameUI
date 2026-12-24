@@ -131,8 +131,6 @@ namespace UIFramework.Mvvm.Unity
     [BindCommand("Click", Factory = nameof(CreateClick))]
     internal static class ButtonAdapter
     {
-        internal static ICommandTarget CreateClick(Button button) => new ButtonTarget(button);
-
         private sealed class ButtonTarget : ICommandTarget
         {
             private readonly Button _button;
@@ -168,6 +166,15 @@ namespace UIFramework.Mvvm.Unity
                 _click = null;
                 _invoked = null;
             }
+        }
+
+        internal static ICommandTarget CreateClick(Button button)
+        {
+            if (!button.GetComponentInParent<ListView>(true)) return new ButtonTarget(button);
+            var input = button.GetComponent<ListButtonInput>();
+            if (!input) input = button.gameObject.AddComponent<ListButtonInput>();
+            input.Button = button;
+            return input;
         }
     }
 }

@@ -4,6 +4,8 @@ using EngineUI = global::UIFramework.Godot;
 using Godot;
 using UIFramework;
 using UIFramework.Godot;
+using UIFramework.Mvvm;
+using UIFramework.Mvvm.Godot;
 
 namespace HierarchyDemo;
 public partial class DemoApp
@@ -31,7 +33,9 @@ public partial class DemoApp
         await OpenAsync("Inventory");
         var inventory = (InventoryView)Shell.Pages.Current!;
         pass(ReferenceEquals(inventory, await Shell.Pages.PushAsync<InventoryView>()), "single inventory push reuses the current page");
-        await PressAsync(inventory.GetControl<Button>("Pages/装备/C0"));
+        var sourceCard = await FirstCardAsync(inventory);
+        var sourceIcon = sourceCard.GetNode<TextureRect>("Icon");
+        await PressAsync(sourceCard);
         var openedDetails = (ItemDetailsView)Shell.Pages.Current!;
         string itemId = openedDetails.Parameters;
         var detailsClosed = openedDetails.WaitForCloseAsync();
@@ -56,7 +60,7 @@ public partial class DemoApp
         inventory.TransitionChanged += Hook;
         await ExpectCancellationAsync(stack.PushAsync<ItemDetailsView>(itemId, cancellationToken: cancel.Token));
         inventory.TransitionChanged -= Hook;
-        pass(canceledDetails!.State == NodeState.Disposed && stack.Current == inventory && inventory.SelectedIcon.SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner entry cancellation restores retained icon");
+        pass(canceledDetails!.State == NodeState.Disposed && stack.Current == inventory && sourceIcon.SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner entry cancellation restores retained icon");
         var original = new IOException("Expected partner observer failure.");
         void FailHook(TransitionState state)
         {
@@ -72,7 +76,7 @@ public partial class DemoApp
         }
         catch (IOException ex)
         {
-            pass(ReferenceEquals(ex, original) && stack.Current == inventory && inventory.SelectedIcon.SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner raw failure restores source and cleans overlay");
+            pass(ReferenceEquals(ex, original) && stack.Current == inventory && sourceIcon.SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner raw failure restores source and cleans overlay");
         }
         finally
         {
@@ -92,8 +96,9 @@ public partial class DemoApp
         pass(stack.Current == retained && retained.GetRoot().Modulate.A == 1 && retained.GetControl<TextureRect>("Icon").SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner return cancellation restores detail");
         await stack.PopAsync(playAnimation: false);
         var instant = await stack.PushAsync<ItemDetailsView>(itemId, playAnimation: false);
-        pass(instant.GetControl<TextureRect>("Icon").Texture == inventory.SelectedIcon.Texture && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "instant partner prepares texture without overlay");
+        pass(instant.GetControl<TextureRect>("Icon").Texture == sourceIcon.Texture && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "instant partner prepares texture without overlay");
         await stack.PopAsync(playAnimation: false);
+        await VerifyCardDuringTransitionAsync(inventory, pass);
         await OpenAsync("Home");
         var host = new EngineUI.UIHost(GetViewport());
         var loader = new DelayedLoader(new EngineUI.UIResourceLoader(host));
@@ -104,6 +109,63 @@ public partial class DemoApp
         await ui.DisposeAsync();
         await ExpectCancellationAsync(pending);
         pass(loader.InstancesCreated == 0, "context cancellation creates no late native instance");
+    }
+
+    private async Task<bool> PopWithPartnerAsync()
+    {
+        var mount = Shell.Pages.GetRoot();
+        bool flew = false;
+        void Observe(Node child)
+        {
+            if (child.Name == "FlyingItemPortrait")
+                flew = true;
+        }
+
+        mount.ChildEnteredTree += Observe;
+        try
+        {
+            await Shell.Pages.PopAsync(playAnimation: true);
+            return flew;
+        }
+        finally
+        {
+            mount.ChildEnteredTree -= Observe;
+        }
+    }
+
+    private async Task VerifyCardDuringTransitionAsync(InventoryView inventory, Action<bool, string> pass)
+    {
+        await inventory.SelectTabAsync("装备");
+        var list = inventory.GetControl<ListView>("Pages/装备");
+        var filter = inventory.GetControl<LineEdit>("Filter");
+        void Search(string text)
+        {
+            filter.Text = text;
+            filter.EmitSignal(LineEdit.SignalName.TextChanged, text);
+        }
+
+        Search(Catalog.Items[0].Name);
+        await WaitForUIFrameAsync();
+        pass(list.TryGetItemView(0, out var first, out var version), "filtered card ready before partner entry");
+        var stack = Shell.Pages;
+        var opening = PressAsync((Button)first.GetRoot());
+        while (!opening.IsCompleted && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null)
+            await WaitForUIFrameAsync();
+        Search(Catalog.Items[1].Name);
+        await WaitForUIFrameAsync();
+        var ready = list.TryGetItemView(1, out var second, out var stamp);
+        pass(ready && ReferenceEquals(first, second) && version != stamp && !opening.IsCompleted,
+            "filter recycles the selected physical card during partner entry");
+        var replacement = second.GetControl<TextureRect>("Icon");
+        pass(replacement.SelfModulate.A == 1, "replacement icon never inherits hidden partner alpha");
+        replacement.SelfModulate = Colors.Gold;
+        await opening;
+        pass(replacement.SelfModulate == Colors.Gold, "completed entry does not restore the recycled icon");
+        pass(!await PopWithPartnerAsync(), "recycled card skips the old return destination");
+        pass(replacement.SelfModulate == Colors.Gold && list.TryGetItemView(1, out _),
+            "partner return preserves the new item's highlight");
+        replacement.SelfModulate = Colors.White;
+        Search("");
     }
 
     private sealed class DelayedLoader(IUIResourceLoader inner) : IUIResourceLoader

@@ -22,6 +22,14 @@ namespace StarCourt.UnityDemo
         private readonly List<Action> _disconnect = new List<Action>();
         public ViewBindings(IUINode node) => _node = node;
         public void Text(string path, string value) => _node.GetControl<Text>(path).text = value;
+        internal static void SetupItem(IUINode row, BindingSource<ClientInventoryItemVm> source)
+        {
+            var item = source.AsSource();
+            var bind = row.GetBinder();
+            bind.Text(row.GetControl<Text>("Text"), item.Text);
+            bind.Command(row.GetRoot().GetComponent<Button>(), item.Select);
+        }
+
         public void Button(string path, Func<Task> action)
         {
             var button = _node.GetControl<Button>(path);

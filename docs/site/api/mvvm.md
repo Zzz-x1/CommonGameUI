@@ -152,6 +152,15 @@ Godot `MvvmBindings` 保存具名来源和绑定配置，Unity 仅保存绑定�
 
 相关：[入门](../manual/mvvm.md) · [GUI](../manual/mvvm-editor.md)
 
+## ListView
+
+`Binder.Items(list, source, key, setup)` 返回 IDisposable。传入类型为 `ObservableCollection<T>` 的生成属性、返回唯一非空键的函数及 `Action<IUINode, BindingSource<T>>`。每个视口同时只绑定一次。T 是借用的引用。释放绑定时销毁行，暂停时断开观察并保留行池，隐藏时推迟显示更新。
+
+- `TryGetItemView<TKey>(key, out row, out long version)` 查询就绪行，包含缓冲区。键类型须与绑定一致。同步读取可省略代次。
+- `ForEachVisibleItem(Action<IUINode, int>)` 按索引顺序访问核对后实际可见的就绪行。
+- `ScrollToTop()` 和 `ScrollToBottom()` 提交定位请求。`ScrollToAsync<TKey>(key, cancellationToken)` 返回 Task&lt;bool&gt;。目标缺失、移除、被替换或请求被取代时返回 false。令牌取消会取消任务，目标创建失败会使任务抛出异常。
+- 有结构变化的刷新按 O(N) 重建一次键索引。滚动只核对视口和缓冲区。行池按峰值保留物理行。项目负责排序、筛选和动画。
+
 ## 按键应用集合快照
 
 ```csharp

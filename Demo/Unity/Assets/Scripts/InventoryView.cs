@@ -1,8 +1,3 @@
-using Transitions = global::UIFramework.Transitions;
-using UINode = global::UIFramework.UINode;
-using EngineUI = global::UIFramework.Unity;
-using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,15 +6,17 @@ using UIFramework.Unity;
 using UIFramework.Mvvm;
 using UIFramework.Mvvm.Unity;
 using UnityEngine;
-using UnityEngine.Events;
-using UnityEngine.UI;
+using UINode = global::UIFramework.UINode;
+using EngineUI = global::UIFramework.Unity;
 
 namespace StarCourt.UnityDemo
 {
-public sealed class InventoryView : ClientView
+    public sealed class InventoryView : ClientView
     {
         private ClientInventoryVm _inventory;
+        private bool _favoritesOnly;
         public TabContainerNode Tabs { get; private set; }
+
         protected override async Task InitializeViewAsync(CancellationToken token)
         {
             Tabs = await this.CreateContainerAsync<TabContainerNode>("Categories", this.GetControl<RectTransform>("Pages"), token);
@@ -31,15 +28,30 @@ public sealed class InventoryView : ClientView
             }
             await Tabs.SwitchAsync("装备", false, token);
             _inventory = this.CreateViewModel<ClientInventoryVm>("Inventory");
-            var mount = this.GetControl<RectTransform>("Pages/装备");
-            foreach (Transform child in mount.Cast<Transform>().ToArray()) { child.gameObject.SetActive(false); child.SetParent(null); UnityEngine.Object.Destroy(child.gameObject); }
-            this.BindCollection("Inventory.Items", new InventoryGridTarget(this, mount, Resources.Load<GameObject>("MVVM/InventoryRow")));
-            for (int i = 0; i < 8; i++) { int id = i; _inventory.Items.Add(new ClientInventoryItemVm { Id = id, Open = () => App.OpenItemAsync(id) }); }
+            var list = this.GetControl<ListView>("Pages/装备");
+            Bindings.Button("Tabs/Favorites", () =>
+            {
+                _favoritesOnly = !_favoritesOnly;
+                Refresh();
+                return Tabs.CurrentName == "装备" ? Task.CompletedTask : Tabs.SwitchAsync("装备");
+            });
+            this.GetBinder().Items(list, _inventory.AsSource().Items, key: static item => item.Id, setup: ViewBindings.SetupItem);
         }
+
         protected override void Refresh()
         {
-            foreach (var row in _inventory.Items) row.Text = ClientStore.Items[row.Id] + "\n拥有 " + Data.Inventory[row.Id] + " · 攻击 +" + (80 + row.Id * 15);
+            var ids = Enumerable.Range(0, ClientStore.Items.Length).Where(id => !_favoritesOnly || Data.Favorites[id]).ToArray();
+            _inventory.Items.ApplySnapshot(ids, static item => item.Id, static id => id,
+                id => new ClientInventoryItemVm { Id = id, Text = Describe(id), Open = () => App.OpenItemAsync(id) },
+                (item, id) => item.Text = Describe(id));
+            Bindings.Text("Tabs/Favorites/Text", _favoritesOnly ? "显示全部" : "只看收藏");
             Bindings.Text("Pages/材料/Text", "经验手记 × " + Data.Materials + "\n\n角色每次培养消耗 2 份手记与 300 金币。");
+        }
+
+        private string Describe(int id)
+        {
+            string favorite = Data.Favorites[id] ? " · 已收藏" : "";
+            return $"{ClientStore.Items[id]}{favorite}\n拥有 {Data.Inventory[id]} · 攻击 +{80 + id * 15}";
         }
     }
 }

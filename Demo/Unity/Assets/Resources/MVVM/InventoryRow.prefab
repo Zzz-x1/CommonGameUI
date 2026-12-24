@@ -91,7 +91,6 @@ GameObject:
   - component: {fileID: 4565193960348358890}
   - component: {fileID: 4502832725999421905}
   - component: {fileID: 3863462841267621229}
-  - component: {fileID: 4949606310049578097}
   m_Layer: 0
   m_Name: InventoryRow
   m_TagString: Untagged
@@ -201,44 +200,3 @@ MonoBehaviour:
   m_OnClick:
     m_PersistentCalls:
       m_Calls: []
---- !u!114 &4949606310049578097
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8808993966345536099}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 7eedde526d1a485c9bcb3774f2706979, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: UIFramework.Mvvm.Unity::UIFramework.Mvvm.Unity.MvvmBindings
-  Bindings:
-  - Enabled: 1
-    Target: {fileID: 6838524965142333167}
-    Member: text
-    Source: Item.Text
-    Mode: 1
-    Kind: 0
-    Converter: 
-    ConvertBack: 
-    ConverterInput: 0
-    ConverterConstant: 
-    HasNullValue: 0
-    NullValue: 
-    ItemPrefab: {fileID: 0}
-    OneTimeCollection: 0
-  - Enabled: 1
-    Target: {fileID: 3863462841267621229}
-    Member: text
-    Source: Item.Select
-    Mode: 1
-    Kind: 1
-    Converter: 
-    ConvertBack: 
-    ConverterInput: 0
-    ConverterConstant: 
-    HasNullValue: 0
-    NullValue: 
-    ItemPrefab: {fileID: 0}
-    OneTimeCollection: 0

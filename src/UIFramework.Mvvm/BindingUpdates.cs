@@ -31,6 +31,7 @@ public sealed partial class MvvmRuntime
     }
 
     private readonly Batch _immediate = new();
+    private readonly Batch _lists = new();
     private readonly Batch _frame = new();
     private Slot[] _slots = Array.Empty<Slot>();
     private int _free = -1;
@@ -67,7 +68,7 @@ public sealed partial class MvvmRuntime
         binding.Pending = index;
         ref var slot = ref _slots[index];
         slot.Binding = binding;
-        var list = (immediate ? _immediate : _frame).Pending;
+        var list = (immediate ? _immediate : binding.List != null ? _lists : _frame).Pending;
         // Bound stale work even if bindings are repeatedly created and removed between ticks.
         if (list.Count >= 2 * _slots.Length)
         {
@@ -106,6 +107,9 @@ public sealed partial class MvvmRuntime
         foreach (var ticket in _frame.Pending)
             if (Valid(ticket)) Cancel(ticket.Index);
         _immediate.Pending.Clear();
+        foreach (var ticket in _lists.Pending)
+            if (Valid(ticket)) Cancel(ticket.Index);
+        _lists.Pending.Clear();
         _frame.Pending.Clear();
     }
 
@@ -155,10 +159,12 @@ public sealed partial class MvvmRuntime
     /// <summary>Present pending property bindings once at the host's UI frame boundary.</summary>
     public void FlushBindings()
     {
-        if (_frame.Running) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
-        if (_frame.Pending.Count == 0 || _depth != 0) return;
+        if (_frame.Running || _lists.Running) throw new InvalidOperationException("Cannot reenter the MVVM frame flush.");
+        if (_depth != 0) return;
         Exception? first = null;
-        Deliver(_frame, ref first);
+        // Reassign rows and cancel obsolete tickets before presenting their controls.
+        if (_lists.Pending.Count != 0) Deliver(_lists, ref first);
+        if (_frame.Pending.Count != 0) Deliver(_frame, ref first);
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
     }
 }
@@ -175,7 +181,16 @@ internal sealed partial class BindingScope
         internal int Pending = -1;
         internal IReadOnlyList<string> SourcePaths { get; }
         internal bool Disposed { get; private set; }
-        internal bool Paused { get; set; }
+        internal virtual IListBinding? List => null;
+        internal bool Paused
+        {
+            get;
+            set
+            {
+                field = value;
+                if (value) List?.Suspend();
+            }
+        }
         protected bool Active => !Disposed && !Paused && Scope._dispose == null && !Scope.Dormant;
 
         protected PropertyConnection(BindingScope scope, IReadOnlyList<string> paths, BindingUpdateTiming timing)
@@ -209,7 +224,7 @@ internal sealed partial class BindingScope
         {
             if (!_hiddenDirty && Pending < 0) return;
             CancelPending();
-            Request(true);
+            Request(List == null);
         }
 
         public void Sleep()
@@ -222,7 +237,7 @@ internal sealed partial class BindingScope
         {
             if (Disposed) return;
             Resume();
-            if (RefreshOnWake) Request(true);
+            if (RefreshOnWake) Request(List == null);
         }
 
         protected virtual bool RefreshOnWake => true;

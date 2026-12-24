@@ -27,6 +27,8 @@ public sealed class ItemView : EngineUI.UINode<int>
             var bind = this.GetBinder();
             bind.Text(this.GetControl<Text>("Panel/Title"), item.Name);
             bind.Text(this.GetControl<Text>("Panel/Text"), item.Description);
+            bind.Text(this.GetControl<Text>("Panel/Favorite/Text"), item.FavoriteLabel);
+            bind.Command(this.GetControl<Button>("Panel/Favorite"), item.ToggleFavorite);
             _bindings.Button("Panel/Compare", () => UnityClient.Instance.CompareAsync(Parameters));
             _bindings.Button("Panel/Back", UnityClient.Instance.BackAsync);
             return Task.CompletedTask;

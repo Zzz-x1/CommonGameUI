@@ -20,7 +20,7 @@ public abstract partial class ClientPage : ClientView
     private int _sort;
     private ClientInventoryVm? _inventoryVm;
     private ClientShopVm? _shopVm;
-    public TextureRect SelectedIcon { get; private set; } = null!;
+    private (string Tab, ClientInventoryItemVm Item, int Index, long Version, float Offset, Rect2 Bounds)? _partnerOrigin;
 
     protected override async Task OnInitializeAsync(CancellationToken token)
     {
@@ -40,13 +40,11 @@ public abstract partial class ClientPage : ClientView
         if (Module == "Inventory")
         {
             _inventoryVm = this.CreateViewModel<ClientInventoryVm>("Inventory");
-            var row = GD.Load<PackedScene>("res://Scenes/Client/InventoryRow.tscn");
-            foreach (var name in new[] { "装备", "材料" })
-            {
-                var mount = Get<Control>("Pages/" + name);
-                foreach (var child in mount.GetChildren()) child.Free();
-                this.BindCollection(name == "装备" ? "Inventory.Equipment" : "Inventory.Materials", new InventoryGridTarget(this, mount, row));
-            }
+            Refresh();
+            var sources = _inventoryVm.AsSource();
+            var bind = this.GetBinder();
+            bind.Items(Get<ListView>("Pages/装备"), sources.Equipment, static item => item.Id, SetupCard);
+            bind.Items(Get<ListView>("Pages/材料"), sources.Materials, static item => item.Id, SetupCard);
         }
         if (Module == "Shop")
         {
@@ -184,12 +182,54 @@ public abstract partial class ClientPage : ClientView
 
         items.ApplySnapshot(Entries(tab).ToArray(), row => row.Id, id => id, CreateRow, RefreshRow);
     }
-    private Task OpenInventoryAsync(string tab, ClientInventoryItemVm row)
+    internal static void SetupCard(IUINode row, BindingSource<ClientInventoryItemVm> source)
     {
-        var items = tab == "装备" ? _inventoryVm!.Equipment : _inventoryVm!.Materials;
-        SelectedIcon = Get<Control>("Pages/" + tab).GetChild<Control>(items.IndexOf(row)).GetNode<TextureRect>("Icon");
-        return App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(Catalog.Items[row.Id].Id));
+        var bind = row.GetBinder();
+        var item = source.AsSource();
+        bind.Text(row.GetControl<Label>("Title"), item.Title);
+        bind.Text(row.GetControl<Label>("Info"), item.Info);
+        bind.Apply(row.GetControl<TextureRect>("Icon"), item.Icon, static (icon, value) => icon.Texture = value);
+        bind.Command((Button)row.GetRoot(), item.Select);
     }
+
+    private Task OpenInventoryAsync(string tab, ClientInventoryItemVm item)
+    {
+        var list = Get<ListView>("Pages/" + tab);
+        if (!list.TryGetItemView(item.Id, out var row, out var version))
+            return Task.CompletedTask;
+        // Keep only page-relative geometry. The card can be rebound while the overlay is flying.
+        var icon = row.GetControl<TextureRect>("Icon");
+        var local = Root.GetGlobalTransformWithCanvas().AffineInverse() * icon.GetGlobalTransformWithCanvas();
+        var id = Catalog.Items[item.Id].Id;
+        var items = tab == "装备" ? _inventoryVm!.Equipment : _inventoryVm!.Materials;
+        var bounds = new Rect2(local.Origin / Root.Size, local.BasisXform(icon.Size) / Root.Size);
+        _partnerOrigin = (tab, item, items.IndexOf(item), version, list.Offset, bounds);
+        return App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(id));
+    }
+
+    internal void ValidatePartnerGeneration()
+    {
+        // Covered lists suspend assignments and lookups. Check before the inventory is covered.
+        if (_partnerOrigin is { } origin &&
+            (!Get<ListView>("Pages/" + origin.Tab).TryGetItemView(origin.Item.Id, out _, out var version) ||
+             version != origin.Version))
+            _partnerOrigin = null;
+    }
+
+    internal Rect2? PartnerBounds(string id)
+    {
+        if (_partnerOrigin is not { } origin || origin.Tab != Tabs.CurrentName ||
+            Catalog.Items[origin.Item.Id].Id != id || Get<ListView>("Pages/" + origin.Tab).Offset != origin.Offset)
+            return null;
+
+        // The collection refreshes after the pop. Also check the live filter and order now.
+        var items = origin.Tab == "装备" ? _inventoryVm!.Equipment : _inventoryVm!.Materials;
+        if (items.ElementAtOrDefault(origin.Index) != origin.Item ||
+            Entries(origin.Tab).Skip(origin.Index).FirstOrDefault(-1) != origin.Item.Id)
+            return null;
+        return origin.Bounds;
+    }
+
     private IEnumerable<int> Entries(string tab)
     {
         var ids = Module switch
@@ -259,13 +299,6 @@ public abstract partial class ClientPage : ClientView
         if (Module == "Characters")
         {
             await App.RunAsync(() => App.Shell.Pages.PushAsync<HeroDetailsView>(id));
-            return;
-        }
-
-        if (Module == "Inventory")
-        {
-            SelectedIcon = Get<TextureRect>(path + "/Icon");
-            await App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(Catalog.Items[id].Id));
             return;
         }
 
