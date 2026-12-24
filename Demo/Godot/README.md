@@ -58,7 +58,7 @@ Godot 4.7.2 .NET / .NET 10 的纯 UI 客户端，包含本地业务与存档。
 
 打开装备详情并收藏，返回背包后选择「仅收藏」。再次进入详情取消收藏，返回后这张卡片会移出列表。清除筛选，再滚动或更换排序。点击移动过的卡片，详情应对应卡片当前的物品。
 
-`ClientPage.SetupCard` 在每张原生卡片创建时执行一次。标题、图标和 `Select` 命令随当前 VM 切换。业务通过 `ClientInventoryItemVm.Open` 指定动作。背包按物品 ID 调用 `TryGetItemView` 取得详情入口图标。异步加载后需再次核对原生行及绑定代次。测试中同一张卡片用于记录选择，并验证按下后滚走再滚回不会触发旧点击。
+`ClientPage.SetupCard` 在每张原生卡片创建时执行一次。标题、图标和 `Select` 命令随当前 VM 切换。业务通过 `ClientInventoryItemVm.Open` 指定动作。背包按物品 ID 调用 `TryGetItemView` 取得详情入口图标。转场只记录点击时的物品 ID 和图标在页面中的相对位置。飞行图使用详情 VM 的贴图，筛选或滚动时原卡片可以继续复用。异步加载后需再次核对原生行及绑定代次。测试中同一张卡片用于记录选择，并验证按下后滚走再滚回不会触发旧点击。
 
 需要主动定位时用 `await list.ScrollToAsync(id)`。物品被筛掉或删除时返回 `false`。可用 `ScrollToTop()` 和 `ScrollToBottom()` 回到两端，`ForEachVisibleItem` 只访问已就绪的可见行。
 

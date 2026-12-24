@@ -1,40 +1,38 @@
-using Transitions = global::UIFramework.Transitions;
-using UINode = global::UIFramework.UINode;
 using EngineUI = global::UIFramework.Godot;
 using Godot;
 using UIFramework;
 using UIFramework.Godot;
+using UIFramework.Mvvm;
 
 namespace HierarchyDemo;
 
 // A project animation, deliberately built only on the existing Source/Target contract.
 public sealed class ItemPartnerTransition : IUITransition
 {
-    public const double Duration = .48;
-    public IUITransitionRun Create(TransitionContext context)
-    {
-        var details = (ItemDetailsView)context.Node;
-        var partner = ReferenceEquals(context.Node, context.Source) ? context.Target : context.Source;
-        var inventory = (InventoryView)partner!;
-        return new Run(context, details.GetRoot(), inventory.SelectedIcon,
-            details.GetControl<TextureRect>("Icon"), context.Container!.GetRoot());
-    }
-
     private sealed class Run : IUITransitionRun
     {
         private readonly TransitionContext _context;
-        private readonly Control _page, _mount;
-        private readonly TextureRect _small, _large;
-        private readonly Color _pageColor, _smallColor, _largeColor;
+        private readonly Control _page, _mount, _inventory;
+        private readonly Rect2 _origin;
+        private readonly TextureRect _large;
+        private readonly Color _pageColor, _largeColor;
         private readonly TextureRect _flying;
+        private CancellationToken _token;
 
-        public Run(TransitionContext context, Control page, TextureRect small, TextureRect large, Control mount)
+        public Run(TransitionContext context, ItemDetailsView details, Control inventory, Rect2 origin)
         {
-            _context = context; _page = page; _small = small; _large = large; _mount = mount;
-            _pageColor = page.Modulate; _smallColor = small.SelfModulate; _largeColor = large.SelfModulate;
+            _context = context;
+            _page = details.GetRoot();
+            _large = details.GetControl<TextureRect>("Icon");
+            _mount = context.Container!.GetRoot();
+            _inventory = inventory;
+            _origin = origin;
+            _pageColor = _page.Modulate;
+            _largeColor = _large.SelfModulate;
             _flying = new TextureRect
             {
-                Name = "FlyingItemPortrait", Texture = small.Texture, Visible = false,
+                Name = "FlyingItemPortrait", Visible = false,
+                Texture = details.GetViewModel<ClientItemVm>("Item").Icon,
                 MouseFilter = Control.MouseFilterEnum.Ignore, ZIndex = 100,
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                 StretchMode = TextureRect.StretchModeEnum.Scale, SelfModulate = _largeColor
@@ -51,10 +49,17 @@ public sealed class ItemPartnerTransition : IUITransition
             return new Rect2(from, size);
         }
 
+        private Rect2 CardRectangle()
+        {
+            var page = Rectangle(_inventory);
+            return new Rect2(page.Position + page.Size * _origin.Position, page.Size * _origin.Size);
+        }
+
         private void Apply(float progress)
         {
-            // Sample live rectangles so resizing does not leave an outdated destination.
-            var small = Rectangle(_small); var large = Rectangle(_large);
+            // Follow page resizing without sampling a recycled cell.
+            var small = CardRectangle();
+            var large = Rectangle(_large);
             var start = _context.Entering ? small : large;
             var end = _context.Entering ? large : small;
             var eased = 1 - Mathf.Pow(1 - progress, 3);
@@ -66,17 +71,15 @@ public sealed class ItemPartnerTransition : IUITransition
             _page.Modulate = new Color(_pageColor.R, _pageColor.G, _pageColor.B, _pageColor.A * pageAlpha);
         }
 
-        private CancellationToken _token;
         public async Task PlayAsync(CancellationToken token)
         {
             _token = token;
             token.ThrowIfCancellationRequested();
-            var origin = Rectangle(_context.Entering ? _small : _large);
+            var origin = _context.Entering ? CardRectangle() : Rectangle(_large);
             _flying.Position = origin.Position;
             _flying.Size = origin.Size;
             _flying.Show();
             // Alpha keeps layout active. Visibility=false would collapse a Container child.
-            _small.SelfModulate = new Color(_smallColor.R, _smallColor.G, _smallColor.B, 0);
             _large.SelfModulate = new Color(_largeColor.R, _largeColor.G, _largeColor.B, 0);
             if (_context.Entering) _page.Modulate = new Color(_pageColor.R, _pageColor.G, _pageColor.B, 0);
             var host = (EngineUI.UIHost)_context.Node.Context.Host;
@@ -105,8 +108,19 @@ public sealed class ItemPartnerTransition : IUITransition
                 _flying.QueueFree();
             }
             if (!_token.IsCancellationRequested || GodotObject.IsInstanceValid(_page)) _page.Modulate = _pageColor;
-            if (!_token.IsCancellationRequested || GodotObject.IsInstanceValid(_small)) _small.SelfModulate = _smallColor;
             if (!_token.IsCancellationRequested || GodotObject.IsInstanceValid(_large)) _large.SelfModulate = _largeColor;
         }
+    }
+
+    public const double Duration = .48;
+
+    public IUITransitionRun Create(TransitionContext context)
+    {
+        var details = (ItemDetailsView)context.Node;
+        var partner = ReferenceEquals(context.Node, context.Source) ? context.Target : context.Source;
+        var inventory = (InventoryView)partner!;
+        if (inventory.PartnerOrigin is not { } origin || origin.Id != details.Parameters)
+            return new InstantTransition();
+        return new Run(context, details, inventory.GetRoot(), origin.Bounds);
     }
 }

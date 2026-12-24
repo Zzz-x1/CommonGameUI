@@ -20,7 +20,7 @@ public abstract partial class ClientPage : ClientView
     private int _sort;
     private ClientInventoryVm? _inventoryVm;
     private ClientShopVm? _shopVm;
-    public TextureRect SelectedIcon { get; private set; } = null!;
+    internal (string Id, Rect2 Bounds)? PartnerOrigin { get; private set; }
 
     protected override async Task OnInitializeAsync(CancellationToken token)
     {
@@ -196,8 +196,12 @@ public abstract partial class ClientPage : ClientView
     {
         if (!Get<ListView>("Pages/" + tab).TryGetItemView(item.Id, out var row))
             return Task.CompletedTask;
-        SelectedIcon = row.GetControl<TextureRect>("Icon");
-        return App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(Catalog.Items[item.Id].Id));
+        // Keep only page-relative geometry. The card can be rebound while the overlay is flying.
+        var icon = row.GetControl<TextureRect>("Icon");
+        var local = Root.GetGlobalTransformWithCanvas().AffineInverse() * icon.GetGlobalTransformWithCanvas();
+        var id = Catalog.Items[item.Id].Id;
+        PartnerOrigin = (id, new Rect2(local.Origin / Root.Size, local.BasisXform(icon.Size) / Root.Size));
+        return App.RunAsync(() => App.Shell.Pages.PushAsync<ItemDetailsView>(id));
     }
 
     private IEnumerable<int> Entries(string tab)
