@@ -127,20 +127,38 @@ internal static class BaseButtonAdapterDefinition
     private sealed class ButtonTarget : ICommandTarget
     {
         private readonly BaseButton _button;
+        private Action? _pressedBinding;
 
         public ButtonTarget(BaseButton button)
         {
             _button = button;
+            _button.ButtonDown += Capture;
             _button.Pressed += Invoke;
         }
 
         public event Action? Invoked;
-        private void Invoke() => Invoked?.Invoke();
+
+        private void Capture()
+        {
+            _pressedBinding = Invoked;
+        }
+
+        private void Invoke()
+        {
+            // A recycled card has a new command subscription, even when the key returns to A.
+            var pressed = _pressedBinding;
+            _pressedBinding = null;
+            if (pressed == null || ReferenceEquals(pressed, Invoked)) Invoked?.Invoke();
+        }
+
         public void SetEnabled(bool enabled) => _button.Disabled = !enabled;
 
         public void Dispose()
         {
-            if (GodotObject.IsInstanceValid(_button)) _button.Pressed -= Invoke;
+            _pressedBinding = null;
+            if (!GodotObject.IsInstanceValid(_button)) return;
+            _button.ButtonDown -= Capture;
+            _button.Pressed -= Invoke;
         }
     }
 }
