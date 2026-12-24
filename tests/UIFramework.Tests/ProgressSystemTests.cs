@@ -172,7 +172,7 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
                 starts++;
                 return end.Task;
             }, _ => cleanups++));
-        var open = panel.OpenAsync(new Window<Card>("Card", () => card), transition: effect, origin: () => card);
+        var open = panel.OpenAsync(new Window<Card>("Card", () => card), transition: effect);
         host.Tick();
         if (nativeFirst) end.SetResult(true);
         host.Tick(nativeFirst ? 0.5f : 1);
@@ -299,7 +299,7 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
                 host.Pump();
                 return Task.CompletedTask;
             }));
-        var open = panel.OpenAsync(new Window<Card>("Card"), transition: effect, origin: () => panel);
+        var open = panel.OpenAsync(new Window<Card>("Card"), transition: effect);
         host.Tick();
         Assert.False(open.IsCompleted);
         host.Tick();

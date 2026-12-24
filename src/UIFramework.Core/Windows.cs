@@ -33,7 +33,6 @@ public abstract class WindowRef
     internal long Order;
     internal WindowRef? From;
     internal IUITransition? ReturnTransition;
-    internal Func<object?>? Origin;
 
     internal WindowRef(WindowChannel channel, WindowViewBase view)
     {
@@ -52,7 +51,6 @@ public abstract class WindowRef
         Published = false;
         From = null;
         ReturnTransition = null;
-        Origin = null;
         Instance = null;
         Channel = null;
     }
@@ -108,7 +106,7 @@ public abstract partial class ContainerNode
 
     internal UIOperation<WindowRef<T>> OpenWindow<T>(string resource, Func<T> create, Action<T>? setArgs,
         WindowInstanceMode mode, NodeCacheMode cache, CancellationToken token, IUITransition? transition,
-        Func<object?>? origin, DialogSession? dialog = null) where T : WindowViewBase
+        DialogSession? dialog = null) where T : WindowViewBase
     {
         VerifyWindowHost();
         if (string.IsNullOrWhiteSpace(resource)) throw new ArgumentException("A resource path is required.");
@@ -127,7 +125,7 @@ public abstract partial class ContainerNode
             {
                 result.Result = (WindowRef<T>)reference;
                 setArgs?.Invoke((T)reference.Instance!);
-            }, setArgs != null) { Dialog = dialog, Transition = transition, Origin = origin };
+            }, setArgs != null) { Dialog = dialog, Transition = transition };
         Context.Kernel.Enqueue(request, result, token);
         return result;
     }
@@ -188,21 +186,19 @@ public abstract partial class ContainerNode
 public partial class PanelContainerNode
 {
     public UIOperation<WindowRef<TView>> OpenAsync<TView>(Window<TView> window,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : WindowView, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : WindowView, new()
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken, transition, origin);
+        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken, transition);
     }
 
     public UIOperation<WindowRef<TView>> OpenAsync<TView, TArgs>(Window<TView, TArgs> window, TArgs args,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : WindowView<TArgs>, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : WindowView<TArgs>, new()
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition, origin);
+        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition);
     }
 
     public UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default,
@@ -228,21 +224,19 @@ public partial class PanelContainerNode
 public partial class StackContainerNode
 {
     public UIOperation<WindowRef<TView>> PushAsync<TView>(Window<TView> window,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : WindowView, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : WindowView, new()
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken, transition, origin);
+        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken, transition);
     }
 
     public UIOperation<WindowRef<TView>> PushAsync<TView, TArgs>(Window<TView, TArgs> window, TArgs args,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : WindowView<TArgs>, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : WindowView<TArgs>, new()
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition, origin);
+        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition);
     }
 
     public UIOperation PopAsync(CancellationToken cancellationToken = default,

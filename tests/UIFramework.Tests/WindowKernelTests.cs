@@ -562,7 +562,7 @@ public sealed class WindowKernelTests
         var enter = new Animation();
         var shared = new Animation();
         using var cancel = new CancellationTokenSource();
-        var open = windows.OpenAsync(settings, cancel.Token, Transitions.Group(enter: enter, shared: shared), () => settings);
+        var open = windows.OpenAsync(settings, cancel.Token, Transitions.Group(enter: enter, shared: shared));
         host.Tick();
         cancel.Cancel();
         var first = new Exception("enter");

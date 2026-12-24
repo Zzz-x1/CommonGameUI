@@ -13,7 +13,6 @@ internal sealed partial class WindowRequest
     internal readonly ContainerNode Owner;
     internal readonly WindowAction Action;
     internal IUITransition? Transition;
-    internal Func<object?>? Origin;
     private readonly WindowChannel? _channel;
     private readonly bool _withArgs;
     private List<WindowRef>? _removed;
@@ -180,7 +179,7 @@ internal sealed partial class WindowRequest
         var history = Owner.Openings;
         int keep = target == null ? Math.Max(0, history.Count - 1) : history.IndexOf(target) + 1;
         if (target != null && keep == 0) throw new InvalidOperationException("Opening is no longer in this stack.");
-        // Never borrow the direct return effect or origin from an expired dialog.
+        // Never borrow the direct return effect from an expired dialog.
         while (keep > 0 && history[keep - 1].Dialog?.Expired == true)
             keep--;
         Next = keep == 0 ? null : history[keep - 1].Instance;
@@ -325,7 +324,6 @@ internal sealed partial class WindowRequest
             Opening.Order = order;
             Opening.From = _from;
             Opening.ReturnTransition = Transition;
-            Opening.Origin = Origin;
             var index = Owner.Openings.Count;
             while (index != 0 && Owner.Openings[index - 1].Order > order) index--;
             Owner.Openings.Insert(index, Opening);

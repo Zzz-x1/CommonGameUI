@@ -40,7 +40,6 @@ internal sealed partial class WindowRequest
             source.Self.From == (Next as WindowViewBase)?.Self)
         {
             Transition ??= source.Self.ReturnTransition;
-            Origin ??= source.Self.Origin;
         }
         else Transition ??= (Next ?? _source)?.Transition ?? Owner.DefaultTransition;
         return Transition is Transitions.Paired pair ? _closing ? pair.Close : pair.Open : Transition;
@@ -77,7 +76,7 @@ internal sealed partial class WindowRequest
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
 
-    private TransitionContext Describe(PageView node, bool entering, object? origin)
+    private TransitionContext Describe(PageView node, bool entering)
     {
         var direction = Owner is not StackContainerNode ? TransitionDirection.None :
             _closing ? TransitionDirection.Backward : TransitionDirection.Forward;
@@ -85,7 +84,6 @@ internal sealed partial class WindowRequest
         {
             SourceIndex = (Owner as EmbeddedTabs)?.Selected?.Index,
             TargetIndex = _page?.Index,
-            Origin = origin,
             CancellationToken = _playback!.Token
         };
     }
@@ -112,8 +110,7 @@ internal sealed partial class WindowRequest
             (_source?.Element as ITransitionLayout)?.PrepareLayout();
             (Next?.Element as ITransitionLayout)?.PrepareLayout();
             Check(token);
-            var origin = Origin?.Invoke();
-            var principal = Describe((_closing ? _source : Next)!, !_closing, origin);
+            var principal = Describe((_closing ? _source : Next)!, !_closing);
             recipe = Transitions.Resolve(recipe, principal);
             if (Transition is not Transitions.Paired) Transition = recipe;
             if (recipe is Transitions.Paired pair)
@@ -121,10 +118,10 @@ internal sealed partial class WindowRequest
             if (recipe is Transitions.Grouped group)
             {
                 if (group.Exit != null && _source != null)
-                    Prepare(ref _exit, group.Exit, _closing ? principal : Describe(_source, false, origin), token);
+                    Prepare(ref _exit, group.Exit, _closing ? principal : Describe(_source, false), token);
                 if (group.Enter != null && Next != null)
-                    Prepare(ref _enter, group.Enter, _closing ? Describe(Next, true, origin) : principal, token);
-                if (group.Shared != null && origin != null) Prepare(ref _shared, group.Shared, principal, token);
+                    Prepare(ref _enter, group.Enter, _closing ? Describe(Next, true) : principal, token);
+                if (group.Shared != null) Prepare(ref _shared, group.Shared, principal, token);
             }
             else Prepare(ref _enter, recipe, principal, token);
             Play(_exit, token);

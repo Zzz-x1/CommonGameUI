@@ -123,24 +123,24 @@ public sealed class EmbeddedTabs : ContainerNode
     }
 
     public UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default,
-        IUITransition? transition = null, Func<object?>? origin = null)
+        IUITransition? transition = null)
     {
-        return Select(Find(name), cancellationToken, transition, origin);
+        return Select(Find(name), cancellationToken, transition);
     }
 
     public UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
     {
-        return Select(null, cancellationToken, transition, null);
+        return Select(null, cancellationToken, transition);
     }
 
-    private UIOperation Select(Page? page, CancellationToken token, IUITransition? transition, Func<object?>? origin)
+    private UIOperation Select(Page? page, CancellationToken token, IUITransition? transition)
     {
         VerifyWindowHost();
         if (!IsVisible || ParentView.Window.Self.Closing != null || Context.Kernel.IsExiting(ParentView))
             throw new InvalidOperationException("Only an open, visible page can switch tabs.");
         var result = new UIOperation();
         Context.Kernel.Enqueue(new WindowRequest(this, page, warm: false)
-            { Transition = transition, Origin = origin }, result, token);
+            { Transition = transition }, result, token);
         return result;
     }
 

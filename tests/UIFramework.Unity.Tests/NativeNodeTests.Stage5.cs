@@ -68,7 +68,7 @@ namespace UIFramework.Tests.Unity
             int cleanups = 0, arrivals = 0, returns = 0;
             var shared = Effects.Async(context =>
             {
-                Assert.AreSame(icon, context.Origin);
+                Assert.AreSame(icon, ((InventoryView)context.Source).GetRoot().Find("MaterialsButton"));
                 Assert.IsFalse(bag.View.IsInteractive);
                 arrivals++;
                 return hold.Task;
@@ -77,13 +77,13 @@ namespace UIFramework.Tests.Unity
                 open: Effects.Group(enter: Native.Timeline(null, null, _ => cleanups++), shared: shared),
                 close: Effects.Group(shared: Effects.Async(context =>
                 {
-                    Assert.AreSame(icon, context.Origin);
+                    Assert.AreSame(icon, ((InventoryView)context.Target).GetRoot().Find("MaterialsButton"));
                     Assert.AreSame(bag.View, context.Target);
                     returns++;
                     return Task.CompletedTask;
                 })));
 
-            var opening = pages.PushAsync(item, transition: pair, origin: () => icon);
+            var opening = pages.PushAsync(item, transition: pair);
             while (arrivals == 0 && !opening.IsCompleted)
                 await Task.Yield();
             if (opening.IsCompleted) opening.GetResult();
@@ -105,7 +105,7 @@ namespace UIFramework.Tests.Unity
             detail = new AnimatedItem { Clip = clip };
             hold = new TaskCompletionSource<bool>();
             using var cancel = new CancellationTokenSource();
-            var canceled = pages.PushAsync(item, cancel.Token, transition: pair, origin: () => icon);
+            var canceled = pages.PushAsync(item, cancel.Token, transition: pair);
             while (arrivals < 2 && !canceled.IsCompleted)
                 await Task.Yield();
             cancel.Cancel();
@@ -132,7 +132,7 @@ namespace UIFramework.Tests.Unity
                 shared: Effects.Async(_ => Task.FromException(original)));
             try
             {
-                await pages.PushAsync(item, transition: broken, origin: () => icon);
+                await pages.PushAsync(item, transition: broken);
                 Assert.Fail("Failed transition committed");
             }
             catch (InvalidOperationException error)
@@ -154,7 +154,7 @@ namespace UIFramework.Tests.Unity
                 {
                     arrivals++;
                     return hold.Task;
-                })), origin: () => icon);
+                })));
             while (arrivals < 3 && !child.IsCompleted)
                 await Task.Yield();
             if (child.IsCompleted) child.GetResult();

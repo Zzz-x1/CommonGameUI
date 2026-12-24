@@ -377,16 +377,19 @@ public sealed class ModalKernelTests
         var answer = modal.ShowDialogAsync(question, "Expired", token.Token);
         host.Tick();
         var old = Current;
-        int origins = 0;
+        int expiredReturns = 0;
         var top = modal.ShowDialogAsync(prompt, 42,
-            transition: Transitions.Pair(Transitions.None, Transitions.Group()),
-            origin: () => ++origins);
+            transition: Transitions.Pair(Transitions.None, Transitions.Group(shared: Transitions.Async(_ =>
+            {
+                expiredReturns++;
+                return Task.CompletedTask;
+            }))));
         host.Tick();
         modal.RequestDismiss(DismissSource.Backdrop);
         token.Cancel();
         host.Tick();
         Assert.Equal(42, top.GetResult());
-        Assert.Equal(0, origins);
+        Assert.Equal(0, expiredReturns);
         Assert.Throws<OperationCanceledException>(() => answer.GetResult());
         Assert.Equal(1, old.Activations);
         Assert.Equal(1, old.Closes);
@@ -401,7 +404,9 @@ public sealed class ModalKernelTests
     {
         await using var ui = await Create();
         using var token = new CancellationTokenSource();
-        var first = modal.EnqueueDialogAsync(question, "Invite A");
+        Func<Window<Question, string, bool>, string, CancellationToken, IUITransition?, UIOperation<bool>> enqueue =
+            modal.EnqueueDialogAsync;
+        var first = enqueue(question, "Invite A", default, null);
         var drop = modal.EnqueueDialogAsync(question, "Expired", token.Token);
         var second = modal.EnqueueDialogAsync(prompt, 8);
         token.Cancel();
@@ -873,7 +878,7 @@ public sealed class ModalKernelTests
         var bad = new Exception("failed");
         var request = modal.OpenAsync(settings, transition: Transitions.Group(
             enter: Transitions.Async(_ => native.Task),
-            shared: Transitions.Async(_ => throw bad)), origin: () => settings);
+            shared: Transitions.Async(_ => throw bad)));
         host.Tick();
         var mask = Assert.Single(masks.Made);
         Assert.True(mask.Visible);

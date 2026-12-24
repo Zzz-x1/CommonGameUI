@@ -40,7 +40,7 @@ public partial class Main
         int cleanups = 0, arrivals = 0, returns = 0;
         var shared = Effects.Async(context =>
         {
-            Check(context.Origin == icon && !bag.View.IsInteractive, "Missing or interactive source");
+            Check(context.Source == bag.View && bag.View.GetControl<Button>("MaterialsButton") == icon && !bag.View.IsInteractive, "Missing or interactive source");
             arrivals++;
             return hold.Task;
         });
@@ -48,12 +48,12 @@ public partial class Main
             open: Effects.Group(enter: Native.Animation("Animator", "reveal", "reveal", _ => cleanups++), shared: shared),
             close: Effects.Group(shared: Effects.Async(context =>
             {
-                Check(context.Origin == icon && context.Target == bag.View, "Return lost its opening identity");
+                Check(context.Target == bag.View && bag.View.GetControl<Button>("MaterialsButton") == icon && context.Source == detail, "Return lost its opening identity");
                 returns++;
                 return Task.CompletedTask;
             })));
 
-        var opening = pages.PushAsync(item, transition: pair, origin: () => icon);
+        var opening = pages.PushAsync(item, transition: pair);
         while (arrivals == 0 && !opening.IsCompleted)
             await host.NextFrameAsync();
         if (opening.IsCompleted) opening.GetResult();
@@ -71,7 +71,7 @@ public partial class Main
         detail = new AnimatedItem();
         hold = new TaskCompletionSource<bool>();
         using var cancellation = new CancellationTokenSource();
-        var canceled = pages.PushAsync(item, cancellation.Token, transition: pair, origin: () => icon);
+        var canceled = pages.PushAsync(item, cancellation.Token, transition: pair);
         while (arrivals < 2 && !canceled.IsCompleted)
             await host.NextFrameAsync();
         cancellation.Cancel();
@@ -96,7 +96,7 @@ public partial class Main
             shared: Effects.Async(_ => Task.FromException(original)));
         try
         {
-            await pages.PushAsync(item, transition: broken, origin: () => icon);
+            await pages.PushAsync(item, transition: broken);
             throw new InvalidOperationException("Failed transition committed");
         }
         catch (InvalidOperationException error) when (ReferenceEquals(error, original))
@@ -113,7 +113,7 @@ public partial class Main
             {
                 arrivals++;
                 return hold.Task;
-            })), origin: () => icon);
+            })));
         while (arrivals < 3 && !child.IsCompleted)
             await host.NextFrameAsync();
         if (child.IsCompleted) child.GetResult();

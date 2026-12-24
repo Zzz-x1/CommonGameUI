@@ -98,21 +98,19 @@ public partial class ModalContainerNode
     }
 
     public UIOperation<WindowRef<TView>> OpenAsync<TView>(Window<TView> window,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : WindowView, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : WindowView, new()
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken, transition, origin);
+        return OpenWindow(window.Resource, window.Create, null, window.WindowMode, window.CacheMode, cancellationToken, transition);
     }
 
     public UIOperation<WindowRef<TView>> OpenAsync<TView, TArgs>(Window<TView, TArgs> window, TArgs args,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : WindowView<TArgs>, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : WindowView<TArgs>, new()
     {
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
-        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition, origin);
+        return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition);
     }
 
     public UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default,
@@ -146,36 +144,31 @@ public partial class ModalContainerNode
     }
 
     public UIOperation<TResult> ShowDialogAsync<TView, TResult>(Window<TView, ValueTuple, TResult> window,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : Dialog<TResult>, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : Dialog<TResult>, new()
     {
-        return Ask(window, default, cancellationToken, false, transition, origin);
+        return Ask(window, default, cancellationToken, false, transition);
     }
 
     public UIOperation<TResult> EnqueueDialogAsync<TView, TResult>(Window<TView, ValueTuple, TResult> window,
-        CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : Dialog<TResult>, new()
+        CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : Dialog<TResult>, new()
     {
-        return Ask(window, default, cancellationToken, true, transition, origin);
+        return Ask(window, default, cancellationToken, true, transition);
     }
 
     public UIOperation<TResult> ShowDialogAsync<TView, TArgs, TResult>(Window<TView, TArgs, TResult> window,
-        TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : Dialog<TArgs, TResult>, new()
+        TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : Dialog<TArgs, TResult>, new()
     {
-        return Ask(window, args, cancellationToken, false, transition, origin);
+        return Ask(window, args, cancellationToken, false, transition);
     }
 
     public UIOperation<TResult> EnqueueDialogAsync<TView, TArgs, TResult>(Window<TView, TArgs, TResult> window,
-        TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null,
-        Func<object?>? origin = null) where TView : Dialog<TArgs, TResult>, new()
+        TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : Dialog<TArgs, TResult>, new()
     {
-        return Ask(window, args, cancellationToken, true, transition, origin);
+        return Ask(window, args, cancellationToken, true, transition);
     }
 
     private UIOperation<TResult> Ask<TView, TArgs, TResult>(Window<TView, TArgs, TResult> window,
-        TArgs args, CancellationToken token, bool enqueue, IUITransition? transition,
-        Func<object?>? origin) where TView : Dialog<TArgs, TResult>, new()
+        TArgs args, CancellationToken token, bool enqueue, IUITransition? transition) where TView : Dialog<TArgs, TResult>, new()
     {
         VerifyWindowHost();
         if (window == null) throw new ArgumentNullException(nameof(window));
@@ -202,7 +195,7 @@ public partial class ModalContainerNode
             try
             {
                 OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode,
-                    window.CacheMode, token, transition, origin, session);
+                    window.CacheMode, token, transition, session);
             }
             catch
             {

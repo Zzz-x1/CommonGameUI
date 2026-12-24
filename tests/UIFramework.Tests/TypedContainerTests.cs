@@ -97,6 +97,32 @@ public sealed class TypedContainerTests
         }
     }
 
+    private readonly record struct IconArgs(int ItemId, float DurationSeconds) : ITransitionTiming;
+
+    private sealed class Fly : TransitionSystem<bool, IconArgs>
+    {
+        internal int? BoundId;
+        internal readonly List<(int Id, bool Entering)> Drawn = new();
+        internal int Cleanups;
+
+        public override void Prepare(in TransitionContext context, ref bool entering, in IconArgs args)
+        {
+            entering = context.Entering;
+            Assert.IsType<Inventory>(entering ? context.Source : context.Target);
+            Assert.Equal(args.ItemId, Assert.IsType<Item>(context.Node).Parameters);
+        }
+
+        public override void Process(float progress, ref bool entering, in IconArgs args)
+        {
+            if (BoundId == args.ItemId) Drawn.Add((args.ItemId, entering));
+        }
+
+        public override void Cleanup(ref bool entering, in IconArgs args)
+        {
+            Cleanups++;
+        }
+    }
+
     private readonly ManualHost host = new();
     private readonly Loader loader = new();
     private readonly StackContainerNode pages = new();
@@ -316,11 +342,33 @@ public sealed class TypedContainerTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedEffectUsesTypedArgumentsAndRechecksTheItemOnDirectReturn(bool present)
+    {
+        await using var ui = await Create();
+        Tick(pages.PushAsync(inventory));
+        var fly = new Fly { BoundId = 7 };
+        var group = Transitions.Group(shared: fly.WithArgs(new IconArgs(7, 0)));
+        // Method-group conversion checks the exact public signature, including optional parameters.
+        Func<Window<Item, int>, int, CancellationToken, IUITransition?, UIOperation<WindowRef<Item>>> push = pages.PushAsync;
+        Tick(push(item, 7, default, Transitions.Pair(group, group)));
+        Assert.Equal((7, true), Assert.Single(fly.Drawn));
+        fly.BoundId = present ? 7 : 8;
+        var back = pages.PopAsync();
+        host.Tick();
+        back.GetResult();
+        Assert.Equal(2, fly.Cleanups);
+        if (present) Assert.Equal((7, false), fly.Drawn[1]);
+        else Assert.Single(fly.Drawn);
+    }
+
+    [Theory]
     [InlineData("pop")]
     [InlineData("reference")]
     [InlineData("single")]
     [InlineData("explicit")]
-    public async Task DirectReturnReusesTheAcceptedOpeningAndResolvesItsOriginAgain(string route)
+    public async Task DirectReturnReusesTheAcceptedPairUnlessExplicitlyOverridden(string route)
     {
         await using var ui = await Create();
         var trace = new List<string>();
@@ -328,20 +376,18 @@ public sealed class TypedContainerTests
         {
             return Transitions.Async(context =>
             {
-                trace.Add($"{name}/{context.Node.Name}/{context.Entering}/{context.Origin}");
+                trace.Add($"{name}/{context.Node.Name}/{context.Entering}");
                 return Task.CompletedTask;
             });
         }
         var original = Tick(pages.PushAsync(inventory));
         original.View.Transition = Mark("wrong");
-        object? icon = "before";
         var pair = Transitions.Pair(
             open: Transitions.Group(exit: Mark("out"), enter: Mark("open"), shared: Mark("expand")),
             close: Transitions.Group(exit: Mark("close"), enter: Mark("in"), shared: Mark("collapse")));
-        Tick(pages.PushAsync(item, 7, transition: pair, origin: () => icon));
-        Assert.Equal(new[] { "out/Inventory/False/before", "open/Item/True/before", "expand/Item/True/before" }, trace);
+        Tick(pages.PushAsync(item, 7, transition: pair));
+        Assert.Equal(new[] { "out/Inventory/False", "open/Item/True", "expand/Item/True" }, trace);
         trace.Clear();
-        icon = "after";
         var back = route switch
         {
             "pop" => pages.PopAsync(),
@@ -351,19 +397,19 @@ public sealed class TypedContainerTests
         };
         host.Tick();
         back.GetResult();
-        if (route == "explicit") Assert.Equal(new[] { "override/Item/False/after" }, trace);
-        else Assert.Equal(new[] { "close/Item/False/after", "in/Inventory/True/after", "collapse/Item/False/after" }, trace);
+        if (route == "explicit") Assert.Equal(new[] { "override/Item/False" }, trace);
+        else Assert.Equal(new[] { "close/Item/False", "in/Inventory/True", "collapse/Item/False" }, trace);
         Assert.True(original.View.IsInteractive);
     }
 
     [Fact]
-    public async Task CrossLayerReturnNeverUsesAnIntermediateOriginOrOverride()
+    public async Task CrossLayerReturnUsesOnlyTheActualEndpointsAndDestinationEffect()
     {
         await using var ui = await Create();
         var home = Tick(pages.PushAsync(inventory));
         Tick(pages.PushAsync(item, 1));
         var pair = Transitions.Pair(Transitions.None, Transitions.Async(_ => throw new Exception()));
-        Tick(pages.PushAsync(item, 2, transition: pair, origin: () => throw new Exception()));
+        Tick(pages.PushAsync(item, 2, transition: pair));
         TransitionContext? observed = null;
         home.View.Transition = Transitions.Async(context =>
         {
@@ -375,7 +421,6 @@ public sealed class TypedContainerTests
         back.GetResult();
         Assert.Same(home.View, observed!.Target);
         Assert.Equal(2, ((Item)observed.Source!).Parameters);
-        Assert.Null(observed.Origin);
     }
 
     [Fact]
@@ -422,19 +467,23 @@ public sealed class TypedContainerTests
         var stop = new TaskCompletionSource<bool>();
         var calls = 0;
         var resolved = 0;
-        object? icon = new();
+        var bound = true;
+        var plays = 0;
         var pair = Transitions.Pair(Transitions.None, Transitions.Group(
             exit: Transitions.Async(_ =>
             {
                 calls++;
                 return Task.CompletedTask;
             }),
-            shared: Transitions.Async(_ => stop.Task)));
-        var top = Tick(pages.PushAsync(item, 2, transition: pair, origin: () =>
-        {
-            resolved++;
-            return icon;
-        }));
+            shared: Transitions.Async(context =>
+            {
+                Assert.Same(home.View, context.Target);
+                resolved++;
+                if (!bound) return Task.CompletedTask;
+                plays++;
+                return stop.Task;
+            })));
+        var top = Tick(pages.PushAsync(item, 2, transition: pair));
         using var cancel = new CancellationTokenSource();
         var back = pages.PopAsync(cancel.Token);
         host.Tick();
@@ -445,12 +494,13 @@ public sealed class TypedContainerTests
         host.Tick();
         Assert.Throws<OperationCanceledException>(back.GetResult);
         Assert.True(top.View.IsInteractive && !home.View.IsVisible);
-        icon = null;
+        bound = false;
         var retry = pages.PopAsync();
         host.Tick();
         retry.GetResult();
         Assert.Equal(2, calls);
         Assert.Equal(2, resolved);
+        Assert.Equal(1, plays);
         Assert.True(home.View.IsInteractive);
     }
 }
