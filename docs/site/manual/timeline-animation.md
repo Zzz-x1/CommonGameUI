@@ -4,7 +4,7 @@
 
 ## 用法
 
-Godot 使用 AnimationPlayer；Unity 同时支持 Timeline／PlayableDirector 和 legacy Animation／AnimationClip。轨道只写表现，restore 回调恢复所有轨道属性。
+Godot 使用 AnimationPlayer；Unity 同时支持 Timeline／PlayableDirector 和 legacy Animation／AnimationClip。轨道只写表现。项目可在可选的 restore 回调中恢复需要还原的属性。
 
 ```csharp
 Transition = Transitions.Animation("AnimationPlayer", "enter", "exit", root =>

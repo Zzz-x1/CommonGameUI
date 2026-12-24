@@ -4,7 +4,7 @@ Save rewards first, then animate art, text and cards. Skipping changes presentat
 
 ## Usage
 
-Godot uses AnimationPlayer; Unity supports Timeline/PlayableDirector and legacy Animation/AnimationClip. Tracks affect presentation only; restore resets every owned property.
+Godot uses AnimationPlayer; Unity supports Timeline/PlayableDirector and legacy Animation/AnimationClip. Tracks affect presentation only. Use the optional restore callback for properties the project needs to reset.
 
 ```csharp
 Transition = Transitions.Animation("AnimationPlayer", "enter", "exit", root =>
