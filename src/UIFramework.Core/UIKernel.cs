@@ -793,8 +793,18 @@ internal sealed partial class UIKernel(UIContext ui)
     private void Notify()
     {
         // Every slot has published its snapshot before an immediate binding can run.
+        foreach (var change in _changes)
+            if (!change.Nested) change.Old?.NotifyPresentation(subtree: true);
+        foreach (var slot in _batch)
+        {
+            if (!slot.Published || slot.Window?.Removed is not { } removed) continue;
+            for (int i = 0; i < removed.Count; i++)
+                removed[i].Instance!.NotifyPresentation(dormant: true, subtree: true);
+        }
         foreach (var slot in _batch)
             if (slot.Published) slot.Window?.NotifyArguments();
+        foreach (var change in _changes)
+            if (!change.Nested && change.Enter != null) change.Next?.NotifyPresentation(subtree: true);
         foreach (var change in _changes)
         {
             if (change.Slot == _modal && !change.Nested && !change.Removal) NotifyModal(change.Slot);

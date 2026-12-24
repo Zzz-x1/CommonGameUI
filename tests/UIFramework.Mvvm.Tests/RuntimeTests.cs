@@ -36,6 +36,19 @@ public class ClosingVm : IDisposable, IAsyncDisposable
 
 public class RuntimeTests
 {
+    private sealed class EqualOrder : ClosingVm
+    {
+        public override bool Equals(object? other)
+        {
+            return other is EqualOrder;
+        }
+
+        public override int GetHashCode()
+        {
+            return 1;
+        }
+    }
+
     private sealed class Host : IUIHost
     {
         public void VerifyAccess() { }
@@ -218,6 +231,78 @@ public class RuntimeTests
         click.Press(); await runtime.WhenIdleAsync(); await windows.ClearCacheAsync(); Assert.Equal(1, vm.Disposals);
     }
 
+    [Fact]
+    public async Task ClosingAndReopeningWithAnEqualVmIsolatesCommandCompletion()
+    {
+        await using var runtime = new MvvmRuntime();
+        await using var ui = Context(runtime);
+        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+        var windows = new PanelContainerNode();
+        await windows.AttachAsync(ui.Root, "Orders");
+        var node = await windows.OpenAsync<UINode>();
+        var first = new TaskCompletionSource();
+        var second = new TaskCompletionSource();
+        var old = new EqualOrder { Action = _ => first.Task };
+        var current = new EqualOrder { Action = _ => second.Task };
+        node.SetViewModel("Order", old);
+        var button = new Click();
+        node.BindCommand("Order.Close", button);
+        button.Press();
+        Assert.False(button.Enabled);
+        await windows.CloseAsync(node);
+        node.SetViewModel("Order", current);
+        Assert.Same(node, await windows.OpenAsync<UINode>());
+        Assert.True(button.Enabled);
+        button.Press();
+        Assert.False(button.Enabled);
+        first.SetResult();
+        await Task.Yield();
+        runtime.ObserveTasks();
+        Assert.False(button.Enabled);
+        second.SetResult();
+        await runtime.WhenIdleAsync();
+        Assert.True(button.Enabled);
+        Assert.Equal(0, old.Disposals + current.Disposals);
+    }
+
+    [Fact]
+    public async Task VisibleModalBackgroundUpdatesAndCachedCollectionsRebuildFromLatestSource()
+    {
+        await using var runtime = new MvvmRuntime();
+        await using var ui = Context(runtime);
+        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+        var windows = new PanelContainerNode();
+        await windows.AttachAsync(ui.Root, "Windows");
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        var shop = await windows.OpenAsync<UINode>();
+        var vm = new OwnedVm();
+        shop.SetViewModel("Shop", vm);
+        var target = new ListTarget();
+        shop.BindCollection("Shop.Items", target);
+        var modal = await dialogs.OpenAsync<UINode>();
+        Assert.True(shop.IsVisible);
+        Assert.False(shop.IsActive);
+        var item = new OwnedVm();
+        vm.Items.Add(item);
+        Assert.Same(item, Assert.Single(target.Items));
+        await dialogs.CloseAsync(modal);
+        await windows.HideAsync(shop);
+        vm.Items.Clear();
+        Assert.Single(target.Items);
+        await windows.ShowAsync(shop);
+        Assert.Empty(target.Items);
+        await windows.CloseAsync(shop);
+        var previous = vm.Items;
+        var latest = new OwnedVm();
+        vm.Items = new() { latest };
+        previous.Add(item);
+        Assert.Empty(target.Items);
+        Assert.Same(shop, await windows.OpenAsync<UINode>());
+        previous.Clear();
+        Assert.Same(latest, Assert.Single(target.Items));
+    }
+
     [Fact] public async Task PrivateAssetGraphCopiesAndReleasesCyclesOnce()
     {
         await using var runtime = new MvvmRuntime(); var assets = new Assets(); var template = new OwnedVm { Gold = 100 }; template.Other = template; template.Items.Add(template);
@@ -324,6 +409,27 @@ public class RuntimeTests
         Assert.Contains(primary, failures);
         Assert.Equal(3, others.Count);
         Assert.All(failures.Where(error => !ReferenceEquals(error, primary)), error => Assert.Contains(error, others));
+    }
+
+    [Fact]
+    public async Task FrameObserverDoesNotSnapshotPendingTasksAndDrainsCompletedOnesOnce()
+    {
+        await using var runtime = new MvvmRuntime();
+        var pending = new TaskCompletionSource();
+        runtime.Observe(pending.Task);
+        var error = new IOException("completion");
+        runtime.Observe(Task.FromException(error));
+        Assert.Same(error, Assert.Throws<IOException>(runtime.ObserveTasks));
+        runtime.ObserveTasks();
+        Assert.Equal(1, runtime.PendingTaskCount);
+        var start = GC.GetAllocatedBytesForCurrentThread();
+        for (int frame = 0; frame < 128; frame++)
+            runtime.ObserveTasks();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        pending.SetResult();
+        await runtime.WhenIdleAsync();
+        Assert.Equal(0, runtime.PendingTaskCount);
+        Assert.Equal(0, allocated);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 namespace UIFramework.Mvvm;
@@ -17,6 +18,14 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         }
     }
 
+    private sealed class Observation(Task task, BindingScope? scope, CommandExecution? command)
+    {
+        internal readonly Task Task = task;
+        internal readonly BindingScope? Scope = scope;
+        internal readonly CommandExecution? Command = command;
+        internal Task Signal = Task.CompletedTask;
+    }
+
     static MvvmRuntime() => MvvmModule.Install();
     internal readonly BindingPlans Plans = new();
     private readonly Dictionary<string, (object Definition, IGlobalViewModelProvider Provider)> _globals = new(StringComparer.Ordinal);
@@ -25,9 +34,10 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     private readonly Dictionary<object, object> _shared = new(ReferenceComparer.Instance);
     private readonly List<(object Value, IViewModelAssets? Assets)> _owned = new();
     private readonly List<BindingScope> _scopes = new();
-    private readonly List<Task> _tasks = new();
+    private readonly LinkedList<Observation> _tasks = new();
+    private readonly ConcurrentQueue<LinkedListNode<Observation>> _completed = new();
+    private Exception? _idleFailure;
     private readonly HashSet<(IMvvmObject Vm, string Name)> _running = new(new CommandIdentity());
-    internal event Action? CommandStateChanged;
     internal bool IsRunning(IMvvmObject vm, string name) => _running.Contains((vm, name));
     private readonly List<CommandExecution> _commands = new();
     private readonly HashSet<Task> _releases = new();
@@ -35,27 +45,38 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     private Task? _close;
     private bool _observeDisposal;
     public IUILog Log { get; }
+    internal int PendingTaskCount => _tasks.Count;
     public bool IsDisposed => _dispose?.IsCompleted == true;
-    public void Observe(Task task) => _tasks.Add(task);
+    public void Observe(Task task)
+    {
+        Observe(task, null);
+    }
+    internal void Observe(Task task, BindingScope? scope, CommandExecution? command = null)
+    {
+        var entry = _tasks.AddLast(new Observation(task, scope, command));
+        // The completion thread only posts a receipt. All scope and runtime changes stay on the UI thread.
+        if (task.IsCompleted) _completed.Enqueue(entry);
+        else entry.Value.Signal = task.ContinueWith(_ => _completed.Enqueue(entry), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
     public async Task WhenIdleAsync()
     {
         var first = await DrainTasksAsync();
+        if (first != null) Failure(ref _idleFailure, first);
         if (_dispose != null)
             try { await _dispose; } catch (Exception error) { Failure(ref first, error); }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
     private async Task<Exception?> DrainTasksAsync(Exception? first = null)
     {
-        var waited = new HashSet<Task>();
-        while (true)
+        while (_tasks.Count != 0)
         {
-            var tasks = _tasks.Where(task => waited.Add(task)).ToArray();
-            if (tasks.Length == 0) break;
-            first = await WaitForTasksAsync(tasks, first);
+            // Explicit waiters also observe operations that finish in a concurrent frame tick.
+            var batch = _tasks.ToArray();
+            await Task.WhenAll(batch.Select(entry => entry.Signal));
+            first = await WaitForTasksAsync(batch.Select(entry => entry.Task), first);
+            DrainCompleted(ref first);
         }
-        RemoveCompletedCommands();
-        _tasks.RemoveAll(task => task.IsCompletedSuccessfully);
-        _releases.RemoveWhere(task => task.IsCompletedSuccessfully);
         return first;
     }
     internal void ObserveRelease(Task task) { _releases.Add(task); Observe(task); }
@@ -145,7 +166,6 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     internal void Remove(BindingScope scope)
     {
         _scopes.Remove(scope);
-        _commands.RemoveAll(command => ReferenceEquals(command.Scope, scope) && command.Completion.IsCompleted);
     }
     internal async ValueTask Release(object value, IViewModelAssets? assets)
     {
@@ -164,9 +184,10 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     {
         if (_dispose != null) throw new ObjectDisposedException(nameof(MvvmRuntime));
         if (!_running.Add((vm, command))) throw new InvalidOperationException("Command is already running: " + command);
-        RemoveCompletedCommands();
         var execution = new CommandExecution(scope);
-        _commands.Add(execution); scope.Add(execution); _tasks.Add(execution.Completion);
+        _commands.Add(execution);
+        scope.Add(execution);
+        Observe(execution.Completion, null, execution);
         execution.Start(Run); return execution.Completion;
         async Task Run()
         {
@@ -174,7 +195,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
             Task? action = null;
             try
             {
-                CommandStateChanged?.Invoke();
+                NotifyCommand(vm, command);
                 action = vm.Execute(command, parameter, execution.Token);
                 await action;
             }
@@ -185,35 +206,50 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
                 Report(error, "MVVM command " + command);
             }
             _running.Remove((vm, command));
-            try { CommandStateChanged?.Invoke(); } catch (Exception error) { Failure(ref first, error); }
+            try { NotifyCommand(vm, command); } catch (Exception error) { Failure(ref first, error); }
             if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
         }
     }
-    private void RemoveCompletedCommands()
+    internal static void CollectResult(Task task, ref Exception? first)
     {
-        for (var i = _commands.Count - 1; i >= 0; i--)
+        if (task.IsFaulted) CollectFaults(task, ref first);
+        else if (task.IsCanceled)
         {
-            var command = _commands[i];
-            if (!command.Completion.IsCompleted) continue;
-            command.Scope.Remove(command);
-            _commands.RemoveAt(i);
+            try { task.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException error) { Failure(ref first, Cancellations.GetValue(task, _ => error)); }
         }
-        foreach (var scope in _scopes) scope.RemoveCompletedTasks();
+    }
+    private void DrainCompleted(ref Exception? first)
+    {
+        // Match explicit waits: a business failure takes priority over cancellation in the same batch.
+        List<Observation>? canceled = null;
+        while (_completed.TryDequeue(out var node))
+        {
+            _tasks.Remove(node);
+            var entry = node.Value;
+            if (entry.Task.IsCanceled) (canceled ??= new()).Add(entry);
+            else Finish(entry, ref first);
+        }
+        if (canceled != null)
+            foreach (var entry in canceled)
+                Finish(entry, ref first);
+    }
+    private void Finish(Observation entry, ref Exception? first)
+    {
+        if (entry.Command is { } command)
+        {
+            _commands.Remove(command);
+            command.Scope.Remove(command);
+        }
+        entry.Scope?.Forget(entry.Task);
+        _releases.Remove(entry.Task);
+        CollectResult(entry.Task, ref first);
     }
     /// <summary>Engine adapters call this from their persistent frame observer.</summary>
     public void ObserveTasks()
     {
         Exception? first = null;
-        RemoveCompletedCommands();
-        foreach (var task in _tasks.ToArray())
-        {
-            if (!task.IsCompleted) continue;
-            _tasks.Remove(task); _releases.Remove(task);
-            if (task.IsFaulted) CollectFaults(task, ref first);
-            else if (task.IsCanceled)
-                try { task.GetAwaiter().GetResult(); }
-                catch (OperationCanceledException error) { Failure(ref first, Cancellations.GetValue(task, _ => error)); }
-        }
+        DrainCompleted(ref first);
         if (_observeDisposal && _dispose?.IsCompleted == true)
         {
             _observeDisposal = false;
@@ -230,21 +266,20 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
             var closed = new TaskCompletionSource<Task>();
             var disposed = new TaskCompletionSource<Task>();
             _close = closed.Task.Unwrap(); _dispose = disposed.Task.Unwrap();
-            _pendingBindings.Clear();
-            _frameBindings.Clear();
+            ClearQueues();
             closed.SetResult(CloseAsync()); disposed.SetResult(DisposeCoreAsync());
         }
         return new ValueTask(caller ? _close! : _dispose);
     }
     private async Task CloseAsync()
     {
-        Exception? first = null;
+        Exception? first = _idleFailure;
         foreach (var command in _commands.Where(command => !command.IsCaller).ToArray())
             try { command.Cancel(); } catch (Exception error) { Failure(ref first, error); }
         foreach (var scope in _scopes.ToArray())
             try { await scope.DisposeAsync(); } catch (Exception error) { Failure(ref first, error); }
         var callers = new HashSet<Task>(_commands.Where(command => command.IsCaller).Select(command => command.Completion));
-        first = await WaitForTasksAsync(_tasks.Where(task => !callers.Contains(task) && !_releases.Contains(task)), first);
+        first = await WaitForTasksAsync(_tasks.Select(entry => entry.Task).Where(task => !callers.Contains(task) && !_releases.Contains(task)), first);
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
     private async Task DisposeCoreAsync()
@@ -298,7 +333,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     }
 }
 
-public sealed class MvvmNodeExtension : IUINodeExtension
+public sealed class MvvmNodeExtension : IUINodeExtension, INodePresentationExtension
 {
     private MvvmRuntime _runtime;
     private Func<UINode, IViewBindingConfiguration?>? _configuration;
@@ -311,9 +346,28 @@ public sealed class MvvmNodeExtension : IUINodeExtension
     {
         var configuration = _configuration?.Invoke(node);
         var scope = new BindingScope(node, _runtime, _assets); MvvmExtensions.Scopes.Add(node, scope);
+        scope.InitializePresentation();
         if (configuration != null) scope.Configure(configuration);
         if (MvvmExtensions.Initializers.TryGetValue(node, out var initialize))
         { MvvmExtensions.Initializers.Remove(node); initialize(node.Owner); }
+    }
+    void INodePresentationExtension.PresentationChanged(UINode node, bool dormant, bool subtree)
+    {
+        Exception? first = null;
+        _runtime.EnterInput();
+        try { Present(node); }
+        catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+        finally { _runtime.ExitInput(first); }
+
+        void Present(UINode current)
+        {
+            if (MvvmExtensions.Scopes.TryGetValue(current, out var scope))
+                scope.Present(dormant || current.IsCached, ref first);
+            if (!subtree) return;
+            var children = current.ChildrenCore;
+            for (int i = 0; i < children.Count; i++)
+                Present(children[i]);
+        }
     }
     public Task AfterInitializeAsync(UINode node, CancellationToken token) => MvvmExtensions.Scope(node).InitializeAsync(token);
     public ValueTask DisposeAsync(UINode node) => MvvmExtensions.Scope(node).DisposeAsync();

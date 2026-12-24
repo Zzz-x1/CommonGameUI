@@ -66,8 +66,74 @@ public sealed class TypedSourceTests
         }
     }
 
-    private sealed class Loader : IUIResourceLoader, IUIResource, IUIElement
+    private class ShopTab : TabView
     {
+        internal readonly PlayerVm Player = new();
+        internal readonly List<int> Values = new();
+        internal Action<int>? Edit;
+        protected override void OnCreate()
+        {
+            this.GetBinder().TwoWay(this, Player.AsSource().Gold,
+                static (page, value) => page.Values.Add(value),
+                static (page, edit) =>
+                {
+                    page.Edit = edit;
+                    return () => page.Edit = null;
+                });
+        }
+    }
+
+    private sealed class Offers : ShopTab
+    {
+        internal EmbeddedTabs Details = null!;
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            Details = BindTabs("Details", "Price");
+            Details.BindView<ShopTab>("Price");
+        }
+
+        protected override void OnOpen()
+        {
+            Prepare(_ => ((Loader)Element!).Data, value => Player.Gold = value);
+        }
+    }
+
+    private sealed class Shop : WindowView
+    {
+        internal EmbeddedTabs Tabs = null!;
+        internal bool Warm;
+        protected override void OnCreate()
+        {
+            Tabs = BindTabs("Body", "Home");
+            Tabs.BindView<Offers>("Offers");
+            if (Warm) Tabs.Prewarm("Offers");
+        }
+    }
+
+    internal sealed class Loader : IUIResourceLoader, IUIResource, IWindowElement, IEmbeddedPages
+    {
+        internal Task<int> Data = Task.FromResult(5);
+
+        public IEnumerable<KeyValuePair<string, IWindowElement>> Pages(string path)
+        {
+            if (path == "Details") yield return new("Price", new Loader());
+            else
+            {
+                yield return new("Home", new Loader());
+                yield return new("Offers", this);
+            }
+        }
+
+        public void BindWindowLifetime(WindowViewBase view)
+        {
+        }
+
+        public IWindowButton GetButton(string path)
+        {
+            throw new NotSupportedException();
+        }
+
         public Task<IUIResource> LoadAsync(string resource, CancellationToken token)
         {
             return Task.FromResult<IUIResource>(this);
@@ -99,6 +165,143 @@ public sealed class TypedSourceTests
         public void BringToFront()
         {
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NestedTabBindsOnlyOnSuccessfulSelection(bool warm)
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        var loader = new Loader();
+        await using var ui = new UIContext(host, loader, host);
+        ui.PrewarmBudget = TimeSpan.FromSeconds(1);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(ui.Root, "Shop");
+        var shop = new Shop { Warm = warm };
+        var open = panel.OpenAsync(new Window<Shop>("Shop", () => shop));
+        host.Tick();
+        open.GetResult();
+        if (warm) host.Tick();
+        else
+        {
+            var data = new TaskCompletionSource<int>();
+            loader.Data = data.Task;
+            var failed = shop.Tabs.SwitchAsync("Offers");
+            host.Tick();
+            data.SetException(new IOException("offline"));
+            host.Tick();
+            Assert.Throws<IOException>(() => failed.GetResult());
+            loader.Data = Task.FromResult(5);
+        }
+        var offers = (Offers)shop.Tabs.GetChild("Offers");
+        var price = (ShopTab)offers.Details.GetChild("Price");
+        price.Player.Gold = 11;
+        ui.GetMvvm().FlushBindings();
+        Assert.Empty(offers.Values);
+        Assert.Empty(price.Values);
+        Assert.Null(offers.Edit);
+        Assert.Null(price.Edit);
+        var select = shop.Tabs.SwitchAsync("Offers");
+        host.Tick();
+        select.GetResult();
+        Assert.Equal(5, Assert.Single(offers.Values));
+        Assert.Equal(11, Assert.Single(price.Values));
+        price.Edit!(9);
+        Assert.Equal(9, price.Player.Gold);
+    }
+
+    [Fact]
+    public async Task TwoCommandsAwaitOneCloseWhileVmReleaseWaitsForBoth()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        var runtime = new MvvmRuntime(host);
+        var ui = new UIContext(host, new Loader(), host);
+        ui.ConfigureMvvm(runtime);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(ui.Root, "Shop");
+        var vm = new PlayerVm();
+        var open = panel.OpenAsync(new Window<OfferView, OfferArgs>("Offer"), new OfferArgs(vm, vm, 1));
+        host.Tick();
+        var window = open.GetResult();
+        var view = window.View;
+        var model = view.CreateViewModel<ClosingVm>("Order");
+        var first = new Button();
+        var second = new Button();
+        view.BindCommand("Order.Close", first);
+        view.BindCommand("Order.Other", second);
+        UIOperation? close = null;
+        var release = new TaskCompletionSource();
+        var done = 0;
+        model.Action = model.OtherAction = async _ =>
+        {
+            close ??= panel.CloseAsync(window);
+            await close;
+            done++;
+            await release.Task;
+        };
+        first.Click!();
+        second.Click!();
+        host.Tick();
+        Assert.True(close!.IsCompleted);
+        close.GetResult();
+        Assert.Equal(2, done);
+        Assert.Equal(0, model.Disposals);
+        var shutdown = ui.DisposeAsync();
+        Assert.False(shutdown.IsCompleted);
+        release.SetResult();
+        await shutdown;
+        Assert.Equal(1, model.Disposals);
+        Assert.Equal(0, runtime.PendingTaskCount);
+    }
+
+    [Fact]
+    public async Task HiddenWindowCatchesUpAndCachedWindowReconnectsOnceToCommittedArgs()
+    {
+        var host = new UIFramework.Tests.ManualHost();
+        var runtime = new MvvmRuntime(host);
+        await using var ui = new UIContext(host, new Loader(), host);
+        ui.ConfigureMvvm(runtime);
+        var panel = new PanelContainerNode();
+        await panel.AttachAsync(ui.Root, "Shop");
+        var offer = new Window<OfferView, OfferArgs>("Offer", cacheMode: NodeCacheMode.KeepAlive);
+        var old = new PlayerVm { Gold = 5 };
+        var open = panel.OpenAsync(offer, new OfferArgs(old, old, 1));
+        host.Tick();
+        var window = open.GetResult();
+        var view = window.View;
+        var hide = panel.HideAsync(window);
+        host.Tick();
+        hide.GetResult();
+        old.Gold = 6;
+        old.Gold = 7;
+        runtime.FlushBindings();
+        Assert.Equal((-1, 5, 1), Assert.Single(view.Quotes));
+        var show = panel.ShowAsync(window);
+        host.Tick();
+        show.GetResult();
+        Assert.Equal((-1, 7, 1), view.Quotes.Last());
+        Assert.Single(view.Ids);
+        var close = panel.CloseAsync(window);
+        host.Tick();
+        close.GetResult();
+        old.Gold = 8;
+        Assert.Equal(2, view.Quotes.Count);
+        var next = new PlayerVm { Gold = 9 };
+        var pending = new TaskCompletionSource<int>();
+        view.Pending = pending.Task;
+        var reopen = panel.OpenAsync(offer, new OfferArgs(next, next, 2));
+        host.Tick();
+        next.Gold = 10;
+        old.Gold = 11;
+        Assert.Equal(2, view.Quotes.Count);
+        pending.SetResult(0);
+        host.Tick();
+        Assert.Same(view, reopen.GetResult().View);
+        old.Gold = 12;
+        runtime.FlushBindings();
+        Assert.Equal(new[] { (-1, 5, 1), (-1, 7, 1), (-1, 10, 2) }, view.Quotes);
+        Assert.Equal(new[] { 1, 2 }, view.Ids);
     }
 
     [Fact]

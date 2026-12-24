@@ -177,7 +177,7 @@ public sealed partial class BindingPauseTests
     }
 
     [Fact]
-    public async Task CachedWindowsKeepPendingBindingsUntilEvicted()
+    public async Task CachedWindowsDisconnectUntilReopenedAndReadOnlyTheLatestValue()
     {
         await using var ui = Context();
         ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
@@ -191,10 +191,42 @@ public sealed partial class BindingPauseTests
         cart.Amount = 2;
         await windows.CloseAsync(shop);
         ui.GetMvvm().FlushBindings();
-        Assert.Equal(new[] { 0, 2 }, values);
+        Assert.Equal(new[] { 0 }, values);
         cart.Amount = 3;
+        Assert.Same(shop, await windows.OpenAsync<UINode>());
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(new[] { 0, 3 }, values);
+        await windows.CloseAsync(shop);
+        cart.Amount = 4;
         await windows.ClearCacheAsync();
         ui.GetMvvm().FlushBindings();
-        Assert.Equal(new[] { 0, 2 }, values);
+        Assert.Equal(new[] { 0, 3 }, values);
+    }
+
+    [Fact]
+    public async Task HiddenWindowKeepsSubscriptionsAndShowsOnlyChangedValues()
+    {
+        await using var ui = Context();
+        ui.Register(() => new UINode());
+        var windows = new PanelContainerNode();
+        await windows.AttachAsync(ui.Root, "Windows");
+        var shop = await windows.OpenAsync<UINode>();
+        var offer = new OfferSource();
+        shop.SetViewModel("Offer", offer);
+        var values = new List<int>();
+        shop.Bind<int>("Offer.Price", values.Add, BindingUpdateTiming.Immediate);
+        await windows.HideAsync(shop);
+        Assert.Equal(1, offer.Subscribers);
+        offer.Price = 2;
+        offer.NotifyChanged("Price");
+        offer.Price = 3;
+        offer.NotifyChanged("Price");
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(new[] { 7 }, values);
+        await windows.ShowAsync(shop);
+        Assert.Equal(new[] { 7, 3 }, values);
+        await windows.HideAsync(shop);
+        await windows.ShowAsync(shop);
+        Assert.Equal(new[] { 7, 3 }, values);
     }
 }

@@ -7,3 +7,9 @@ public interface IUINodeExtension
     Task AfterInitializeAsync(UINode node, CancellationToken token);
     ValueTask DisposeAsync(UINode node);
 }
+
+// Delivered only after the structure and arguments of the whole batch are committed.
+internal interface INodePresentationExtension
+{
+    void PresentationChanged(UINode node, bool dormant, bool subtree);
+}
