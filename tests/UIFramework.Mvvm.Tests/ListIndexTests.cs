@@ -1,0 +1,82 @@
+using Xunit;
+
+namespace UIFramework.Mvvm.Tests;
+
+public sealed class ListIndexTests
+{
+    private sealed record Item(int Id);
+
+    [Fact]
+    public void MovesAndReplacementByAnEqualInstanceUseTheLatestReference()
+    {
+        var index = new ListIndex<Item, int>(static item => item.Id);
+        var items = new[] { new Item(11), new Item(20) };
+        index.Reset(items);
+        var previous = items[0];
+        (items[0], items[1]) = (items[1], new Item(11));
+        Assert.Same(previous, index[0]);
+        index.Reset(items);
+        Assert.True(index.TryFind(11, out var position));
+        Assert.Equal(1, position);
+        Assert.Equal(20, index.Key(0));
+        Assert.Same(items[1], index[1]);
+        index.Clear();
+        Assert.Equal(0, index.Count);
+        Assert.False(index.TryFind(11, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => index.Key(0));
+    }
+
+    [Fact]
+    public void FailedRebuildKeepsTheLastSnapshotAndLaterResetRecovers()
+    {
+        var failure = new IOException();
+        var index = new ListIndex<Item, int>(item => item.Id < 0 ? throw failure : item.Id);
+        var old = new Item(1);
+        index.Reset([old]);
+        Assert.Throws<InvalidOperationException>(() => index.Reset([new(4), new(4)]));
+        Assert.Same(failure, Assert.Throws<IOException>(() => index.Reset([new(4), new(-1)])));
+        Assert.Equal(1, index.Count);
+        Assert.Same(old, index[0]);
+        Assert.True(index.TryFind(1, out _));
+        Assert.False(index.TryFind(4, out _));
+        index.Reset([new(4)]);
+        Assert.False(index.TryFind(1, out _));
+        Assert.Equal(4, index.Key(0));
+    }
+
+    [Fact]
+    public void InvalidSourcesFailWithoutPublishingPartialKeys()
+    {
+        Assert.Throws<ArgumentNullException>(() => new ListIndex<Item, int>(null!));
+        var index = new ListIndex<Item, string>(item => item.Id == 0 ? null! : "item");
+        Assert.Throws<ArgumentNullException>(() => index.Reset(null!));
+        Assert.Throws<InvalidOperationException>(() => index.Reset([new(1), null!]));
+        Assert.Throws<InvalidOperationException>(() => index.Reset([new(1), new(0)]));
+        Assert.False(index.TryFind("item", out _));
+    }
+
+    [Fact]
+    public void RepeatedScrollReadsDoNotRecomputeKeysOrAllocate()
+    {
+        var reads = 0;
+        var index = new ListIndex<Item, int>(item => { reads++; return item.Id; });
+        var items = Enumerable.Range(0, 10000).Select(id => new Item(id)).ToArray();
+        index.Reset(items);
+        var layout = new ListLayout(80, 20, buffer: 2);
+        int visits = 0;
+        void Scroll()
+        {
+            var range = layout.Range(index.Count, index.Count, 400);
+            for (var i = range.Start; i < range.Limit; i++)
+                if (index.TryFind(index.Key(i), out var slot) && ReferenceEquals(index[slot], items[i])) visits++;
+        }
+        Scroll();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 500; i++)
+            Scroll();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(10000, reads);
+        Assert.Equal(501 * 24, visits);
+        Assert.Equal(0, allocated);
+    }
+}
