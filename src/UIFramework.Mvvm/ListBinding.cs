@@ -8,7 +8,7 @@ internal interface IListRow
 {
     bool Assigning { get; }
     bool HasItem { get; }
-    WindowViewBase? Candidate { get; }
+    BindingScope ParentScope { get; }
     bool CanInteract { get; }
 }
 
@@ -26,8 +26,8 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         internal float X, Y, Width, Height;
         public bool Assigning { get; set; }
         public bool HasItem => Item != null;
-        public WindowViewBase? Candidate => owner._scope.Candidate;
-        public bool CanInteract => Ready && !Invalid && owner.Available && !owner._scope.Previewing && !owner._sourceDirty;
+        public BindingScope ParentScope => owner._scope;
+        public bool CanInteract => Ready && !Invalid && owner.Available && !owner._sourceDirty;
     }
 
     private sealed class Seek(TKey key)
@@ -41,6 +41,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
 
     private readonly BindingScope _scope;
     private readonly IListViewport _view;
+    private readonly Func<BindingScope.TypedConnection, ObservableCollection<T>?> _read;
     private readonly Action<IUINode, BindingSource<T>> _setup;
     private readonly ListIndex<T, TKey> _index;
     private readonly Dictionary<TKey, Row> _active = new();
@@ -51,6 +52,9 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private ListRange _range;
     private float _size, _offset;
     private int _remainingBudget;
+    private readonly UIFrameClock? _clock;
+    private readonly Action _fillBuffer;
+    private bool _bufferQueued;
     private Seek? _seek;
     private bool? _end;
     private bool _dirty, _sourceDirty = true;
@@ -65,12 +69,16 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             _view.State.Binding = this;
         }
     } = null!;
-    private bool Available => !Connection.Disposed && !Connection.Paused && !_scope.Hidden && !_scope.Dormant;
+    private bool Available => !Connection.Disposed && !_scope.Hidden && !_scope.Dormant;
 
-    internal ListBinding(BindingScope scope, IListViewport view, Func<T, TKey> key, Action<IUINode, BindingSource<T>> setup)
+    internal ListBinding(BindingScope scope, IListViewport view, Func<BindingScope.TypedConnection, ObservableCollection<T>?> read,
+        Func<T, TKey> key, Action<IUINode, BindingSource<T>> setup)
     {
         _scope = scope;
+        _clock = (scope.Node.Context.Host as IUIFrameHost)?.Clock;
+        _fillBuffer = FillBuffer;
         _view = view;
+        _read = read;
         _setup = setup;
         _index = new(key);
     }
@@ -82,7 +90,13 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
 
     private void Subscribe(ObservableCollection<T>? items)
     {
-        if (_items != null) _items.CollectionChanged -= _changed;
+        if (ReferenceEquals(_items, items)) return;
+        _dirty = true;
+        if (_items != null)
+        {
+            _items.CollectionChanged -= _changed;
+            FinishSeek(false);
+        }
         _items = items;
         _changed = null;
         if (items == null) return;
@@ -121,20 +135,17 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         Connection.InvalidateList();
     }
 
-    internal void Update(ObservableCollection<T>? items)
+    internal void Update(BindingScope.TypedConnection binding)
     {
         if (!Available) return;
         try
         {
-            if (!ReferenceEquals(_items, items))
-            {
-                Subscribe(items);
-                _dirty = true;
-            }
+            var items = _read(binding);
+            Subscribe(binding.Ready ? items : null);
             if (_dirty)
             {
-                if (items == null) _index.Clear();
-                else _index.Reset(items);
+                if (_items == null) _index.Clear();
+                else _index.Reset(_items);
                 _dirty = false;
             }
             _sourceDirty = false;
@@ -197,17 +208,30 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _remove.Clear();
 
         bool visible = Fill(layout, _range.First, _range.End, ref budget);
-        bool before = Buffer(layout, _range.Start, _range.First, ref budget);
-        bool after = Buffer(layout, _range.End, _range.Limit, ref budget);
         if (!Available) return;
         _remainingBudget = budget;
-        if (!visible || !before || !after) Connection.InvalidateList();
+        if (!visible) Connection.InvalidateList();
+        else if (!_bufferQueued && (_range.Start < _range.First || _range.End < _range.Limit))
+        {
+            _bufferQueued = _clock?.Defer(_fillBuffer) == true;
+            if (!_bufferQueued) FillBuffer();
+        }
         CheckReady();
     }
 
-    private bool Buffer(ListLayout layout, int start, int end, ref int budget)
+    private void FillBuffer()
     {
-        try { return Fill(layout, start, end, ref budget); }
+        _bufferQueued = false;
+        if (!Available || _dirty || _sourceDirty) return;
+        bool before = Buffer(_range.Start, _range.First);
+        bool after = Buffer(_range.End, _range.Limit);
+        if (!before || !after) Connection.InvalidateList();
+    }
+
+    private bool Buffer(int start, int end)
+    {
+        if (start == end) return true;
+        try { return Fill(_view.Layout, start, end, ref _remainingBudget, _clock); }
         catch (Exception error)
         {
             // Report failures through the same path as async creation without failing visible rows.
@@ -216,7 +240,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         }
     }
 
-    private bool Fill(ListLayout layout, int start, int end, ref int budget)
+    private bool Fill(ListLayout layout, int start, int end, ref int budget, UIFrameClock? clock = null)
     {
         for (int i = start; i < end; i++)
         {
@@ -225,6 +249,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             if (!_active.TryGetValue(key, out var row))
             {
                 if (_pool.Count == 0 && budget == 0) return false;
+                if (clock != null && !clock.HasTime()) return false;
                 row = _pool.Count > 0 ? _pool.Pop() : new Row(this);
                 row.Key = key;
                 row.Item = _index[i];
@@ -233,7 +258,8 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
                 if (row.Node == null)
                 {
                     budget--;
-                    Start(row);
+                    try { Start(row); }
+                    finally { clock?.EndStep(); }
                     continue;
                 }
             }
@@ -471,9 +497,15 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         if (token.IsCancellationRequested) return Task.FromCanceled<bool>(token);
         FinishSeek(false);
         _end = null;
-        if (!Available || (!_dirty && !_sourceDirty && !_index.TryFind(key, out _))) return Task.FromResult(false);
-        var seek = _seek = new Seek(key);
-        if (_index.TryFind(key, out int index) && !_dirty && !_sourceDirty) seek.Item = _index[index];
+        if (!Available) return Task.FromResult(false);
+        // Observe the requested collection now so removal/reinsertion before the next flush
+        // invalidates this exact item, and late events from the previous collection cannot.
+        if (_sourceDirty) Subscribe(_read(Connection));
+        T? item = null;
+        if (_dirty && _items != null) item = _index.FindPending(_items, key);
+        else if (!_dirty && _index.TryFind(key, out int index)) item = _index[index];
+        if (item == null && (_items != null || !_sourceDirty)) return Task.FromResult(false);
+        var seek = _seek = new Seek(key) { Item = item };
         if (token.CanBeCanceled)
             seek.Registration = token.Register(() => seek.Result.TrySetCanceled(token));
         Connection.InvalidateList();

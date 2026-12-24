@@ -20,8 +20,12 @@ internal sealed partial class BindingScope : IPagePresentation
         return false;
     }
 
-    internal WindowViewBase? Candidate => _candidate ?? ListRow?.Candidate;
-    internal bool Previewing { get; private set; }
+    internal WindowViewBase? Candidate => _candidate ?? ListRow?.ParentScope.Candidate;
+    internal bool Previewing
+    {
+        get => field || ListRow?.ParentScope.Previewing == true;
+        private set;
+    }
     internal bool Hidden { get; private set; }
     internal bool Dormant { get; private set; }
 
@@ -62,11 +66,7 @@ internal sealed partial class BindingScope : IPagePresentation
             if (binding is not PropertyConnection { Disposed: false } connection) continue;
             if (connection.List is { } list)
                 list.Visit(static (row, _) => MvvmExtensions.Scope(row.Node).RefreshPending());
-            else if (connection.Pending >= 0)
-            {
-                connection.CancelPending();
-                connection.Refresh();
-            }
+            else if (connection.Pending >= 0) connection.RefreshNow();
         }
     }
 

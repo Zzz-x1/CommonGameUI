@@ -8,7 +8,7 @@
 
 `WindowView<TArgs>` 只公开 `Parameters` 一个参数属性，准备期间可见本次候选值。播放入场动画前，进入页、选中的子页及其行绑定通过 `this.ArgsSource()` 读取本次参数。外部绑定和可见窗口的原位更新在整批提交后切换新的标量及嵌套 VM。命令和双向输入在入场期间保持禁用。
 
-升级时一并更新 Core、MVVM 和生成器，重新编译定义结构体参数来源的程序集。生成代码通过隐藏的 `ArgumentSelector` 选择参数。普通 `SourcePath<T>.Child` 和 `Property` 的签名不变。
+一并更新 Core、MVVM、Weaver 和生成器，重新编译使用它们的程序集。每个使用结构体参数 `ArgsSource()` 的程序集都需要生成器。生成的来源和扩展只在本程序集可见，多个模块可以共用一个参数类型。仅定义结构体的程序集无需引用 MVVM。
 
 `Binder.Apply(target, source1, …, handler, timing)` 接收一至三个 `PropertyRef<TOwner, TValue>`。处理函数依次接收目标和强类型值。默认在 `EndOfFrame` 合并刷新，`Immediate` 同步处理。提前释放返回的句柄可解除监听。`Binder.Command(target, command, parameter)` 接受 `ICommandTarget` 和生成的 `CommandRef<TVm>`。引擎扩展 `Text`、`Visible` 和 `Value` 转发到 Apply。参见[强类型报价](../manual/mvvm.md)。
 
@@ -160,8 +160,8 @@ Godot `MvvmBindings` 保存具名来源和绑定配置，Unity 仅保存绑定�
 
 - `TryGetItemView<TKey>(key, out row, out long version)` 查询就绪行，包含缓冲区。键类型须与绑定一致。同步读取可省略代次。
 - `ForEachVisibleItem(Action<IUINode, int>)` 按索引顺序访问核对后实际可见的就绪行。
-- `ScrollToTop()` 和 `ScrollToBottom()` 提交定位请求。`ScrollToAsync<TKey>(key, cancellationToken)` 返回 Task&lt;bool&gt;。目标缺失、移除、被替换或请求被取代时返回 false。令牌取消会取消任务，目标创建失败会使任务抛出异常。
-- 有结构变化的刷新按 O(N) 重建一次键索引。滚动只核对视口和缓冲区。行池按峰值保留物理行。项目负责排序、筛选和动画。
+- `ScrollToTop()` 和 `ScrollToBottom()` 提交定位请求。`ScrollToAsync<TKey>(key, cancellationToken)` 返回 Task&lt;bool&gt;。更换集合、目标缺失、目标被移除或替换、请求被取代时返回 false。令牌取消会取消任务，目标创建失败会使任务抛出异常。
+- 有结构变化的刷新按 O(N) 重建一次键索引。显式定位记录当时的目标实例，索引尚未更新时可能需要按键扫描当前集合。普通滚动只核对视口和缓冲区。行池按峰值保留物理行。项目负责排序、筛选和动画。
 
 ## 按键应用集合快照
 

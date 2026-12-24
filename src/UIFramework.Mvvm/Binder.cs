@@ -21,7 +21,7 @@ public readonly partial struct Binder
         Action<TTarget, TValue> handler, BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
         where TTarget : class where TOwner : class
     {
-        return _scope.Connect([source.Name], timing, binding =>
+        return _scope.Connect([source.Member], timing, binding =>
         {
             var value = source.Read(binding).Value;
             if (binding.Ready) handler(target, value);
@@ -33,7 +33,7 @@ public readonly partial struct Binder
         BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
         where TTarget : class where TA : class where TB : class
     {
-        return _scope.Connect([first.Name, second.Name], timing, binding =>
+        return _scope.Connect([first.Member, second.Member], timing, binding =>
         {
             var a = first.Read(binding);
             var b = second.Read(binding, a);
@@ -46,7 +46,7 @@ public readonly partial struct Binder
         BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
         where TTarget : class where TA : class where TB : class where TC : class
     {
-        return _scope.Connect([first.Name, second.Name, third.Name], timing, binding =>
+        return _scope.Connect([first.Member, second.Member, third.Member], timing, binding =>
         {
             var a = first.Read(binding);
             var b = second.Read(binding, a);
@@ -70,7 +70,7 @@ public readonly partial struct Binder
         where TTarget : class where TOwner : class
     {
         Action<TEdit> write = edit => commit(source.Owner(), edit);
-        return _scope.Connect([source.Name], timing, binding =>
+        return _scope.Connect([source.Member], timing, binding =>
         {
             var value = source.Read(binding).Value;
             if (!binding.Ready) return;
@@ -85,7 +85,7 @@ public readonly partial struct Binder
         where TTarget : class where TA : class where TB : class
     {
         Action<TEdit> write = edit => commit(first.Owner(), second.Owner(), edit);
-        return _scope.Connect([first.Name, second.Name], timing, binding =>
+        return _scope.Connect([first.Member, second.Member], timing, binding =>
         {
             var a = first.Read(binding);
             var b = second.Read(binding, a);
@@ -102,7 +102,7 @@ public readonly partial struct Binder
         where TTarget : class where TA : class where TB : class where TC : class
     {
         Action<TEdit> write = edit => commit(first.Owner(), second.Owner(), third.Owner(), edit);
-        return _scope.Connect([first.Name, second.Name, third.Name], timing, binding =>
+        return _scope.Connect([first.Member, second.Member, third.Member], timing, binding =>
         {
             var a = first.Read(binding);
             var b = second.Read(binding, a);
@@ -116,7 +116,7 @@ public readonly partial struct Binder
     public IDisposable Command<T>(ICommandTarget target, CommandRef<T> command, object? parameter = null)
         where T : class
     {
-        return _scope.Connect([command.Name], BindingUpdateTiming.Immediate, binding =>
+        return _scope.Connect([new(command.Name)], BindingUpdateTiming.Immediate, binding =>
         {
             var owner = command.Path.Resolve(binding);
             if (binding.Ready) binding.UpdateCommand(owner, command.Name, parameter, command.Path.Resolve);

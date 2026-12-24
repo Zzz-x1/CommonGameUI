@@ -9,8 +9,12 @@ public sealed class UIFrameClock
     private TimeSpan _budget = TimeSpan.FromMilliseconds(1);
     private int _overruns;
     private long _start;
+    private long _elapsed;
+    private int _presentations;
+    private readonly List<Action> _background = new();
     private bool _running;
     internal event Action<float>? Frame;
+    internal event Action<UIFrameClock>? BeforeWarmup;
     internal event Action<UIFrameClock>? Warmup;
 
     public TimeSpan PrewarmBudget
@@ -41,13 +45,57 @@ public sealed class UIFrameClock
         {
             _start = Stopwatch.GetTimestamp();
             Frame?.Invoke(deltaSeconds);
-            Warmup?.Invoke(this);
+            BeforeWarmup?.Invoke(this);
+            if (_presentations == 0) RunBackground();
+            else _elapsed = Stopwatch.GetTimestamp() - _start;
         }
         finally { _running = false; }
     }
 
+    // The rendering hook can be later than the structural tick. Count only UI work in between.
+    internal void AwaitPresentation()
+    {
+        _presentations++;
+    }
+
+    internal void BeginPresentation()
+    {
+        _running = true;
+        _start = Stopwatch.GetTimestamp() - _elapsed;
+    }
+
+    internal void EndPresentation()
+    {
+        try
+        {
+            if (--_presentations == 0) RunBackground();
+            else _elapsed = Stopwatch.GetTimestamp() - _start;
+        }
+        finally { _running = false; }
+    }
+
+    internal bool Defer(Action work)
+    {
+        if (!_running && _presentations == 0) return false;
+        _background.Add(work);
+        return true;
+    }
+
+    private void RunBackground()
+    {
+        try
+        {
+            for (int i = 0; i < _background.Count; i++)
+                _background[i]();
+        }
+        finally { _background.Clear(); }
+        Warmup?.Invoke(this);
+    }
+
     internal bool HasTime()
     {
+        // Standalone initialization has no frame timer, but a zero budget still pauses background work.
+        if (!_running) return _budget > TimeSpan.Zero;
         return Stopwatch.GetTimestamp() - _start < _budget.TotalSeconds * Stopwatch.Frequency;
     }
 

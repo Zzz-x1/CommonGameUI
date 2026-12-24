@@ -470,4 +470,36 @@ public class TransitionBackdropTests
         Assert.True(tabs.Current!.IsInteractive);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedAsyncTransitionCancelsItsPartnerAndCleansBothRuns(bool enterFails)
+    {
+        await using var ui = Create();
+        var stack = await Attach<StackContainerNode>(ui.Root);
+        ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
+        var first = await stack.PushAsync<CounterView>();
+        var primary = new IOException("play");
+        var cleaned = new List<bool>();
+        var stopped = new TaskCompletionSource<bool>();
+        stack.ChildTransition = Transitions.Async(c =>
+        {
+            if (c.Entering == enterFails) return Task.FromException(primary);
+            c.CancellationToken.Register(() => stopped.TrySetResult(true));
+            return stopped.Task;
+        }, c => cleaned.Add(c.Entering));
+        var operation = stack.PushAsync<CounterView>();
+        try
+        {
+            Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => operation.WaitAsync(TimeSpan.FromSeconds(2))));
+            Assert.True(stopped.Task.IsCompletedSuccessfully);
+            Assert.Equal(new[] { false, true }, cleaned);
+            Assert.Same(first, stack.Current);
+            Assert.True(first.IsInteractive);
+        }
+        finally
+        {
+            stopped.TrySetResult(true);
+        }
+    }
 }

@@ -32,6 +32,7 @@ public sealed partial class MvvmRuntime
 
     private readonly Batch _immediate = new();
     private readonly Batch _lists = new();
+    private readonly List<UIFrameClock> _clocks = new();
     private readonly Batch _frame = new();
     private Slot[] _slots = Array.Empty<Slot>();
     private int _free = -1;
@@ -111,6 +112,8 @@ public sealed partial class MvvmRuntime
             if (Valid(ticket)) Cancel(ticket.Index);
         _lists.Pending.Clear();
         _frame.Pending.Clear();
+        // Disposing between the structural tick and draw must release this runtime's turn.
+        if (!_lists.Running && _clocks.Count != 0) Deliver(_lists, ref _idleFailure);
     }
 
     private void Drain(ref Exception? first)
@@ -138,6 +141,8 @@ public sealed partial class MvvmRuntime
         batch.Running = true;
         try
         {
+            if (batch == _lists)
+                foreach (var clock in _clocks) clock.BeginPresentation();
             if (batch.Current.Count > 1) batch.Current.Sort();
             foreach (var ticket in batch.Current)
             {
@@ -152,8 +157,22 @@ public sealed partial class MvvmRuntime
         finally
         {
             batch.Current.Clear();
+            if (batch == _lists)
+            {
+                foreach (var clock in _clocks)
+                    try { clock.EndPresentation(); }
+                    catch (Exception error) { Failure(ref first, error); }
+                _clocks.Clear();
+            }
             batch.Running = false;
         }
+    }
+
+    internal void BeforeWarmup(UIFrameClock clock)
+    {
+        if (_lists.Pending.Count == 0 || _clocks.Contains(clock)) return;
+        _clocks.Add(clock);
+        clock.AwaitPresentation();
     }
 
     /// <summary>Present pending property bindings once at the host's UI frame boundary.</summary>
@@ -171,6 +190,17 @@ public sealed partial class MvvmRuntime
 
 internal sealed partial class BindingScope
 {
+    internal readonly struct BindingMember(string path, object? root = null)
+    {
+        internal readonly string Path = path;
+        internal readonly object? Root = root;
+
+        public override string ToString()
+        {
+            return Path;
+        }
+    }
+
     internal abstract class PropertyConnection : IDisposable, ILifetimeBinding
     {
         protected readonly BindingScope Scope;
@@ -180,24 +210,16 @@ internal sealed partial class BindingScope
         protected bool Updating;
         internal readonly long Order;
         internal int Pending = -1;
-        internal IReadOnlyList<string> SourcePaths { get; }
+        internal BindingMember[] Sources { get; }
         internal bool Disposed { get; private set; }
         internal virtual IListBinding? List => null;
-        internal bool Paused
-        {
-            get;
-            set
-            {
-                field = value;
-                if (value) List?.Suspend();
-            }
-        }
+        internal bool Paused { get; set; }
         protected bool Active => !Disposed && !Paused && Scope._dispose == null && !Scope.Dormant;
 
-        protected PropertyConnection(BindingScope scope, IReadOnlyList<string> paths, BindingUpdateTiming timing)
+        protected PropertyConnection(BindingScope scope, BindingMember[] sources, BindingUpdateTiming timing)
         {
             Scope = scope;
-            SourcePaths = paths;
+            Sources = sources;
             Timing = timing;
             Order = scope._runtime.NextOrder();
         }
@@ -221,11 +243,14 @@ internal sealed partial class BindingScope
             else Scope._runtime.Schedule(this, immediate);
         }
 
+        // Outside entry preparation a hidden row still needs its list to verify the assignment.
+        private bool RefreshImmediately => List == null && (Scope.ListRow == null || Scope.Previewing);
+
         public void Show()
         {
             if (!NeedsRefresh) return;
             CancelPending();
-            Request(List == null);
+            Request(RefreshImmediately);
         }
 
         public void Sleep()
@@ -238,7 +263,7 @@ internal sealed partial class BindingScope
         {
             if (Disposed) return;
             Resume();
-            if (RefreshOnWake) Request(List == null);
+            if (RefreshOnWake) Request(RefreshImmediately);
         }
 
         protected virtual bool RefreshOnWake => true;
@@ -254,6 +279,12 @@ internal sealed partial class BindingScope
             Scope._runtime.Cancel(Pending);
         }
 
+        internal void RefreshNow()
+        {
+            CancelPending();
+            Refresh();
+        }
+
         internal void Refresh()
         {
             if (!Active || Updating) return;
@@ -266,7 +297,12 @@ internal sealed partial class BindingScope
                 Scope.Node.Context.Host.VerifyAccess();
                 ApplyCurrent();
             }
-            catch (Exception error) { first = error; }
+            catch (Exception error)
+            {
+                // A failed presentation is retried only when explicitly shown again.
+                if (Scope.Previewing) _hiddenDirty = true;
+                first = error;
+            }
             finally
             {
                 Updating = false;
@@ -276,7 +312,7 @@ internal sealed partial class BindingScope
 
         internal void Report(Exception error)
         {
-            Scope._runtime.Report(error, $"MVVM binding {Scope.Node.Name}: {string.Join(", ", SourcePaths)}");
+            Scope._runtime.Report(error, $"MVVM binding {Scope.Node.Name}: {string.Join(", ", Sources)}");
         }
 
         protected abstract void ApplyCurrent();

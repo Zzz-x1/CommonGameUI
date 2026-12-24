@@ -131,6 +131,7 @@ namespace UIFramework.Mvvm.Unity
             var row = new Row(rect);
             try
             {
+                rect.gameObject.AddComponent<ListRowRoot>();
                 var element = new UIElement(host, rect, owned: true);
                 var local = rect.GetComponent<CanvasGroup>();
                 bool interactive = local.interactable;

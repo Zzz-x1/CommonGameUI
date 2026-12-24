@@ -49,6 +49,7 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         public float ViewportSize { get; set; } = 20;
         public float Extent;
         internal int Created, Setup, Failures;
+        internal Action<int>? Creating;
         internal Queue<TaskCompletionSource<bool>> Gates = new();
         internal Task<IUINode>? PendingRow;
         internal bool Inputs;
@@ -62,6 +63,7 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         public async Task<IUINode> CreateRowAsync(IUINode owner, CancellationToken token)
         {
             int id = ++Created;
+            Creating?.Invoke(id);
             if (PendingRow != null) return await PendingRow;
             if (Gates.Count > 0) await Gates.Dequeue().Task;
             if (Failures > 0)
@@ -132,6 +134,27 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
     {
         var host = new ManualHost();
         return new UIContext(host, new TypedSourceTests.Loader(), host);
+    }
+
+    [Fact]
+    public async Task PropertyPauseDoesNotMatchTypedLists()
+    {
+        await using var ui = Context();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        var view = new View();
+        var data = Data(1);
+        using var binding = view.Bind(page, data);
+        Assert.Throws<KeyNotFoundException>(() => page.PauseBinding(nameof(Catalog.Items)));
+        var sizes = new List<int>();
+        page.GetBinder().Apply(sizes, data.AsSource().Items, static (target, items) => target.Add(items.Count));
+        page.PauseBinding(nameof(Catalog.Items));
+        data.Items = Data(2).Items;
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(1, view.Get(1).Count);
+        Assert.Equal(new[] { 1 }, sizes);
+        page.ResumeBinding(nameof(Catalog.Items));
+        Assert.Equal(new[] { 1, 2 }, sizes);
     }
 
     [Fact]

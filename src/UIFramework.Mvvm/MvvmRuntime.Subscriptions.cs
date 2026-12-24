@@ -4,7 +4,7 @@ namespace UIFramework.Mvvm;
 
 public sealed partial class MvvmRuntime
 {
-    private sealed class ModelWatch
+    internal sealed class ModelWatch
     {
         internal readonly MvvmRuntime Runtime;
         internal readonly IMvvmObject Model;
@@ -16,6 +16,15 @@ public sealed partial class MvvmRuntime
             Runtime = runtime;
             Model = model;
             Heads = new int[members];
+        }
+
+        internal bool Observes(string name)
+        {
+            var member = Runtime.Plans.Members(Model)[name];
+            if (Heads[member.Id] != 0) return true;
+            foreach (int dependent in member.Dependents)
+                if (Heads[dependent] != 0) return true;
+            return false;
         }
 
         internal void Changed(object? sender, PropertyChangedEventArgs args)
@@ -52,7 +61,6 @@ public sealed partial class MvvmRuntime
         if (!_watches.TryGetValue(model, out var watch))
         {
             watch = new ModelWatch(this, model, members.Count);
-            model.PropertyChanged += watch.Changed;
             _watches.Add(model, watch);
         }
         var index = _freeEdge;
@@ -72,6 +80,18 @@ public sealed partial class MvvmRuntime
         watch.Heads[id] = index;
         watch.Count++;
         SubscriptionCount++;
+        try
+        {
+            if (watch.Count == 1) model.PropertyChanged += watch.Changed;
+            else if (edge.Next == 0 && model is IMvvmDependencies dependencies)
+                dependencies.ObserveDependencies();
+        }
+        catch (Exception error)
+        {
+            try { Unsubscribe(index); }
+            catch (Exception cleanup) { UIFailure.AddSecondary(error, cleanup); }
+            throw;
+        }
         return index;
     }
 
@@ -81,14 +101,19 @@ public sealed partial class MvvmRuntime
         SubscriptionCount--;
         ref var edge = ref _edges[index];
         var watch = edge.Owner;
+        bool lastMemberEdge = edge.Previous == 0 && edge.Next == 0;
         if (edge.Previous == 0) watch.Heads[edge.Member] = edge.Next;
         else _edges[edge.Previous].Next = edge.Next;
         if (edge.Next != 0) _edges[edge.Next].Previous = edge.Previous;
         edge = new Edge { Next = _freeEdge, Version = edge.Version + 1 };
         _freeEdge = index;
-        if (--watch.Count != 0) return;
-        _watches.Remove(watch.Model);
-        watch.Model.PropertyChanged -= watch.Changed;
+        if (--watch.Count == 0)
+        {
+            _watches.Remove(watch.Model);
+            watch.Model.PropertyChanged -= watch.Changed;
+        }
+        else if (lastMemberEdge && watch.Model is IMvvmDependencies dependencies)
+            dependencies.ObserveDependencies();
     }
 
     internal void NotifyCommand(IMvvmObject model, string name)

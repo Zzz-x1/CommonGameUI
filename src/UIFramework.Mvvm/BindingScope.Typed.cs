@@ -55,6 +55,7 @@ internal sealed partial class BindingScope
         }
 
         internal override IListBinding? List { get; }
+        internal bool IsProperty => _command == null && List == null;
         private readonly Action<TypedConnection> _apply;
         private readonly List<Watch> _models = new();
         private readonly List<object> _roots = new();
@@ -74,8 +75,8 @@ internal sealed partial class BindingScope
             private set => _ready = value;
         }
 
-        internal TypedConnection(BindingScope scope, string[] names, BindingUpdateTiming timing,
-            Action<TypedConnection> apply, ICommandTarget? command, IListBinding? list) : base(scope, names, timing)
+        internal TypedConnection(BindingScope scope, BindingMember[] sources, BindingUpdateTiming timing,
+            Action<TypedConnection> apply, ICommandTarget? command, IListBinding? list) : base(scope, sources, timing)
         {
             _replace = Replace;
             _refresh = list == null ? RequestRefresh : InvalidateSource;
@@ -100,11 +101,12 @@ internal sealed partial class BindingScope
 
         internal void PreparePresentation(bool waking)
         {
-            if (Disposed || !waking && _rendered && Candidate == null && !NeedsRefresh && List == null) return;
-            CancelPending();
+            if (Disposed) return;
+            if (!waking && _rendered && !NeedsRefresh && List == null &&
+                (Candidate == null || !Tracks(Candidate))) return;
             StopWaitingForOpen();
             Resume();
-            Refresh();
+            RefreshNow();
         }
 
         private void StopWaitingForOpen()
@@ -270,7 +272,7 @@ internal sealed partial class BindingScope
         {
             if (!Active || !Scope.AcceptsInput) return;
             Scope.Node.Context.Host.VerifyAccess();
-            var name = SourcePaths[0];
+            var name = Sources[0].Path;
             try
             {
                 // An earlier immediate handler may invoke before our own refresh.
@@ -354,14 +356,14 @@ internal sealed partial class BindingScope
 
     internal IListRow? ListRow { get; set; }
     internal bool AcceptsInput => !Previewing && !Hidden && (Node is not PageView || Node.CommittedVisible) &&
-        (ListRow == null || ListRow.CanInteract);
+        (ListRow == null || ListRow.CanInteract) && Node.Context.AllowsControlInput(Node);
 
-    internal IDisposable Connect(string[] names, BindingUpdateTiming timing, Action<TypedConnection> apply,
+    internal IDisposable Connect(BindingMember[] sources, BindingUpdateTiming timing, Action<TypedConnection> apply,
         ICommandTarget? command = null, IListBinding? list = null)
     {
         Node.Context.Host.VerifyAccess();
         if (_dispose != null) throw new ObjectDisposedException(nameof(BindingScope));
-        var binding = Own(new TypedConnection(this, names, timing, apply, command, list));
+        var binding = Own(new TypedConnection(this, sources, timing, apply, command, list));
         try
         {
             binding.Start();

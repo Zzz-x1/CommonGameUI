@@ -132,6 +132,7 @@ internal sealed partial class UIKernel(UIContext ui)
     private readonly List<TransitionSystem> _systems = new();
     private readonly List<Change> _changes = new();
     private readonly List<Write> _writes = new();
+    private readonly List<(long Order, IUIElement Element)> _laterPanels = new();
     private readonly List<Slot> _finished = new();
     private readonly List<UIOperation> _delivery = new();
     private long _order;
@@ -808,6 +809,56 @@ internal sealed partial class UIKernel(UIContext ui)
         write.Apply(false);
     }
 
+    private void RaiseOpening(Slot slot)
+    {
+        var request = slot.Window!;
+        Raise(request.Next!.Element!);
+        if (slot.Order == _order || request.Owner is not PanelContainerNode panel) return;
+
+        // A slower panel can become ready after newer panels have started playing
+        // or committed. Preserve their acceptance order across both sets.
+        foreach (var opening in panel.Openings)
+            if (opening.Order > slot.Order) _laterPanels.Add((opening.Order, opening.Instance!.Element!));
+        foreach (var queue in _queues.Values)
+        {
+            var other = queue.Head;
+            if (other.Order > slot.Order && other.Window is { NewOpening: true, Previewing: true } later &&
+                later.Owner == panel)
+                _laterPanels.Add((other.Order, later.Next!.Element!));
+        }
+        try
+        {
+            _laterPanels.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+            foreach (var later in _laterPanels) Raise(later.Element);
+        }
+        finally { _laterPanels.Clear(); }
+    }
+
+    internal void PreviewOpening(WindowRequest request)
+    {
+        // Roll back a failed write immediately. Do not retain native indices across
+        // frames. Hiding and releasing an aborted opening preserves surviving order.
+        try { RaiseOpening(_queues[request.Key].Head); }
+        catch (Exception error)
+        {
+            RollbackWrites(error);
+            throw;
+        }
+        finally { _writes.Clear(); }
+    }
+
+    private ExceptionDispatchInfo RollbackWrites(Exception error)
+    {
+        var failure = ExceptionDispatchInfo.Capture(error);
+        ui.Report(error, "Display write");
+        for (int i = _writes.Count - 1; i >= 0; i--)
+        {
+            try { _writes[i].Apply(true); }
+            catch (Exception secondary) { Stop(failure, secondary); }
+        }
+        return failure;
+    }
+
     private void Commit()
     {
         // Cancellation is closed for the entire validated batch.
@@ -819,16 +870,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 var slot = change.Slot;
                 if (change.Old != null) WriteValue(change.Old, false, change.WasVisible, false);
                 if (change.Next == null) continue;
-                if (!change.Nested && slot.Window is { NewOpening: true } request)
-                {
-                    // Resource completion order need not match acceptance order.
-                    Raise(slot.Target.Element!);
-                    if (request.Owner is PanelContainerNode)
-                    {
-                        foreach (var later in request.Owner.Openings)
-                            if (later.Order > slot.Order) Raise(later.Instance!.Element!);
-                    }
-                }
+                if (!change.Nested && slot.Window is { NewOpening: true }) RaiseOpening(slot);
                 var target = change.Next;
                 if (slot.Window?.Previewing != true)
                     WriteValue(target, false, target.IsVisible, change.Visible);
@@ -841,13 +883,7 @@ internal sealed partial class UIKernel(UIContext ui)
         }
         catch (Exception error)
         {
-            var failure = ExceptionDispatchInfo.Capture(error);
-            ui.Report(error, "Display write");
-            for (int i = _writes.Count - 1; i >= 0; i--)
-            {
-                try { _writes[i].Apply(true); }
-                catch (Exception secondary) { Stop(failure, secondary); }
-            }
+            var failure = RollbackWrites(error);
             foreach (var change in _changes)
                 change.Slot.Failure = failure;
             _changes.Clear();

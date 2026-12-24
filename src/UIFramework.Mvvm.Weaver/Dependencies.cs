@@ -40,7 +40,8 @@ public sealed partial class ViewModelWeaver
         }
     }
 
-    private Dictionary<string, List<Action<ILProcessor>>> WeaveDependencies(TypeDefinition type, List<PropertyDefinition> properties)
+    private Dictionary<string, List<Action<ILProcessor>>> WeaveDependencies(TypeDefinition type, List<PropertyDefinition> properties,
+        FieldReference listeners)
     {
         var paths = properties.SelectMany(p => DeclaredDependencies(p).Distinct()
             .Where(path => path.Contains('.')).Select(path => (Target: p.Name, Path: path))).ToArray();
@@ -50,7 +51,6 @@ public sealed partial class ViewModelWeaver
         var method = new MethodDefinition("__mvvmObserve", MethodAttributes.Private | MethodAttributes.Virtual |
             MethodAttributes.NewSlot | MethodAttributes.Final, _module.TypeSystem.Void);
         method.Overrides.Add(Runtime("IMvvmDependencies", "ObserveDependencies"));
-        method.Parameters.Add(new ParameterDefinition(_module.TypeSystem.Boolean));
         type.Methods.Add(method);
         var il = method.Body.GetILProcessor();
         var check = new MethodDefinition("__mvvmDependsOn", method.Attributes, _module.TypeSystem.Boolean);
@@ -72,16 +72,18 @@ public sealed partial class ViewModelWeaver
             var root = path.Path.Substring(0, path.Path.IndexOf('.'));
             if (!updates.TryGetValue(root, out var actions)) updates.Add(root, actions = new());
             actions.Add(writer => Connect(writer, OpCodes.Ldc_I4_1));
-            Connect(il, OpCodes.Ldarg_1);
+            Connect(il, OpCodes.Ldc_I4_0);
 
-            void Connect(ILProcessor writer, OpCode active)
+            void Connect(ILProcessor writer, OpCode changed)
             {
                 writer.Emit(OpCodes.Ldarg_0);
                 writer.Emit(OpCodes.Ldflda, field);
                 writer.Emit(OpCodes.Ldarg_0);
                 writer.Emit(OpCodes.Ldstr, path.Target);
                 writer.Emit(OpCodes.Ldstr, path.Path);
-                writer.Emit(active);
+                writer.Emit(OpCodes.Ldarg_0);
+                writer.Emit(OpCodes.Ldfld, listeners);
+                writer.Emit(changed);
                 writer.Emit(OpCodes.Call, Runtime("DependencyPath", "Connect"));
             }
         }

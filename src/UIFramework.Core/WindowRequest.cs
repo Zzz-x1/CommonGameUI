@@ -195,7 +195,7 @@ internal sealed partial class WindowRequest
         if (_recipe == null)
         {
             if (!PrepareWindow(token)) return false;
-            _recipe = Choose();
+            _recipe = Choose(token);
             if (_recipe == null || _recipe is InstantTransition) return true;
             if (Next is { IsVisible: false } && Owner.IsVisible)
                 PreparePresentation(Next, _configured && _withArgs ? View : null);

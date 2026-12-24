@@ -35,9 +35,16 @@ await pages.PushAsync(itemDetails, itemId, transition: pair);
 await pages.PopAsync();
 ```
 
-The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. Use `UIFramework.Transitions.None` to skip playback. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination. A single closing effect plays on the departing page. A group can animate both endpoints. A configured `shared` segment runs with the actual `context.Source` and `context.Target`. Either can be null. Use `context.Entering` to choose the direction. If the item is gone, let the project skip drawing and cleaning up that icon, or select `Transitions.None` for that segment. Omit `shared` when no icon effect is needed. Tab effects can read declaration order through `context.SourceIndex` and `context.TargetIndex`.
+The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination.
 
-At the first sample of an opening animation, the incoming window has applied asynchronous results, refreshed its bindings and prepared layout. Visible `ListView` rows are ready to read. Input is still protected. The current window and external argument bindings have yet to switch. Failure or cancellation discards the prepared display. Clean up any animation objects your project created.
+Each direction in a `Pair` takes one effect or a `Group`. A single closing effect plays on the departing page. Each group segment (`exit`, `enter`, `shared`) takes one effect. Either `context.Source` or `context.Target` can be null. Use `context.Entering` for direction. Tab effects can read declaration order through `SourceIndex` and `TargetIndex`.
+
+### Choose an effect based on settings or controls
+
+- To skip playback based on motion settings, use `Transitions.Select` on the window or the relevant direction of a `Pair`. The selector runs once after the window applies its asynchronous results. Returning `Transitions.None` has the same effect as passing it directly. The window can commit without waiting for visible rows needed by an animation.
+- To find an item icon, use `Transitions.Select` in the `shared` segment or look it up in the effect’s `Prepare`. Bindings, layout and visible rows are ready by then. A configured `shared` segment runs even if an endpoint is missing. If the item is gone, the selector can return `Transitions.None` to skip just the icon animation.
+
+The window has its correct draw order before the first sample, even on a cache hit. Panels use request order. Input is still protected during playback. The current window and external argument bindings have yet to switch. Failure or cancellation discards the incoming display and preserves the order of the existing pages. Clean up any animation objects your project created.
 
 ### Share a custom effect
 
@@ -47,7 +54,7 @@ Two cards in one UIContext can share a single `TransitionSystem<TState, TArgs>`.
 2. Update the display in `Process(float progress, ref TState state, in TArgs args)`. Override `Evaluate` to apply a curve. A zero duration samples only the end.
 3. A finished segment receives no more samples. Once every writer has stopped, `Cleanup` runs before the window commits. Check for partial initialization because preparation can fail.
 
-See `Demo/Godot/Scripts/CompareView.cs` and `Demo/Unity/Assets/Scripts/CompareView.cs` in the repository. For async players, use `UIFramework.Transitions.Async(play, cleanup)`. Observe `context.CancellationToken` in `play` and wait until the player has stopped writing.
+See `Demo/Godot/Scripts/CompareView.cs` and `Demo/Unity/Assets/Scripts/CompareView.cs` in the repository. Typed windows and registered nodes both support `UIFramework.Transitions.Async(play, cleanup)`. If another segment fails, the framework cancels the `context.CancellationToken` passed to `play`. Complete the task only after the player has stopped writing.
 
 ## Registered nodes
 

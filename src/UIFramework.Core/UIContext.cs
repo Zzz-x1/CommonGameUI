@@ -201,6 +201,13 @@ public sealed class UIContext : IAsyncDisposable
         return AllowsInput(node, InputOwnerNode);
     }
 
+    // Ancestors stay active to route input to a nested dialog, but their own controls are behind it.
+    internal bool AllowsControlInput(UINode node)
+    {
+        return PendingModal == null && !IsModalInputBlocked &&
+            (InputOwnerNode == null || InputOwnerNode.IsInteractive && IsWithin(node, InputOwnerNode));
+    }
+
     internal static bool AllowsInput(UINode node, UINode? owner)
     {
         if (owner == null) return true;

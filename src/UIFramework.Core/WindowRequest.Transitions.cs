@@ -25,7 +25,7 @@ internal sealed partial class WindowRequest
     internal bool Previewing => _preview != null;
     internal bool Stopping => Revoked || _playbackFailure != null || _playback!.IsCancellationRequested;
 
-    private IUITransition? Choose()
+    private IUITransition? Choose(CancellationToken token)
     {
         if (Warm || Reason == LifecycleReason.Show || Action is WindowAction.Restore or WindowAction.Expire)
             return null;
@@ -44,7 +44,22 @@ internal sealed partial class WindowRequest
             Transition ??= source.Self.ReturnTransition;
         }
         else Transition ??= (Next ?? _source)?.Transition ?? Owner.DefaultTransition;
-        return Transition is Transitions.Paired pair ? _closing ? pair.Close : pair.Open : Transition;
+        // Freeze the opening's choice before starting any presentation work.
+        // Only segment selectors need the prepared rows and native layout.
+        if (Transition is Transitions.SelectedTransition selector)
+            Transition = Select(selector, token);
+        if (Transition is not Transitions.Paired pair) return Transition;
+        var direction = _closing ? pair.Close : pair.Open;
+        if (direction is not Transitions.SelectedTransition branch) return direction;
+        return Transitions.Paired.Direction(Select(branch, token), _closing ? "close" : "open");
+    }
+
+    private IUITransition Select(Transitions.SelectedTransition selector, CancellationToken token)
+    {
+        var principal = Describe((_closing ? _source : Next)!, !_closing, token);
+        var selected = Transitions.Resolve(selector, principal);
+        Check(token);
+        return selected;
     }
 
     private void Preview(IUIElement element)
@@ -78,7 +93,7 @@ internal sealed partial class WindowRequest
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
 
-    private TransitionContext Describe(PageView node, bool entering)
+    private TransitionContext Describe(PageView node, bool entering, CancellationToken token = default)
     {
         var direction = Owner is not StackContainerNode ? TransitionDirection.None :
             _closing ? TransitionDirection.Backward : TransitionDirection.Forward;
@@ -86,7 +101,7 @@ internal sealed partial class WindowRequest
         {
             SourceIndex = (Owner as EmbeddedTabs)?.Selected?.Index,
             TargetIndex = _page?.Index,
-            CancellationToken = _playback!.Token
+            CancellationToken = _playback?.Token ?? token
         };
     }
 
@@ -110,12 +125,10 @@ internal sealed partial class WindowRequest
     private void PrepareLayout(CancellationToken token)
     {
         Check(token);
-        if (NewOpening && Opening!.Backdrop is { } mask)
+        if (NewOpening)
         {
-            if (mask != Owner.Top?.Backdrop) Preview(mask);
-            // The provisional modal may be cached below a shared backdrop.
-            // Rollback discards it without reordering committed siblings.
-            Next!.Element!.BringToFront();
+            if (Opening!.Backdrop is { } mask && mask != Owner.Top?.Backdrop) Preview(mask);
+            Context.Kernel.PreviewOpening(this);
         }
         if (Next is { IsVisible: false } && Owner.IsVisible) Reveal(Next);
         (_source?.Element as ITransitionLayout)?.PrepareLayout();
@@ -161,10 +174,6 @@ internal sealed partial class WindowRequest
         {
             if (_presentations == null) PrepareLayout(token);
             var principal = Describe((_closing ? _source : Next)!, !_closing);
-            recipe = Transitions.Resolve(recipe, principal);
-            if (Transition is not Transitions.Paired) Transition = recipe;
-            if (recipe is Transitions.Paired pair)
-                recipe = Transitions.Resolve(_closing ? pair.Close : pair.Open, principal);
             if (recipe is Transitions.Grouped group)
             {
                 if (group.Exit != null && _source != null)
@@ -184,7 +193,11 @@ internal sealed partial class WindowRequest
     private void Prepare(ref Segment segment, IUITransition effect, TransitionContext context, CancellationToken token)
     {
         Check(token);
-        effect = Transitions.Resolve(effect, context);
+        if (effect is Transitions.SelectedTransition)
+        {
+            effect = Transitions.Resolve(effect, context);
+            Transitions.Grouped.ValidateSegment(effect, nameof(effect));
+        }
         if (effect is InstantTransition) return;
         if (effect is ProgressEffect progress)
         {

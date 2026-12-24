@@ -8,7 +8,7 @@ Projects do not construct, enable or dispose a Runtime. Core invokes the module 
 
 `WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. Commands and two-way input stay disabled during entry.
 
-Update Core, MVVM and the generator together. Recompile assemblies that define generated sources for argument structs. Generated code uses the hidden `ArgumentSelector` helper. The regular `SourcePath<T>.Child` and `Property` signatures are unchanged.
+Update Core, MVVM, the Weaver and the generator together and rebuild the affected assemblies. Each assembly calling `ArgsSource()` for a struct needs the generator. The generated source and extension are internal to that assembly, so multiple features can share one argument type. The assembly defining just the struct needs no MVVM reference.
 
 `Binder.Apply(target, source1, …, handler, timing)` accepts one to three `PropertyRef<TOwner, TValue>` inputs. The handler receives the target followed by typed values. The default is `EndOfFrame`. Use `Immediate` for synchronous updates. Dispose the returned handle to disconnect early. `Binder.Command(target, command, parameter)` uses an `ICommandTarget` and a generated `CommandRef<TVm>`. Engine extensions `Text`, `Visible` and `Value` forward to Apply. See [typed price display](../manual/mvvm.md).
 
@@ -160,8 +160,8 @@ Related: [Getting started](../manual/mvvm.md) · [GUI](../manual/mvvm-editor.md)
 
 - `TryGetItemView<TKey>(key, out row, out long version)` finds a ready row including the buffer. Use the exact key type. Omit the version for synchronous reads.
 - `ForEachVisibleItem(Action<IUINode, int>)` visits ready visible rows in index order after reconciliation.
-- `ScrollToTop()` and `ScrollToBottom()` schedule a position. `ScrollToAsync<TKey>(key, cancellationToken)` returns Task&lt;bool&gt;. Missing, removed, replaced or superseded targets return false. Token cancellation cancels the task. Target creation errors fault it.
-- Structural changes rebuild the key index once per dirty refresh in O(N). Scrolling only reconciles the buffered range. Physical rows remain pooled up to peak demand. The project owns sorting, filtering and animation.
+- `ScrollToTop()` and `ScrollToBottom()` schedule a position. `ScrollToAsync<TKey>(key, cancellationToken)` returns Task&lt;bool&gt;. The task returns false if the collection changes identity, the item is missing, removed or replaced, or a new request supersedes this one. Token cancellation cancels the task. Target creation errors fault it.
+- Structural changes rebuild the key index once per dirty refresh in O(N). An explicit seek captures the item instance at request time and may scan the current collection by key if the index is stale. Normal scrolling only reconciles the buffered range. Physical rows remain pooled up to peak demand. The project owns sorting, filtering and animation.
 
 ## Keyed collection snapshots
 

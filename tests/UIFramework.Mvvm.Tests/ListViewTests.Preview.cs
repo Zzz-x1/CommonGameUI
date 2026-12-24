@@ -284,6 +284,97 @@ public sealed partial class ListViewTests
     }
 
     [Fact]
+    public async Task RetryingReturnRedrawsRetainedRowAfterItsUpdateFailedWhileWaitingForAnotherRow()
+    {
+        var host = new ManualHost();
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var pages = new StackContainerNode();
+        await pages.AttachAsync(ui.Root, "Pages");
+        var shop = new WindowShop();
+        shop.Gate.SetResult(true);
+        shop.View.ViewportSize = 10;
+        var data = Data(2);
+        var first = pages.PushAsync(new Window<WindowShop, Catalog>("Shop", () => shop), data);
+        host.Tick();
+        first.GetResult();
+        ui.GetMvvm().FlushBindings();
+        var row = shop.View.Get(0);
+        var error = new IOException("Row update failed");
+        bool fail = false;
+        int shown = -1;
+        row.GetBinder().Apply(row, data.Items[0].AsSource().Count, (_, count) =>
+        {
+            if (fail) throw error;
+            shown = count;
+        });
+        Assert.Equal(0, shown);
+        var cover = pages.PushAsync(new Window<Cover>("Cover"));
+        host.Tick();
+        cover.GetResult();
+
+        var gate = new TaskCompletionSource<bool>();
+        shop.View.Gates.Enqueue(gate);
+        shop.View.ViewportSize = 20;
+        var back = pages.PopAsync(transition: Transitions.Async(_ => Task.CompletedTask));
+        host.Tick();
+        Assert.False(back.IsCompleted);
+        fail = true;
+        data.Items[0].Count = 42;
+        gate.SetResult(true);
+        host.Tick();
+        Assert.Same(error, Assert.Throws<IOException>(back.GetResult));
+        Assert.False(shop.IsVisible);
+        fail = false;
+        int sampled = -1;
+        back = pages.PopAsync(transition: Transitions.Async(_ =>
+        {
+            sampled = shown;
+            return Task.CompletedTask;
+        }));
+        host.Tick();
+        back.GetResult();
+        Assert.Same(row, shop.View.Get(0));
+        Assert.Equal(42, sampled);
+    }
+
+    [Fact]
+    public async Task ReturningToHiddenListRefreshesPathBindingOnRetainedRowBeforePlayback()
+    {
+        var host = new ManualHost();
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var pages = new StackContainerNode();
+        await pages.AttachAsync(ui.Root, "Pages");
+        var shop = new WindowShop();
+        shop.Gate.SetResult(true);
+        var data = Data(1);
+        var first = pages.PushAsync(new Window<WindowShop, Catalog>("Shop", () => shop), data);
+        host.Tick();
+        first.GetResult();
+        ui.GetMvvm().FlushBindings();
+        var row = shop.View.Get(0);
+        int shown = -1;
+        row.SetViewModel("Item", data.Items[0]);
+        row.Bind<int>("Item.Count", count => shown = count);
+        var cover = pages.PushAsync(new Window<Cover>("Cover"));
+        host.Tick();
+        cover.GetResult();
+        data.Items[0].Count = 42;
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(0, shown);
+        int sampled = -1;
+        var back = pages.PopAsync(transition: Transitions.Async(_ =>
+        {
+            sampled = shown;
+            return Task.CompletedTask;
+        }));
+        host.Tick();
+        back.GetResult();
+        ui.GetMvvm().FlushBindings();
+        Assert.Same(row, shop.View.Get(0));
+        Assert.Equal((42, 42), (sampled, shown));
+    }
+
+    [Fact]
     public async Task GrowingViewportDoesNotSpendAnotherCreationBudgetDuringLayout()
     {
         var host = new ManualHost();

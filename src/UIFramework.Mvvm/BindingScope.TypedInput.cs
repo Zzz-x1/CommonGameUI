@@ -33,8 +33,7 @@ internal sealed partial class BindingScope
         private void CommitInput<TEdit>(Action<TEdit> commit, TEdit edit)
         {
             Scope.Node.Context.Host.VerifyAccess();
-            var runtime = Scope._runtime;
-            runtime.EnterInput();
+            int start = MvvmNotifications.BeginEdit(Scope._runtime);
             _committing = true;
             Exception? first = null;
             try
@@ -47,7 +46,7 @@ internal sealed partial class BindingScope
             finally
             {
                 _committing = false;
-                runtime.ExitInput(first);
+                MvvmNotifications.EndEdit(start, first);
             }
         }
 

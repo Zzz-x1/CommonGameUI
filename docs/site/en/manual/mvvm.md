@@ -225,9 +225,9 @@ A two-way binding initially displays the VM value. Player input writes to the VM
 
 ### Choose when the control updates
 
-The first display and `ResumeBinding` are synchronous. Subsequent property changes default to `EndOfFrame`. At the UI frame boundary each dirty binding reads its latest source values once and updates the control once. Manual notifications and the display of a value corrected by a setter use the same timing.
+When a prewarmed tab first appears, `OneTime` reads the VM and `OneWayToViewModel` writes the initial control value to the VM. Reopening a cached page preserves these values and drafts after the initial sync. Calling `ResumeBinding` explicitly reads the latest VM value immediately. Subsequent property changes default to `EndOfFrame`. At the UI frame boundary each dirty binding reads its latest source values once and updates the control once. Manual notifications and the display of a value corrected by a setter use the same timing.
 
-Use `Immediate` when the control must be up to date before the current call returns, such as disabling order confirmation when the budget changes. A purchase command still checks the current VM when invoked.
+Use `Immediate` when the control must be up to date before the current call returns, such as disabling order confirmation when the budget changes. Windows on the same UI thread display the final values after a synchronous edit completes, even across separate runtimes. A modal dialog lets the background keep updating while blocking late clicks and edits.
 
 ```csharp
 this.Bind<bool>("Order.CanConfirm", SetConfirmEnabled,
@@ -298,7 +298,7 @@ this.ResumeBinding(nameof(HeroVm.Power));
 
 The VM can keep updating while paused. Bindings neither overwrite animation nor write control changes back to the VM. Resume immediately displays the latest VM value, including conversion and explicit null handling. OneTime also synchronizes once on resume.
 
-All controls bound to the same source property pause together. Other properties, child nodes, commands and lists continue. If the name matches different source paths, specify the full path, such as `"Hero.Power"`. Repeated pause, resume without pause and missing bindings raise errors.
+All controls bound to the same source property pause together. Other properties, child nodes, commands and lists continue. If the name matches different source paths, specify the full path, such as `"Hero.Power"` or `"Selected.Gold"`. If distinct roots still share a path, bind their controls on separate nodes. Ambiguous paths, repeated pause, resume without pause and missing bindings raise errors.
 
 Use any participating path to pause the whole multi-source binding. It ignores input while paused and redraws once with the latest values on resume. The project decides when to resume after animation completion, cancellation or failure. Disposing a binding or its node disconnects the input event.
 
@@ -306,7 +306,7 @@ Use any participating path to pause the whole multi-source binding. It ignores i
 
 ### Virtualized cards
 
-Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` caps new physical rows per refresh.
+Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` caps new physical rows per refresh. The host processes visible rows across lists first, then spends the remaining `Clock.PrewarmBudget` on buffered rows and tab prewarming.
 
 For this Unity example, mark both classes with `[ViewModel]`. Expose `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();` on InventoryVm. Each ItemVm has a stable unique Id, a [FieldNotify] Text property and a [Command] Select method. Call BindCards once on the UI thread.
 
@@ -328,7 +328,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 With an opening animation, the framework checks the viewport again after layout and waits only for visible rows. Buffer rows can still be loading. A collapsed viewport adds no wait. Without a transition, typed windows attach rows at the pre-draw flush after commit. Asynchronous rows may still be loading when the open operation completes.
 
-Each physical row runs SetupItem once. Keep the bindings on the supplied source so reuse switches the command and text together. Unity's inventory and shop give Select different actions. Godot's inventory uses Label, TextureRect and a root Button. Its shop keeps the named controls used by its animation tracks.
+Each physical row runs SetupItem once. Keep the bindings on the supplied source so reuse switches the command and text together. Unity checks for stale presses only inside reusable rows. Fixed buttons in the list still use `onClick`. Godot's inventory uses Label, TextureRect and a root Button. Its shop keeps the named controls used by its animation tracks.
 
 After awaiting an icon, repeat `list.TryGetItemView(id, out var current, out var version)` and compare both row reference and version with those captured before the wait. Skip stale results even when the same item has returned. Keep effects and selection in the project. To reveal an item explicitly, use `if (await list.ScrollToAsync(id))` and query it again.
 

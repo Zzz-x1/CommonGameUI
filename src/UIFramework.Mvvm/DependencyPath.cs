@@ -6,7 +6,7 @@ namespace UIFramework.Mvvm;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IMvvmDependencies
 {
-    void ObserveDependencies(bool active);
+    void ObserveDependencies();
     bool DependsOn(IMvvmObject model);
 }
 
@@ -18,46 +18,68 @@ public sealed class DependencyPath
     private readonly string _target;
     private readonly string[] _members;
     private readonly int _index;
+    private readonly MvvmRuntime? _runtime;
+    private int _edge;
     private IMvvmObject? _source;
     private DependencyPath? _child;
 
-    private DependencyPath(IMvvmObject owner, string target, string[] members, int index)
+    private DependencyPath(IMvvmObject owner, string target, string[] members, int index, MvvmRuntime? runtime)
     {
         _owner = owner;
         _target = target;
         _members = members;
         _index = index;
+        _runtime = runtime;
     }
 
-    public static void Connect(ref DependencyPath? link, IMvvmObject owner, string target, string path, bool active)
+    public static void Connect(ref DependencyPath? link, IMvvmObject owner, string target, string path,
+        Delegate[]? listeners, bool rootChanged)
     {
-        if (!active)
+        if (!Observed(listeners, target, out var runtime))
         {
             link?.Detach();
             link = null;
             return;
         }
-        Attach(ref link, owner, target, link?._members ?? path.Split('.'), 1, owner);
+        if (link != null && !rootChanged && (link._runtime == runtime || MvvmNotifications.DeferReconnect(owner))) return;
+        Attach(ref link, owner, target, link?._members ?? path.Split('.'), 1, owner, runtime);
+    }
+
+    private static bool Observed(Delegate[]? listeners, string target, out MvvmRuntime? runtime)
+    {
+        runtime = null;
+        if (listeners == null) return false;
+        // Reuse the runtime's member index only when it owns the entire subscription.
+        // Direct listeners and multiple runtimes retain the model's independent event lifetime.
+        foreach (var listener in listeners)
+        {
+            if (listener.Target is not MvvmRuntime.ModelWatch watch) return true;
+            if (!watch.Observes(target)) continue;
+            if (listeners.Length == 1) runtime = watch.Runtime;
+            return true;
+        }
+        return false;
     }
 
     // A different instance gets a new callback identity, even on A -> B -> A.
     private static void Attach(ref DependencyPath? link, IMvvmObject owner, string target,
-        string[] members, int index, IMvvmObject parent)
+        string[] members, int index, IMvvmObject parent, MvvmRuntime? runtime)
     {
         var source = (IMvvmObject?)parent.Read(members[index - 1]);
-        if (ReferenceEquals(source, link?._source)) return;
+        if (ReferenceEquals(source, link?._source) && link?._runtime == runtime) return;
         link?.Detach();
         link = null;
         if (source == null) return;
         if (ReferenceEquals(source, owner) || source is IMvvmDependencies dependencies && dependencies.DependsOn(owner))
             throw new InvalidOperationException("Circular dependency while observing " + target);
-        var next = new DependencyPath(owner, target, members, index) { _source = source };
+        var next = new DependencyPath(owner, target, members, index, runtime) { _source = source };
         // Adding the first listener can synchronously connect the source's own paths.
         link = next;
         try
         {
             next.ConnectChild(source);
-            source.PropertyChanged += next.Changed;
+            if (runtime == null) source.PropertyChanged += next.Changed;
+            else next._edge = runtime.Subscribe(source, members[index], next.Notify);
         }
         catch
         {
@@ -81,22 +103,29 @@ public sealed class DependencyPath
     private void ConnectChild(IMvvmObject source)
     {
         if (_index + 1 < _members.Length)
-            Attach(ref _child, _owner, _target, _members, _index + 1, source);
+            Attach(ref _child, _owner, _target, _members, _index + 1, source, _runtime);
     }
 
     private void Changed(object? sender, PropertyChangedEventArgs args)
     {
         if (_source == null || !ReferenceEquals(sender, _source) || args.PropertyName != _members[_index]) return;
-        ConnectChild(_source);
+        Notify();
+    }
+
+    private void Notify()
+    {
+        ConnectChild(_source!);
         _owner.NotifyChanged(_target);
     }
 
     private void Detach()
     {
+        if (_source == null) return;
         _child?.Detach();
         _child = null;
         var source = _source;
         _source = null;
-        if (source != null) source.PropertyChanged -= Changed;
+        if (_runtime != null) _runtime.Unsubscribe(_edge);
+        else source.PropertyChanged -= Changed;
     }
 }

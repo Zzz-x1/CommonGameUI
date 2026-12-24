@@ -48,6 +48,27 @@ namespace StarCourt.UnityDemo.Tests
     public sealed class MvvmNativeTests
     {
         [Test]
+        public void FixedButtonInAListStillUsesOnClick()
+        {
+            var list = new GameObject("List", typeof(RectTransform), typeof(ScrollRect), typeof(ListView));
+            try
+            {
+                var header = new GameObject("Sort", typeof(RectTransform), typeof(Button));
+                header.transform.SetParent(list.transform, false);
+                var button = header.GetComponent<Button>();
+                using var command = button.Bindable().Click;
+                int clicks = 0;
+                command.Invoked += () => clicks++;
+                button.onClick.Invoke();
+                Assert.That(clicks, Is.EqualTo(1));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(list);
+            }
+        }
+
+        [Test]
         public void SliderBindableIncludesInheritedAndProjectMembers()
         {
             var owner = new GameObject("Price slider", typeof(RectTransform), typeof(Slider));

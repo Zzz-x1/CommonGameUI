@@ -60,7 +60,8 @@ internal sealed partial class BindingScope
         }
 
         internal CallbackBinding(BindingScope scope, string[] paths, Type[] types, Action<object?[]>? apply, IBindingTarget? target,
-            Func<object?[], object?>? project, bool writeBack, BindingUpdateTiming timing) : base(scope, paths, timing)
+            Func<object?[], object?>? project, bool writeBack, BindingUpdateTiming timing)
+            : base(scope, Array.ConvertAll(paths, static path => new BindingMember(path)), timing)
         {
             _paths = new Path[paths.Length];
             _firstInput = new int[paths.Length];
@@ -85,7 +86,7 @@ internal sealed partial class BindingScope
             for (int i = 0; i < _paths.Length; i++)
             {
                 if (_firstInput[i] != i) continue;
-                var path = new Path(Scope, SourcePaths[i], observe: true);
+                var path = new Path(Scope, Sources[i].Path, observe: true);
                 path.Changed += RequestRefresh;
                 if (Disposed) { path.Dispose(); return; }
                 _paths[i] = path;
@@ -107,7 +108,7 @@ internal sealed partial class BindingScope
         {
             var (owner, name) = _paths[index].Resolve(reconnect);
             if (!Active) return null;
-            var path = SourcePaths[index];
+            var path = Sources[index].Path;
             if (owner == null) throw new InvalidOperationException("Null binding path: " + path);
             var member = Scope._runtime.Plans.Member(owner, name, MvvmMemberKind.Property);
             if (!Active) return null;
@@ -144,7 +145,7 @@ internal sealed partial class BindingScope
             try
             {
                 Scope.Node.Context.Host.VerifyAccess();
-                Scope._runtime.EnterInput();
+                int start = MvvmNotifications.BeginEdit(Scope._runtime);
                 Updating = true;
                 Exception? failure = null;
                 try { commit(value); }
@@ -152,11 +153,11 @@ internal sealed partial class BindingScope
                 finally { Updating = false; }
                 // Even a failed edit can have changed the VM. Keep the original failure if rendering also fails.
                 try { RequestRefresh(); } catch (Exception error) { MvvmRuntime.Failure(ref failure, error); }
-                Scope._runtime.ExitInput(failure);
+                MvvmNotifications.EndEdit(start, failure);
             }
             catch (Exception error)
             {
-                Scope._runtime.Report(error, $"MVVM input {Scope.Node.Name}: {string.Join(", ", SourcePaths)}");
+                Scope._runtime.Report(error, $"MVVM input {Scope.Node.Name}: {string.Join(", ", Sources)}");
                 throw;
             }
         }

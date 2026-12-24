@@ -225,9 +225,9 @@ this.Bind("Player.Selected.Name", nameLabel.Bindable().Text, new BindingOptions
 
 ### 选择控件的刷新时机
 
-首次显示和 `ResumeBinding` 同步执行。之后的属性变化默认使用 `EndOfFrame`。到了 UI 帧刷新点，每条待刷新的绑定只读取一次各来源的最新值，更新一次控件。手动通知、setter 校正后的回显也遵循这个时机。
+预热的 Tab 首次显示时，`OneTime` 读取 VM，`OneWayToViewModel` 将控件初值写入 VM。完成首次同步后，缓存重开会保留显示值和草稿。显式调用 `ResumeBinding` 会立即读取 VM 的最新值。之后的属性变化默认使用 `EndOfFrame`。到了 UI 帧刷新点，每条待刷新的绑定只读取一次各来源的最新值，更新一次控件。手动通知、setter 校正后的回显也遵循这个时机。
 
-后续代码需要在当前调用内使用新的控件状态时，显式选择 `Immediate`，例如余额变化后立即禁用订单确认。购买命令在执行时依然读取最新的 VM。
+后续代码需要在当前调用内使用新的控件状态时，显式选择 `Immediate`，例如余额变化后立即禁用订单确认。同一 UI 线程上的多个窗口即使用不同的 Runtime，也会等一次同步编辑提交结束后再显示最终值。弹窗接管输入后，背景仍刷新显示，迟到的点击和编辑会被忽略。
 
 ```csharp
 this.Bind<bool>("Order.CanConfirm", SetConfirmEnabled,
@@ -298,7 +298,7 @@ this.ResumeBinding(nameof(HeroVm.Power));
 
 暂停期间 VM 可以继续更新；绑定既不覆盖动画，也不将控件变化回写 VM。恢复立即显示 VM 最新值，包含转换器与显式空值规则。OneTime 也在恢复时同步一次。
 
-同一来源属性绑定到多个控件时一起暂停；不影响其他属性、子节点、命令或列表。同名属性来自不同路径时使用完整路径，例如 `"Hero.Power"`。重复暂停、未暂停就恢复、缺失绑定直接报错。
+同一来源属性绑定到多个控件时一起暂停。其他属性、子节点、命令和列表继续工作。同名属性用完整路径区分，例如 `"Hero.Power"` 或 `"Selected.Gold"`。若两个独立来源仍有相同路径，可将控件绑定到不同节点。歧义、重复暂停、未暂停就恢复或缺失绑定都会报错。
 
 多来源绑定可用任一参与的路径暂停整条绑定。暂停期间忽略输入，恢复时读取各来源的最新值并重绘一次。动画结束、取消或失败时，由项目决定何时恢复。释放绑定或销毁节点时会解除输入订阅。
 
@@ -306,7 +306,7 @@ this.ResumeBinding(nameof(HeroVm.Power));
 
 ### 自动复用的物品卡
 
-Unity uGUI 在配有视口和内容节点的 `ScrollRect` 上挂 `UIFramework.Mvvm.Unity.ListView`。将根节点带 Button、子节点 Text 带同名文本控件的预制体指定给 `RowPrefab`。Godot 使用继承 ScrollContainer 的 `UIFramework.Mvvm.Godot.ListView`，将以 Control 为根的场景指定给 `RowTemplate`。在检查器设置 `CellSize`、`Horizontal`、`Lanes`（竖向为列数，横向为行数）、`Spacing` 和 `Padding`。`Buffer` 指视口每侧额外保留的行或列数，`Budget` 限制每次刷新新建的物理行数。
+Unity uGUI 在配有视口和内容节点的 `ScrollRect` 上挂 `UIFramework.Mvvm.Unity.ListView`。将根节点带 Button、子节点 Text 带同名文本控件的预制体指定给 `RowPrefab`。Godot 使用继承 ScrollContainer 的 `UIFramework.Mvvm.Godot.ListView`，将以 Control 为根的场景指定给 `RowTemplate`。在检查器设置 `CellSize`、`Horizontal`、`Lanes`（竖向为列数，横向为行数）、`Spacing` 和 `Padding`。`Buffer` 指视口每侧额外保留的行或列数，`Budget` 限制每次刷新新建的物理行数。宿主先处理各列表的可见行，再用 `Clock.PrewarmBudget` 的剩余时间补缓冲行和预热 Tab。
 
 下面的 Unity 示例中，两种 VM 都标记 `[ViewModel]`。InventoryVm 提供 `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();`。每个 ItemVm 有唯一稳定的 Id、标记 [FieldNotify] 的 Text 属性及标记 [Command] 的 Select 方法。在 UI 线程调用一次 BindCards。
 
@@ -328,7 +328,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 有入场动画时，框架会在布局后复核视口，只等待可见行。缓冲区仍在加载或视口高度为零时，都不会额外等待。没有转场时，强类型窗口在提交后的绘制前刷新中挂接行，打开操作完成时异步行可能还未就绪。
 
-每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 背包与商店给 Select 提供不同的业务动作。Godot 背包用 Label、TextureRect 和根按钮，商店保留动画轨道依赖的具名控件。
+每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 只在复用行内校验按压时的物品身份，列表中的固定按钮仍使用 `onClick`。Godot 背包用 Label、TextureRect 和根按钮，商店保留动画轨道依赖的具名控件。
 
 异步加载图标前后都调用 `list.TryGetItemView(id, out var current, out var version)`。比较行引用和代次，即使同一物品回来也要丢弃过期结果。选中状态和效果由项目维护。需要主动定位时，先用 `if (await list.ScrollToAsync(id))` 检查结果，再查询当前行。
 

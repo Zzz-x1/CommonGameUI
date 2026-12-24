@@ -51,10 +51,10 @@ public sealed class BindingSource<TVm> : IReplaceableSource where TVm : class
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public static class ArgumentSelector
 {
-    public static SourcePath<TChild> Child<TArgs, TChild>(SourcePath<WindowView<TArgs>> path,
+    public static SourcePath<TChild> Child<TArgs, TChild>(SourcePath<WindowView<TArgs>> path, string name,
         Func<TArgs, TChild?> select) where TArgs : struct where TChild : class
     {
-        return new(binding =>
+        return new(path.Root, name, binding =>
         {
             var view = path.Resolve(binding);
             if (view == null) return null;
@@ -79,22 +79,31 @@ public static class ArgumentSelector
 /// <summary>Generated paths resolve owners only when a binding reads its inputs.</summary>
 public readonly struct SourcePath<T> where T : class
 {
+    internal readonly object Root;
+    private readonly string? _prefix;
     internal readonly Func<BindingScope.TypedConnection?, T?> Resolve;
 
-    internal SourcePath(Func<BindingScope.TypedConnection?, T?> resolve)
+    internal SourcePath(object root, string? prefix, Func<BindingScope.TypedConnection?, T?> resolve)
     {
+        Root = root;
+        _prefix = prefix;
         Resolve = resolve;
+    }
+
+    internal string MemberPath(string name)
+    {
+        return _prefix == null ? name : _prefix + "." + name;
     }
 
     public static SourcePath<T> Fixed(T value)
     {
         if (value == null) throw new ArgumentNullException(nameof(value));
-        return new(_ => value);
+        return new(value, null, _ => value);
     }
 
     public static SourcePath<T> Replaceable(BindingSource<T> source)
     {
-        return new(binding =>
+        return new(source, null, binding =>
         {
             var value = source.Value;
             binding?.WatchRoot(source, value != null);
@@ -104,7 +113,7 @@ public readonly struct SourcePath<T> where T : class
 
     public static SourcePath<T> Arguments(WindowView<T> view)
     {
-        return new(binding =>
+        return new(view, null, binding =>
         {
             if (binding?.WatchWindow(view) == false) return null;
             return ReferenceEquals(view, binding?.Candidate) ? view.Parameters : view.CommittedParameters;
@@ -113,13 +122,13 @@ public readonly struct SourcePath<T> where T : class
 
     public static SourcePath<WindowView<TArgs>> Window<TArgs>(WindowView<TArgs> view)
     {
-        return new(binding => binding?.WatchWindow(view) != false ? view : null);
+        return new(view, null, binding => binding?.WatchWindow(view) != false ? view : null);
     }
 
     public SourcePath<TChild> Child<TChild>(string name, Func<T, TChild?> read) where TChild : class
     {
         var parent = Resolve;
-        return new(binding =>
+        return new(Root, MemberPath(name), binding =>
         {
             var owner = parent(binding);
             if (owner == null) return null;
@@ -180,6 +189,7 @@ public readonly struct PropertyRef<TOwner, TValue> where TOwner : class
     private readonly bool _hasFallback;
     private readonly TValue _fallback;
     internal readonly string Name;
+    internal BindingScope.BindingMember Member => new(_path.MemberPath(Name), _path.Root);
 
     internal PropertyRef(SourcePath<TOwner> path, string name, Func<TOwner, TValue> read,
         Action<TOwner, TValue>? write, Func<TOwner, TValue>? candidate = null, bool hasFallback = false, TValue fallback = default!)
