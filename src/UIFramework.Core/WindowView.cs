@@ -316,6 +316,19 @@ public abstract class WindowViewBase : PageView
         _self = opening;
     }
 
+    internal event Action? ArgumentsCommitted;
+    internal bool HasCommittedArguments { get; private protected set; }
+
+    internal void NotifyArguments()
+    {
+        if (ArgumentsCommitted == null) return;
+        foreach (Action notify in ArgumentsCommitted.GetInvocationList())
+        {
+            try { notify(); }
+            catch (Exception error) { Context.Report(error, "Window argument notification"); }
+        }
+    }
+
     internal virtual void FinishArgs(bool success)
     {
     }
@@ -372,20 +385,24 @@ public abstract class WindowView<TArgs> : ParameterizedWindow<TArgs>
 
 public abstract class ParameterizedWindow<TArgs> : WindowViewBase, IParameterizedNode<TArgs>
 {
-    private TArgs _previous = default!;
+    /// <summary>The last successful delivery. Parameters also exposes the candidate during preparation.</summary>
+    public TArgs CommittedParameters { get { VerifyAccess(); return field; } private set; } = default!;
     public TArgs Parameters { get { VerifyAccess(); return field; } private set; } = default!;
 
     internal void SetArgs(TArgs args)
     {
-        _previous = Parameters;
         Parameters = args;
         OnSetArgs(args);
     }
 
     internal override void FinishArgs(bool success)
     {
-        if (!success) Parameters = _previous;
-        _previous = default!;
+        if (success)
+        {
+            CommittedParameters = Parameters;
+            HasCommittedArguments = true;
+        }
+        else Parameters = CommittedParameters;
     }
 
     protected virtual void OnSetArgs(TArgs args)

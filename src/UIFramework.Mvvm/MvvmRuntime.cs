@@ -4,6 +4,19 @@ namespace UIFramework.Mvvm;
 
 public sealed partial class MvvmRuntime : IAsyncDisposable
 {
+    private sealed class CommandIdentity : IEqualityComparer<(IMvvmObject Vm, string Name)>
+    {
+        public bool Equals((IMvvmObject Vm, string Name) a, (IMvvmObject Vm, string Name) b)
+        {
+            return ReferenceEquals(a.Vm, b.Vm) && a.Name == b.Name;
+        }
+
+        public int GetHashCode((IMvvmObject Vm, string Name) key)
+        {
+            return RuntimeHelpers.GetHashCode(key.Vm) ^ key.Name.GetHashCode();
+        }
+    }
+
     static MvvmRuntime() => MvvmModule.Install();
     internal readonly BindingPlans Plans = new();
     private readonly Dictionary<string, (object Definition, IGlobalViewModelProvider Provider)> _globals = new(StringComparer.Ordinal);
@@ -13,7 +26,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     private readonly List<(object Value, IViewModelAssets? Assets)> _owned = new();
     private readonly List<BindingScope> _scopes = new();
     private readonly List<Task> _tasks = new();
-    private readonly HashSet<(IMvvmObject Vm, string Name)> _running = new();
+    private readonly HashSet<(IMvvmObject Vm, string Name)> _running = new(new CommandIdentity());
     internal event Action? CommandStateChanged;
     internal bool IsRunning(IMvvmObject vm, string name) => _running.Contains((vm, name));
     private readonly List<CommandExecution> _commands = new();
