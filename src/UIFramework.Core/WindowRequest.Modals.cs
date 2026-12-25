@@ -5,10 +5,8 @@ namespace UIFramework;
 internal sealed partial class WindowRequest
 {
     internal DialogSession? Dialog;
-    internal IReadOnlyList<WindowRef>? Removed => _removed;
     internal WindowRef? Destination;
     private Task<IUIBackdrop>? _backdrop;
-    internal bool WaitingForExpiredPages;
 
     private bool PrepareBackdrop(ModalContainerNode modal, CancellationToken token)
     {
@@ -37,50 +35,32 @@ internal sealed partial class WindowRequest
         return true;
     }
 
-    // Select removals and revoke their writers from the same expiry read.
-    // A later cancellation belongs to the next host receipt.
-    internal UIOperation? ResolveModal()
+    // Explicit returns already own the suffix. Only the surviving prefix can
+    // contribute additional expired dialogs or a destination.
+    private WindowRef? ResolveModal(int returning)
     {
         var history = Owner.Openings;
-        int keep = history.Count - (_removed?.Count ?? 0);
-        UIOperation? pending = null;
-        List<WindowRef>? expired = null;
         WindowRef? destination = null;
-        bool again;
-        do
+        for (int i = history.Count - returning - 1; i >= 0; i--)
         {
-            again = false;
-            for (int i = history.Count - 1; i >= 0; i--)
+            var entry = history[i];
+            if (entry.Dialog?.Expired != true)
             {
-                var entry = history[i];
-                if (entry.Dialog?.Expired == true)
-                {
-                    // A covered expiry must leave the top to its own close. If the
-                    // covering view was lost, promote the pending expiry to a close.
-                    if (Action == WindowAction.Expire && entry == Owner.Top)
-                    {
-                        if (entry.Dialog.Cancelled && entry.Closing == null)
-                            _ = Context.Kernel.Close(entry, default);
-                        destination = entry;
-                        continue;
-                    }
-                    pending = Context.Kernel.CancelPages(entry.Instance!, out bool revoked) ?? pending;
-                    // Cancellation callbacks may expire a dialog already visited.
-                    again |= revoked;
-                    if (pending == null && i < keep) (expired ??= new()).Add(entry);
-                }
-                else if (i < keep) destination ??= entry;
+                destination ??= entry;
+                continue;
             }
-        } while (again);
-        if (pending != null) return pending;
-        if (expired != null)
-        {
-            if (_removed == null) _removed = expired;
-            else _removed.AddRange(expired);
+            // A covered expiry must leave the top to its own close. If the
+            // covering view was lost, promote the pending expiry to a close.
+            if (Action == WindowAction.Expire && entry == Owner.Top)
+            {
+                if (entry.Dialog.Cancelled && entry.Closing == null)
+                    _ = Context.Kernel.Close(entry, default);
+                destination = entry;
+                continue;
+            }
+            (_removed ??= new()).Add(entry);
         }
-        Destination = NewOpening ? Opening : destination;
-        Next = Destination?.Instance;
-        return null;
+        return NewOpening ? Opening : destination;
     }
 
     internal static ValueTask ReleaseBackdrop(WindowRef entry)

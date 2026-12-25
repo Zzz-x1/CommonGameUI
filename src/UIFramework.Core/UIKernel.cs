@@ -616,7 +616,7 @@ internal sealed partial class UIKernel(UIContext ui)
             {
                 if (!FinishPlayback(slot)) continue;
             }
-            else if (slot.Window is { WaitingForExpiredPages: false } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
+            else if (slot.Window is { WaitingForRemoval: false } request && slot.Failure == null && !slot.Token.IsCancellationRequested)
             {
                 try
                 {
@@ -706,29 +706,38 @@ internal sealed partial class UIKernel(UIContext ui)
 
     private void Validate()
     {
-        Slot? modalSlot = null;
-        foreach (var slot in _batch)
+        int firstRemoval = _batch.Count;
+        for (int i = 0; i < _batch.Count; i++)
         {
+            var slot = _batch[i];
             if (slot.Failure != null) continue;
             if (slot.Window is { } request)
             {
                 if (request.Revoked || slot.Token.IsCancellationRequested) continue;
                 if (!request.Valid) Fail(slot, new ObjectDisposedException("Window"));
-                else if (request.Owner is ModalContainerNode) modalSlot = slot;
+                else if (firstRemoval == _batch.Count && request.MayRemove) firstRemoval = i;
             }
             else if (slot.Current is not { } old || !Available(slot.Tabs, old, slot.Target))
                 Fail(slot, new ObjectDisposedException(slot.Target.Name));
         }
 
-        // A covered dialog can expire in a validation error callback.
-        // Wait for its writers before publication without replaying the upper window's exit.
-        if (modalSlot != null && !modalSlot.Token.IsCancellationRequested &&
-            modalSlot.Window!.ResolveModal() is { } pending)
+        // Diagnostics can expire a covered dialog. Resolve removals afterwards,
+        // retaining batch order while only the blocked requests wait for rollback.
+        int count = firstRemoval;
+        for (int i = firstRemoval; i < _batch.Count; i++)
         {
-            _batch.Remove(modalSlot);
-            modalSlot.Window.WaitingForExpiredPages = true;
-            WaitForChild(modalSlot, pending);
+            var slot = _batch[i];
+            if (slot.Failure == null && slot.Window is { MayRemove: true } request &&
+                !slot.Token.IsCancellationRequested && request.CheckRemovals() is { } pending)
+            {
+                request.WaitingForRemoval = true;
+                WaitForChild(slot, pending);
+                continue;
+            }
+            if (count != i) _batch[count] = slot;
+            count++;
         }
+        if (count != _batch.Count) _batch.RemoveRange(count, _batch.Count - count);
 
         _previousOwner = _nextOwner = ui.InputOwnerNode;
         // Check cancellation after all potentially reentrant validation diagnostics.

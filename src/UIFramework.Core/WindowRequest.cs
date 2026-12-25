@@ -17,6 +17,9 @@ internal sealed partial class WindowRequest
     private readonly bool _withArgs;
     internal bool ReplacingArguments => _withArgs && !NewOpening;
     private List<WindowRef>? _removed;
+    internal IReadOnlyList<WindowRef>? Removed => _removed;
+    internal bool MayRemove => _removed != null || Owner is ModalContainerNode;
+    internal bool WaitingForRemoval;
     internal object Key => Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : _channel!;
     internal UINode? Current => Owner switch
     {
@@ -187,6 +190,38 @@ internal sealed partial class WindowRequest
         Reason = Next == Current ? LifecycleReason.Show : LifecycleReason.Return;
         for (int i = history.Count - 1; i >= keep; i--)
             (_removed ??= new()).Add(history[i]);
+    }
+
+    // All removals share the same writer barrier. Keep the explicit return
+    // entries across waits, but resolve expiry again after cancellation callbacks.
+    internal UIOperation? CheckRemovals()
+    {
+        bool modal = Owner is ModalContainerNode;
+        int returning = _removed?.Count ?? 0;
+        UIOperation? pending = null;
+        bool again;
+        do
+        {
+            var destination = modal ? ResolveModal(returning) : null;
+            again = false;
+            if (_removed != null)
+            {
+                foreach (var entry in _removed)
+                {
+                    pending = Context.Kernel.CancelPages(entry.Instance!, out bool revoked) ?? pending;
+                    again |= revoked;
+                }
+            }
+            if (!modal) return pending;
+            if (pending == null)
+            {
+                Destination = destination;
+                Next = destination?.Instance;
+                return null;
+            }
+            _removed!.RemoveRange(returning, _removed.Count - returning);
+        } while (again);
+        return pending;
     }
 
     internal bool Advance(UIKernel.Receipt wake, CancellationToken token)
@@ -429,8 +464,8 @@ internal sealed partial class WindowRequest
             _preparation.Dispose();
         }
         _resource?.Dispose();
-        if (published && _removed != null) return ReleaseRemoved();
         if (published && NewOpening) View!.CacheReuse = false;
+        if (published && _removed != null) return ReleaseRemoved();
         if (!published && NewOpening && _backdrop != null && Opening!.Backdrop != null) return AbortModal();
         if (!published && Action == WindowAction.Expire && _removed != null)
         {
