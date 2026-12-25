@@ -323,9 +323,13 @@ node scripts/Check-Docs.mjs
 
 背包和商店可共用同一个 `EquipmentArgs`。需要用 `this.ArgsSource()` 绑定它时，在声明该结构体的程序集中引用 MVVM、启用生成器并标记 `[ViewModel]`。仅通过 `Parameters` 或 `OnSetArgs` 读取的普通窗口仍可只安装 Core。详见[结构体参数示例](design-decisions.md#公开-api--可替换的绑定来源)。
 
-- [ ] **生成一次。** [来源生成器](../src/UIFramework.Mvvm.Generators/BindingSources.cs)在声明类型的命名空间中生成来源和扩展，沿用类型的有效可见性。删除根据窗口及调用点推断结构体来源的逻辑。用两个功能程序集验证它们共享同一公开类型，调用方即使没有启用生成器也能使用该扩展。
-- [ ] **分开验证值和引用。** [Weaver](../src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs)仅织入类 VM。验证结构体字段和属性只读、嵌套 VM 可观察和双向编辑、换参成功后切换来源、失败时保留原来源。未标记的参数不生成来源。
-- [ ] **迁移和验证。** 只迁移使用结构体绑定的声明。同步双语示例及 Unity 包内的 MVVM、生成器和 Weaver。验证跨程序集编译、运行时绑定及引擎接入，Unity 仅用 `-batchmode -nographics`。
+- [x] **生成一次。** [来源生成器](../src/UIFramework.Mvvm.Generators/BindingSources.cs)在声明类型的命名空间中生成来源和扩展，沿用类型的有效可见性。删除根据窗口及调用点推断结构体来源的逻辑。用两个功能程序集验证它们共享同一公开类型，调用方即使没有启用生成器也能使用该扩展。
+- [x] **分开验证值和引用。** [Weaver](../src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs)仅织入类 VM。验证结构体字段和属性只读、嵌套 VM 可观察和双向编辑、换参成功后切换来源、失败时保留原来源。未标记的参数不生成来源。
+- [x] **迁移和验证。** 只迁移使用结构体绑定的声明。同步双语示例及 Unity 包内的 MVVM、生成器和 Weaver。验证跨程序集编译、运行时绑定及引擎接入，Unity 仅用 `-batchmode -nographics`。
+
+**补充验证。** Release 通过 Core 413 项、MVVM 336 项、生成器 23 项。独立编译 Contracts、Bag、Shop 和 Game，只有 Contracts 启用生成器，三个消费项目共同使用它公开的 `ItemArgsSource`。验证未标记参数、文件局部类型及其嵌套类型均不生成来源。包内 MVVM、Weaver 的 DLL 和 PDB 及生成器 DLL 与 Release 产物逐字节一致。
+
+Unity 和 Godot 的装备对比用例分别核对两张卡的内容与位置。Unity 2022.3.62f3 隔离副本通过 Play Mode 15 项，日志确认 `-batchmode -nographics` 和 `Renderer: Null Device`。仅测试副本适配旧版包依赖及 Mono.Cecil 0.11.4。Godot 4.7.2 .NET 无头运行通过客户端 193 项、寿命 19 项。未验证 Unity 6、GPU 画面及导出包。
 
 ### 阶段 6 实施记录
 
