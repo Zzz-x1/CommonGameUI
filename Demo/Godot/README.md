@@ -60,6 +60,8 @@ Godot 4.7.2 .NET / .NET 10 的纯 UI 客户端，包含本地业务与存档。
 
 `ClientPage.SetupCard` 在每张原生卡片创建时执行一次。标题、图标和 `Select` 命令随当前 VM 切换。业务通过 `ClientInventoryItemVm.Open` 指定动作。背包按物品 ID 调用 `TryGetItemView` 取得详情入口图标。转场记录物品、位置和绑定代次。进入详情前核对卡片代次，返回时核对当前筛选、排序和滚动位置。物品已移除或卡片已换绑时，跳过飞回动画。时长在 `ItemDetails.tscn` 根节点的 `PartnerDurationSeconds` 中设置，单位为秒。飞行图使用详情 VM 的贴图，筛选或滚动时原卡片可以继续复用。异步加载后需再次核对原生行及绑定代次。测试中同一张卡片用于记录选择，并验证按下后滚走再滚回不会触发旧点击。
 
+`ItemPartnerTransition` 示例把飞行图直接挂在页面容器下，与窗口同级。这种挂载方式超出当前版本的支持范围。项目可复用图标定位和插值逻辑，把临时图标放到参与转场的 View 内或已有的独立特效层中。详见[自定义转场可以修改什么](../../docs/site/manual/transitions.md#自定义转场可以修改什么)。
+
 需要主动定位时用 `await list.ScrollToAsync(id)`。物品被筛掉或删除时返回 `false`。可用 `ScrollToTop()` 和 `ScrollToBottom()` 回到两端，`ForEachVisibleItem` 只访问已就绪的可见行。
 
 ## 代码与资源
