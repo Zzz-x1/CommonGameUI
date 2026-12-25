@@ -27,13 +27,6 @@ public abstract partial class PageView
         foreach (var tabs in Groups)
             tabs.End();
     }
-
-    internal void StartWarmup()
-    {
-        if (Groups == null) return;
-        foreach (var tabs in Groups)
-            tabs.StartWarmup();
-    }
 }
 
 /// <summary>A borrowed child of the parent window. Override only the callbacks needed by this page.</summary>
@@ -62,9 +55,6 @@ public sealed class EmbeddedTabs : ContainerNode
         internal readonly IWindowElement Display = display;
         internal Func<TabView>? Create;
         internal TabView? View;
-        internal bool Warm;
-        internal WindowRequest? Warming;
-        internal UIOperation? Result;
     }
 
     private readonly Dictionary<string, Page> _pages = new(StringComparer.Ordinal);
@@ -115,13 +105,6 @@ public sealed class EmbeddedTabs : ContainerNode
         page.Create = static () => new TView();
     }
 
-    public void Prewarm(string name)
-    {
-        var page = Find(name);
-        if (ParentView.State != NodeState.Initializing) throw new InvalidOperationException("Declare prewarming in OnCreate.");
-        page.Warm = true;
-    }
-
     public UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default,
         IUITransition? transition = null)
     {
@@ -139,28 +122,15 @@ public sealed class EmbeddedTabs : ContainerNode
         if (!IsVisible || ParentView.Window.Self.Closing != null || Context.Kernel.IsExiting(ParentView))
             throw new InvalidOperationException("Only an open, visible page can switch tabs.");
         var result = new UIOperation();
-        Context.Kernel.Enqueue(new WindowRequest(this, page, warm: false)
+        Context.Kernel.Enqueue(new WindowRequest(this, page)
             { Transition = transition }, result, token);
         return result;
-    }
-
-    internal void StartWarmup()
-    {
-        foreach (var page in _pages.Values)
-        {
-            if (!page.Warm || page.Warming != null || page.View?.Opened == true || !IsVisible) continue;
-            page.Result = new UIOperation();
-            page.Warming = new WindowRequest(this, page, warm: true);
-            Context.Kernel.Enqueue(page.Warming, page.Result, default);
-        }
     }
 
     internal void End()
     {
         foreach (var page in _pages.Values)
         {
-            page.Warming = null;
-            page.Result = null;
             if (page.View is not { } view) continue;
             view.PublishPageState(false, false, false);
             view.DisposeOpening();

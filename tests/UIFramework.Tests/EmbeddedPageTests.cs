@@ -4,6 +4,16 @@ namespace UIFramework.Tests;
 
 public sealed class EmbeddedPageTests
 {
+    private sealed class DelayedRemoval : NodeLifecycle
+    {
+        internal readonly TaskCompletionSource<bool> Gate = new();
+
+        public override Task DisposeAsync(IUINode node)
+        {
+            return Gate.Task;
+        }
+    }
+
     private sealed class WindowViewForClock : WindowView
     {
     }
@@ -38,7 +48,8 @@ public sealed class EmbeddedPageTests
     private sealed class Display : ITransitionLayout, IWindowElement, IEmbeddedPages, IUIResource, IUIResourceLoader
     {
         internal readonly List<KeyValuePair<string, IWindowElement>> Children = new();
-        internal Action? Opening, Hiding;
+        internal Action? Hiding;
+        internal readonly Dictionary<string, Display> Resources = new();
         internal int Layouts;
         internal Exception? LayoutFailure;
         public void PrepareLayout()
@@ -67,7 +78,7 @@ public sealed class EmbeddedPageTests
         public Task<IUIResource> LoadAsync(string resource, CancellationToken token)
         {
             Loads++;
-            return Task.FromResult<IUIResource>(this);
+            return Task.FromResult<IUIResource>(Resources.GetValueOrDefault(resource, this));
         }
 
         public IUIElement Instantiate(IUIElement? mount)
@@ -131,7 +142,6 @@ public sealed class EmbeddedPageTests
         protected override void OnOpen()
         {
             Opens++;
-            ((Display)Element!).Opening?.Invoke();
             Prepare(ct =>
             {
                 Token = ct;
@@ -170,7 +180,6 @@ public sealed class EmbeddedPageTests
     private sealed class Inventory : WindowView
     {
         internal EmbeddedTabs Tabs = null!;
-        internal bool Warm;
         internal string Initial = "Equipment";
         internal Action<EmbeddedTabs>? Configure;
 
@@ -179,7 +188,6 @@ public sealed class EmbeddedPageTests
             Tabs = BindTabs("Body", Initial);
             Tabs.BindView<Equipment>("Equipment");
             Tabs.BindView<Category>("Materials");
-            if (Warm) Tabs.Prewarm("Materials");
             Configure?.Invoke(Tabs);
         }
     }
@@ -301,11 +309,10 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task PrewarmIsDeferredHiddenAndJoinedByFirstSelection()
+    public async Task IdleFramesAndCacheReopenLeaveUnselectedPageUncreated()
     {
         await using var ui = await Create();
         host.Clock.PrewarmBudget = TimeSpan.Zero;
-        view.Warm = true;
         var pending = new TaskCompletionSource<int>();
         materials.Data = pending.Task;
         var open = stack.PushAsync(bag);
@@ -315,14 +322,25 @@ public sealed class EmbeddedPageTests
         Assert.Single(view.Tabs.Children);
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(1);
         host.Tick();
-        var second = (Category)view.Tabs.GetChild("Materials");
-        Assert.Equal(1, second.Opens);
-        Assert.Equal(0, second.Enters);
+        Assert.Single(view.Tabs.Children);
+        var close = stack.PopAsync();
+        host.Tick();
+        close.GetResult();
+        var reopen = stack.PushAsync(bag);
+        host.Tick();
+        reopen.GetResult();
+        host.Tick();
+        Assert.Single(view.Tabs.Children);
         Assert.True(equipment.Interactive);
         Assert.False(materials.Visible || materials.Interactive);
         var change = view.Tabs.SwitchAsync("Materials");
         host.Tick();
         Assert.False(change.IsCompleted);
+        var second = (Category)view.Tabs.GetChild("Materials");
+        Assert.Equal(1, second.Creates);
+        Assert.Equal(1, second.Opens);
+        Assert.Equal(0, second.Enters);
+        Assert.False(materials.Visible || materials.Interactive);
         pending.SetResult(7);
         host.Tick();
         host.Tick();
@@ -353,23 +371,22 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task FailedPrewarmWakesJoinedSelectionAndLogsOnlyOnce()
+    public async Task DelayedSelectionFailureLogsOnlyOnce()
     {
         await using var ui = await Create();
-        view.Warm = true;
         var pending = new TaskCompletionSource<int>();
         materials.Data = pending.Task;
         var open = stack.PushAsync(bag);
         host.Tick();
         open.GetResult();
         host.Tick();
-        var joined = view.Tabs.SwitchAsync("Materials");
+        var selection = view.Tabs.SwitchAsync("Materials");
         host.Tick();
         var error = new Exception();
         pending.SetException(error);
         host.Tick();
         host.Tick();
-        Assert.Same(error, Assert.Throws<Exception>(joined.GetResult));
+        Assert.Same(error, Assert.Throws<Exception>(selection.GetResult));
         Assert.Same(error, Assert.Single(host.Errors));
         Assert.Equal("Equipment", view.Tabs.CurrentName);
         Assert.True(equipment.Interactive && !materials.Visible);
@@ -416,11 +433,10 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task ASecondContextsCurrentSelectionPrecedesPrewarming()
+    public async Task AnotherContextCannotTriggerUnselectedPages()
     {
         await using var ui = await Create();
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
-        view.Warm = true;
         var first = stack.PushAsync(bag);
         host.Tick();
         first.GetResult();
@@ -436,7 +452,7 @@ public sealed class EmbeddedPageTests
         host.Tick();
         demand.GetResult();
         Assert.Equal(1, pagesAtOpen);
-        Assert.Equal(2, view.Tabs.Children.Count);
+        Assert.Single(view.Tabs.Children);
     }
 
     [Theory]
@@ -563,31 +579,23 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task HostBudgetChecksEachNestedCreationAndDemandResumesTheSameSubtree()
+    public async Task NestedSelectionIgnoresZeroBufferBudget()
     {
         await using var ui = await Create();
-        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
+        host.Clock.PrewarmBudget = TimeSpan.Zero;
         view.Initial = "Other";
-        view.Configure = tabs => tabs.Prewarm("Equipment");
-        equipment.Opening = () => host.Clock.PrewarmBudget = TimeSpan.Zero;
         var first = stack.PushAsync(bag);
         host.Tick();
         first.GetResult();
         host.Tick();
-        var partial = (Equipment)view.Tabs.GetChild("Equipment");
-        Assert.Equal(1, partial.Opens);
-        Assert.Empty(partial.Nested.Children);
-        Assert.Equal(1, host.Clock.PrewarmOverruns);
-        host.Tick();
-        Assert.Empty(partial.Nested.Children);
-        var selected = view.Tabs.SwitchAsync("Equipment");
-        host.Tick();
-        host.Tick();
-        selected.GetResult();
-        Assert.Equal(1, partial.Opens);
-        Assert.Equal("Head", partial.Nested.CurrentName);
+        Assert.Single(view.Tabs.Children);
+        Switch("Equipment");
+        var selected = (Equipment)view.Tabs.GetChild("Equipment");
+        Assert.Equal(1, selected.Opens);
+        Assert.Equal("Head", selected.Nested.CurrentName);
+        Assert.Single(selected.Nested.Children);
         Assert.True(head.Visible && head.Interactive);
-        Assert.Equal(1, host.Clock.PrewarmOverruns);
+        Assert.Equal(0, host.Clock.PrewarmOverruns);
     }
 
     [Fact]
@@ -708,10 +716,112 @@ public sealed class EmbeddedPageTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedStandaloneExpiryRetiresTheDialogAndReportsTheWriteFailure(bool multiple)
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.DisableBackdrop();
+        using var expiry = new CancellationTokenSource();
+        var question = new TabbedQuestion();
+        var confirmation = root.Resources["Confirm"] = new Display();
+        confirmation.Add("Equipment");
+        confirmation.Add("Materials");
+        var alertDisplay = root.Resources["Alert"] = new Display();
+        var answer = dialogs.ShowDialogAsync(
+            new Window<TabbedQuestion, ValueTuple, bool>("Invite", () => question), expiry.Token);
+        host.Tick();
+        var delay = new DelayedRemoval();
+        UIOperation<bool>? secondAnswer = null;
+        if (multiple)
+        {
+            var second = new Confirmation();
+            second.AddLifecycle(delay);
+            secondAnswer = dialogs.ShowDialogAsync(
+                new Window<Confirmation, ValueTuple, bool>("Confirm", () => second), expiry.Token);
+            host.Tick();
+        }
+        var open = dialogs.OpenAsync(new Window<WindowViewForClock>("Alert"));
+        host.Tick();
+        var alert = open.GetResult().View;
+        var failure = new Exception("Hide expired page");
+        equipment.Hiding = () =>
+        {
+            equipment.Hiding = null;
+            throw failure;
+        };
+        expiry.Cancel();
+        host.Tick();
+        if (secondAnswer != null)
+        {
+            host.Tick();
+            bool early = answer.IsCompleted || secondAnswer.IsCompleted;
+            bool visible = question.IsVisible || root.Visible || confirmation.Visible;
+            delay.Gate.SetResult(true);
+            host.Tick();
+            host.Tick();
+            Assert.False(early);
+            Assert.False(visible);
+            Assert.Same(failure, Assert.Throws<Exception>(() => secondAnswer.GetResult()));
+        }
+        Assert.Empty(UIFailure.GetSecondaryExceptions(failure));
+        Assert.Same(failure, Assert.Throws<Exception>(() => answer.GetResult()));
+        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.Equal(1, question.Closes);
+        Assert.True(alert.IsInteractive && alertDisplay.Visible && alertDisplay.Interactive);
+        var close = dialogs.CloseCurrentAsync();
+        host.Tick();
+        close.GetResult();
+        Assert.Null(dialogs.Current);
+    }
+
+    [Fact]
+    public async Task TopCloseProtectsInputWhileCoveredExpiryWaitsForAWriter()
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.DisableBackdrop();
+        using var covered = new CancellationTokenSource();
+        using var top = new CancellationTokenSource();
+        var invite = new TabbedQuestion();
+        var first = dialogs.ShowDialogAsync(
+            new Window<TabbedQuestion, ValueTuple, bool>("Invite", () => invite), covered.Token);
+        host.Tick();
+        var writer = new TaskCompletionSource<bool>();
+        var change = invite.Tabs.SwitchAsync("Materials", transition: Transitions.Async(_ => writer.Task));
+        host.Tick();
+        var alert = new Confirmation();
+        var display = root.Resources["Confirm"] = new Display();
+        display.Add("Equipment");
+        display.Add("Materials");
+        var last = dialogs.ShowDialogAsync(
+            new Window<Confirmation, ValueTuple, bool>("Confirm", () => alert), top.Token);
+        host.Tick();
+        covered.Cancel();
+        top.Cancel();
+        host.Tick();
+        bool unlocked = alert.IsInteractive || display.Interactive;
+        writer.SetResult(true);
+        host.Tick();
+        host.Tick();
+        host.Tick();
+        Assert.False(unlocked);
+        Assert.Throws<OperationCanceledException>(change.GetResult);
+        Assert.Throws<OperationCanceledException>(() => first.GetResult());
+        Assert.Throws<OperationCanceledException>(() => last.GetResult());
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
     [InlineData("covered")]
     [InlineData("return")]
     [InlineData("playing")]
     [InlineData("sameBatch")]
+    [InlineData("cancelReturn")]
+    [InlineData("cancelQueuedReturn")]
     public async Task ExpiredCoveredDialogWaitsForTabWritersBeforeCaching(string action)
     {
         await using var ui = await Create();
@@ -736,11 +846,13 @@ public sealed class EmbeddedPageTests
         var alert = open.GetResult().View;
         var exit = new TaskCompletionSource<bool>();
         int plays = 0;
-        var close = action == "covered" ? null : dialogs.CloseCurrentAsync(transition: Transitions.Async(_ =>
+        using var back = new CancellationTokenSource();
+        var transition = Transitions.Async(_ =>
         {
             plays++;
             return exit.Task;
-        }));
+        });
+        var close = action is "covered" or "cancelQueuedReturn" ? null : dialogs.CloseCurrentAsync(back.Token, transition: transition);
         if (action == "playing") host.Tick();
         if (action == "sameBatch")
         {
@@ -757,6 +869,17 @@ public sealed class EmbeddedPageTests
         host.Tick();
         bool cancelled = stop.IsCancellationRequested;
         bool premature = question.IsCached || answer.IsCompleted;
+        bool cancelledReturn = action is "cancelReturn" or "cancelQueuedReturn";
+        bool inputRestored = true;
+        if (cancelledReturn)
+        {
+            close ??= dialogs.CloseCurrentAsync(back.Token, transition: transition);
+            back.Cancel();
+            host.Tick();
+            inputRestored = alert.IsInteractive;
+            premature |= question.IsCached || answer.IsCompleted || question.Closes != 0;
+            Assert.Throws<OperationCanceledException>(close!.GetResult);
+        }
         var denied = Record.Exception(() => { question.Tabs.SwitchAsync("Other"); });
         writer.SetResult(true);
         host.Tick();
@@ -767,12 +890,11 @@ public sealed class EmbeddedPageTests
         Assert.Throws<OperationCanceledException>(change.GetResult);
         Assert.Throws<OperationCanceledException>(() => answer.GetResult());
         Assert.True(question.IsCached);
-        if (close == null) Assert.True(alert.IsInteractive);
-        else
-        {
-            close.GetResult();
-            Assert.Equal(1, plays);
-        }
+        Assert.Equal(1, question.Closes);
+        Assert.True(inputRestored);
+        Assert.Equal(action is "covered" or "cancelQueuedReturn" ? 0 : 1, plays);
+        if (close == null || cancelledReturn) Assert.True(alert.IsInteractive);
+        else close.GetResult();
     }
 
     [Fact]

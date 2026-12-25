@@ -184,7 +184,11 @@ Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken can
 
 ### `EmbeddedTabs`
 
+在父页 `OnCreate` 中用 `BindView` 为已有子节点登记工厂。初选或首次请求切换到该页时才创建 View。见 [Tab 指南](../manual/tabs.md)。
+
 ```csharp
+string? CurrentName { get; }
+void BindView<TView>(string name) where TView : TabView, new()
 UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 ```

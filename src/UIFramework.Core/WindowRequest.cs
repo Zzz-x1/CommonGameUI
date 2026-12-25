@@ -17,10 +17,10 @@ internal sealed partial class WindowRequest
     private readonly bool _withArgs;
     internal bool ReplacingArguments => _withArgs && !NewOpening;
     private List<WindowRef>? _removed;
-    internal object Key => Warm ? _page! : Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : _channel!;
+    internal object Key => Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : _channel!;
     internal UINode? Current => Owner switch
     {
-        EmbeddedTabs group => Warm ? null : group.Selected?.View,
+        EmbeddedTabs group => group.Selected?.View,
         StackContainerNode or ModalContainerNode => Owner.Top?.Instance,
         _ => _channel!.Current?.Instance
     };
@@ -326,16 +326,8 @@ internal sealed partial class WindowRequest
                 if (page != _page) page.Group.Selected = page;
             }
         }
-        if (Owner is EmbeddedTabs group && !Warm) group.Selected = _page;
-        if (_removed != null)
-        {
-            foreach (var entry in _removed)
-            {
-                if (Owner is ModalContainerNode { BackdropMode: ModalBackdropMode.Shared } &&
-                    (Destination != null || entry != Owner.Openings[0])) entry.Backdrop = null;
-                Owner.RemoveOpening(entry);
-            }
-        }
+        if (Owner is EmbeddedTabs group) group.Selected = _page;
+        RemoveOpenings();
         if (NewOpening)
         {
             _channel!.Current = Opening;
@@ -348,6 +340,17 @@ internal sealed partial class WindowRequest
             Owner.Openings.Insert(index, Opening);
         }
         if (_configured) View!.FinishArgs(true);
+    }
+
+    private void RemoveOpenings()
+    {
+        if (_removed == null) return;
+        foreach (var entry in _removed)
+        {
+            if (Owner is ModalContainerNode { BackdropMode: ModalBackdropMode.Shared } &&
+                (Destination != null || entry != Owner.Openings[0])) entry.Backdrop = null;
+            Owner.RemoveOpening(entry);
+        }
     }
 
     internal void NotifyArguments()
@@ -363,25 +366,40 @@ internal sealed partial class WindowRequest
             entry.Instance!.End(true);
     }
 
-    private async ValueTask ReleaseRemoved()
+    private async ValueTask ReleaseRemoved(bool discard = false)
     {
         Exception? failure = null;
+        void Record(Exception error)
+        {
+            if (failure == null) failure = error;
+            else UIFailure.AddSecondary(failure, error);
+        }
+
+        if (discard)
+        {
+            // A failed expiry rolled back native visibility. Hide the entire set
+            // before any disposal can delay the remaining dialogs.
+            foreach (var entry in _removed!)
+            {
+                try { entry.Instance!.SetLocalState(false, false); }
+                catch (Exception error) { Record(error); }
+                try { entry.Backdrop?.SetVisible(false); }
+                catch (Exception error) { Record(error); }
+            }
+            NotifyClose();
+        }
         foreach (var entry in _removed!)
         {
-            try { await Owner.Retire(entry); }
-            catch (Exception error)
+            try
             {
-                if (failure == null) failure = error;
-                else UIFailure.AddSecondary(failure, error);
+                if (discard) await entry.Instance!.DisposeAsync();
+                else await Owner.Retire(entry);
             }
+            catch (Exception error) { Record(error); }
             if (entry.Backdrop != null)
             {
                 try { await ReleaseBackdrop(entry); }
-                catch (Exception error)
-                {
-                    if (failure == null) failure = error;
-                    else UIFailure.AddSecondary(failure, error);
-                }
+                catch (Exception error) { Record(error); }
             }
             if (entry != Opening || Action != WindowAction.Close) entry.Detach();
         }
@@ -398,11 +416,6 @@ internal sealed partial class WindowRequest
     internal ValueTask Cleanup(bool published)
     {
         _ended = true;
-        if (Warm && _page!.Warming == this)
-        {
-            _page.Warming = null;
-            _page.Result = null;
-        }
         Dependencies = null;
         _wake = default;
         _apply = null;
@@ -419,6 +432,13 @@ internal sealed partial class WindowRequest
         if (published && _removed != null) return ReleaseRemoved();
         if (published && NewOpening) View!.CacheReuse = false;
         if (!published && NewOpening && _backdrop != null && Opening!.Backdrop != null) return AbortModal();
+        if (!published && Action == WindowAction.Expire && _removed != null)
+        {
+            // Claim the whole expired set before cleanup can yield to another expiry.
+            // Failed native writes make these instances unsafe to cache.
+            RemoveOpenings();
+            return ReleaseRemoved(discard: true);
+        }
         if (!published && Action == WindowAction.Close && Opening is { Published: true, Dialog.Settled: true })
         {
             // A committed answer cannot be retried. Retire the unresponsive native

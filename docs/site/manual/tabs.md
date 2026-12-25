@@ -4,7 +4,7 @@
 
 ## 自动发现强类型窗口中的分类
 
-在预制体或场景的 Body 下直接放置 Equipment、Materials。EquipmentButton、MaterialsButton 和 Back 放在 Body 外，Sort 放在 Equipment 内。适配器沿用原生控件，需要自定义逻辑时按子节点名指定 View。
+在预制体或场景的 Body 下直接放置 Equipment、Materials。EquipmentButton、MaterialsButton 和 Back 放在 Body 外，Sort 放在 Materials 内。适配器沿用原生控件，需要自定义逻辑时按子节点名指定 View。
 
 ```csharp
 public sealed class InventoryView : WindowView
@@ -12,27 +12,30 @@ public sealed class InventoryView : WindowView
     protected override void OnCreate()
     {
         var tabs = BindTabs("Body", initial: "Equipment");
-        tabs.BindView<EquipmentView>("Equipment");
+        tabs.BindView<MaterialsView>("Materials");
         BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
         BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
         BindClick("Back", CloseSelfAsync);
     }
 }
 
-public sealed class EquipmentView : TabView
+public sealed class MaterialsView : TabView
 {
-    public bool SortByPower { get; private set; }
+    public bool SortByCount { get; private set; }
 
     protected override void OnCreate()
     {
-        BindClick("Sort", () => SortByPower = !SortByPower);
+        BindClick("Sort", () => SortByCount = !SortByCount);
     }
 }
 ```
 
-缺失挂载点、重名、选择不存在的名称或重复绑定 View 都会报错。父页与初选子树一起准备并提交。Materials 无需脚本。每个 View 实例执行一次 `OnCreate`，每次父窗口打开中首次准备时执行 `OnOpen`。子页可在 `OnOpen` 中登记 `Prepare(load, apply)`。切回复用已准备的页面，重复选择当前项不重复通知。等待期间 `CurrentName` 仍是已提交的选择。`HideAsync()` 清空选择。关闭父窗口会取消未完成的准备，并对每个已成功准备的子页调用一次 `OnClose`。
+Equipment 无需脚本。背包与初选页及其嵌套初选项一起准备和提交。Materials 的原生子节点已存在，保持隐藏且不可交互。`BindView` 只登记工厂。首次请求切到 Materials 时才创建其 C# View、绑定 Sort 并开始准备。即使有空闲帧或从缓存重开背包，也不会初始化从未请求的页面。
 
-需要提前准备时，在 `OnCreate` 声明 `tabs.Prewarm("Materials")`。父页显示后才开始准备，子页保持隐藏。同一帧泵上的所有上下文先处理当前请求，再共用剩余时间。通过 `((IUIFrameHost)ui.Host).Clock.PrewarmOverruns` 查看超出剩余预算的创建次数。用 `((IUIFrameHost)ui.Host).Clock.PrewarmBudget` 限制每帧开始下一项后台准备的时间。使用虚拟列表时，先补可见行，再用剩余时间补缓冲行和预热 Tab。设为零会暂停后台准备，用户选中的页面照常推进。选中正在预热的页会接续已有准备。
+- 每个 View 实例执行一次 `OnCreate`，每次父窗口打开中首次准备时执行 `OnOpen`。首显需要的数据可在 `OnOpen` 中通过 `Prepare(load, apply)` 登记。
+- 等待期间 `CurrentName` 仍是已提交的选择。若 `Prepare(load, apply)` 的数据加载失败，保留原选择。再次切换会重跑 `OnOpen` 加载数据。切回复用已准备的页面，重复选择当前项不重复通知。`HideAsync()` 清空选择。
+- 关闭父窗口会取消未完成的准备，并对每个已成功准备的子页调用一次 `OnClose`。
+- 缺失挂载点、重名、选择不存在的名称或重复绑定 View 都会报错。
 
 以下示例使用显式绑定的注册式节点。
 

@@ -57,7 +57,6 @@ public sealed class UIContext : IAsyncDisposable
                 if (Host is IUIFrameHost frames)
                 {
                     frames.Clock.Frame += _kernel.OnFrame;
-                    frames.Clock.Warmup += _kernel.Prewarm;
                 }
             }
             return _kernel;
@@ -71,7 +70,6 @@ public sealed class UIContext : IAsyncDisposable
         if (Host is IUIFrameHost frames)
         {
             frames.Clock.Frame -= _kernel.OnFrame;
-            frames.Clock.Warmup -= _kernel.Prewarm;
         }
         return _kernel.ShutdownAsync();
     }

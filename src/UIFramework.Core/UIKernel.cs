@@ -128,7 +128,6 @@ internal sealed partial class UIKernel(UIContext ui)
     private readonly Stack<Slot> _free = new();
     private readonly Dictionary<object, (Slot Head, Slot Tail)> _queues = new();
     private List<Slot> _ready = new(), _batch = new();
-    private List<Slot> _warm = new();
     private readonly List<TransitionSystem> _systems = new();
     private readonly List<Change> _changes = new();
     private readonly List<Write> _writes = new();
@@ -289,20 +288,20 @@ internal sealed partial class UIKernel(UIContext ui)
                 queue.Head.Enabled = false;
                 queue.Head.Target.Element!.SetInteractive(false);
             }
+            // Expiry leaves the top usable. A targeted close still owns its
+            // input lock immediately, even while expiry waits for a child.
+            if (result is not CloseOperation || queue.Head.Window?.Action != WindowAction.Expire) return slot;
         }
-        else
-        {
-            _queues.Add(key, (slot, slot));
-            if (old == null) return slot;
-            var disable = old.IsInteractive;
-            old.ProtectInput(true);
-            if (disable && old.Element != null)
-            {
-                try { old.Element.SetInteractive(false); }
-                catch (Exception error) { Fail(slot, error); }
-            }
-        }
+        else _queues.Add(key, (slot, slot));
 
+        if (old == null) return slot;
+        var disable = old.IsInteractive;
+        old.ProtectInput(true);
+        if (disable && old.Element != null)
+        {
+            try { old.Element.SetInteractive(false); }
+            catch (Exception error) { Fail(slot, error); }
+        }
         return slot;
     }
 
@@ -450,39 +449,6 @@ internal sealed partial class UIKernel(UIContext ui)
     internal void OnFrame(float deltaSeconds)
     {
         Advance(deltaSeconds: deltaSeconds);
-    }
-
-    internal void Prewarm(UIFrameClock clock)
-    {
-        if (_warm.Count == 0 || ui.Root.State != NodeState.Ready) return;
-        _running = true;
-        try
-        {
-            (_warm, _batch) = (_batch, _warm);
-            PrepareHeads(clock);
-            if (_shutdown != null) return;
-            // Hidden preparation only. It cannot change a committed selection or issue notifications.
-            foreach (var slot in _batch)
-            {
-                if (slot.Failure != null) continue;
-                var request = slot.Window!;
-                if (request.Revoked) slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
-                else if (!request.Valid) Fail(slot, new ObjectDisposedException("Window"));
-                else
-                {
-                    request.Publish(slot.Order);
-                    slot.Published = true;
-                }
-            }
-            ReleaseHeads();
-            Cleanup();
-            Deliver();
-        }
-        finally
-        {
-            _running = false;
-            if (_shutdown != null) DrainShutdown();
-        }
     }
 
     internal void Advance(Action? refresh = null, float deltaSeconds = 0)
@@ -635,15 +601,10 @@ internal sealed partial class UIKernel(UIContext ui)
         else _queues[slot.Key] = (_queues[slot.Key].Head, previous);
     }
 
-    private void PrepareHeads(UIFrameClock? budget = null)
+    private void PrepareHeads()
     {
         if (_batch.Count > 1)
-            _batch.Sort(static (a, b) =>
-            {
-                var background = (a.Window?.Warm == true).CompareTo(b.Window?.Warm == true);
-                return background == 0 ? a.Order.CompareTo(b.Order) : background;
-            });
-        bool background = false;
+            _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
         {
@@ -665,13 +626,6 @@ internal sealed partial class UIKernel(UIContext ui)
                         _batch[count++] = slot;
                         continue;
                     }
-                    background |= request.Warm;
-                    if (request.Warm && !request.Demanded && budget == null)
-                    {
-                        slot.Runnable = true;
-                        _warm.Add(slot);
-                        continue;
-                    }
                     if (request.RevokeChildren() is { } child)
                     {
                         WaitForChild(slot, child);
@@ -683,11 +637,6 @@ internal sealed partial class UIKernel(UIContext ui)
                         // Hide a measured candidate while its visible rows are still pending.
                         RestorePreview(slot);
                         if (_stop != null) break;
-                        if (request.BudgetPaused)
-                        {
-                            Schedule(slot);
-                            continue;
-                        }
                         slot.Waiting = Wait.Preparation;
                         WatchCancellation(slot);
                         continue;
@@ -710,7 +659,6 @@ internal sealed partial class UIKernel(UIContext ui)
             _batch.Clear();
             return;
         }
-        if (background && _batch.Count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
     }
 
     private void WaitForChild(Slot slot, UIOperation child)
@@ -978,6 +926,8 @@ internal sealed partial class UIKernel(UIContext ui)
             slot.Registration.Dispose();
             var key = slot.Key;
             if (slot.Failure != null && slot.Next?.Window is { Returning: true }) CancelQueued(slot.Next);
+            // An expiry alone does not own the upper window's input lock.
+            bool restore = !slot.Published && !slot.ProtectNext;
             if (slot.Next != null)
             {
                 slot.Next.Previous = null;
@@ -994,19 +944,15 @@ internal sealed partial class UIKernel(UIContext ui)
                     try { GateBackground(ui.Root, true); }
                     catch (Exception error) { Stop(slot.Failure!, error); }
                 }
-                if (!slot.Published &&
-                    slot.Current is { State: NodeState.Ready } old)
+            }
+            if (restore && slot.Current is { State: NodeState.Ready } old)
+            {
+                old.ProtectInput(false);
+                try { RestoreInput(old); }
+                catch (Exception error)
                 {
-                    old.ProtectInput(false);
-                    try
-                    {
-                        RestoreInput(old);
-                    }
-                    catch (Exception error)
-                    {
-                        if (slot.Failure == null) Fail(slot, error);
-                        Stop(slot.Failure!, error);
-                    }
+                    if (slot.Failure == null) Fail(slot, error);
+                    Stop(slot.Failure!, error);
                 }
             }
         }
@@ -1017,7 +963,6 @@ internal sealed partial class UIKernel(UIContext ui)
     {
         // No later structural frame is needed to drain even unready queues.
         _ready.Clear();
-        _warm.Clear();
         foreach (var queue in _queues.Values)
         {
             for (var slot = queue.Head; slot != null; slot = slot.Next)
@@ -1062,7 +1007,6 @@ internal sealed partial class UIKernel(UIContext ui)
             if (change.Enter != null)
             {
                 change.Next!.DispatchPageEnter(change.Enter);
-                if (change.Next is PageView view) view.StartWarmup();
             }
         }
         _activation.Clear();

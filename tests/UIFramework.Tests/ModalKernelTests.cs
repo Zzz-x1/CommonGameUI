@@ -369,6 +369,31 @@ public sealed class ModalKernelTests
     }
 
     [Fact]
+    public async Task CoveredExpiryLeavesSimultaneouslyCancelledTopToItsOwnClose()
+    {
+        await using var ui = await Create(ModalBackdropMode.PerModal);
+        var survivor = Open();
+        var backdrop = Assert.Single(masks.Made);
+        using var covered = new CancellationTokenSource();
+        using var top = new CancellationTokenSource();
+        var first = modal.ShowDialogAsync(question, "Invite", covered.Token);
+        host.Tick();
+        var last = modal.ShowDialogAsync(prompt, 1, top.Token);
+        host.Tick();
+        var topDisplay = (MemoryElement)modal.Current!.Element!;
+        covered.Cancel();
+        top.Cancel();
+        host.Tick();
+        Assert.False(topDisplay.Interactive);
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => first.GetResult());
+        Assert.Throws<OperationCanceledException>(() => last.GetResult());
+        Assert.Same(survivor, ui.InputOwner);
+        Assert.True(survivor.IsInteractive && backdrop.Interactive);
+        Assert.Empty(host.Errors);
+    }
+
+    [Fact]
     public async Task SimultaneousReturnNeverReactivatesExpiredTarget()
     {
         await using var ui = await Create();
