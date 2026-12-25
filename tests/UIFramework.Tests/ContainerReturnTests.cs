@@ -382,11 +382,11 @@ public class ContainerReturnTests
         var target = await modals.OpenAsync<CounterView>(); var result = modals.ShowDialogAsync<BoolDialog, bool>();
         FrameTest.Tick();
         var dialog = (BoolDialog)modals.Current!; var error = new IOException("exit failed");
-        dialog.Transition = new FailureTransition(error); dialog.Complete(true);
+        dialog.ExitFailure = error; dialog.Complete(true);
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => modals.CloseToAsync(target)));
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => result));
         Assert.Same(dialog, modals.Current); Assert.True(dialog.IsInteractive);
-        dialog.Transition = Transitions.None; await modals.CloseToAsync(target);
+        dialog.ExitFailure = null; await modals.CloseToAsync(target);
     });
 
     [Fact] public Task DirectExternalCloseCancelsWaitingDialogWithoutDoubleClose() => FrameTest.Run(async () =>
@@ -405,10 +405,10 @@ public class ContainerReturnTests
         var target = await modals.OpenAsync<CounterView>(); var result = modals.ShowDialogAsync<BoolDialog, bool>();
         FrameTest.Tick();
         var dialog = (BoolDialog)modals.Current!; var failure = new IOException("external close failed");
-        dialog.Transition = new FailureTransition(failure);
+        dialog.ExitFailure = failure;
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => modals.CloseToAsync(target)));
         Assert.False(result.IsCompleted); Assert.True(dialog.IsInteractive);
-        dialog.Transition = Transitions.None; dialog.Complete(false);
+        dialog.ExitFailure = null; dialog.Complete(false);
         Assert.False(await result); Assert.Same(target, modals.Current);
     });
 
@@ -440,7 +440,7 @@ public class ContainerReturnTests
         Assert.Equal(1, first.Initialized); Assert.Equal(2, first.Entered); Assert.Equal(1, first.Exited);
     });
 
-    [Fact] public Task TabHideCancellationAndAnimationFailurePreserveSelection() => FrameTest.Run(async () =>
+    [Fact] public Task TabHideCancellationPreservesSelectionButFailedAnimationAllowsHide() => FrameTest.Run(async () =>
     {
         var (ui, _) = Create(); await using var scope = ui; var tabs = await Attach<TabContainerNode>(ui);
         var first = new CounterView(); await tabs.BindAsync("Map", first); await tabs.SwitchAsync("Map");
@@ -449,9 +449,13 @@ public class ContainerReturnTests
         cancellation.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hide);
         Assert.Same(first, tabs.Current); Assert.True(first.IsInteractive);
         var failure = new IOException("hide animation"); first.Transition = new FailureTransition(failure);
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => tabs.HideAsync()));
-        Assert.Same(first, tabs.Current); Assert.True(first.IsInteractive); first.Transition = Transitions.None;
-        await tabs.HideAsync(); Assert.Null(tabs.Current);
+        await tabs.HideAsync();
+        Assert.Contains(failure, ((TestHost)ui.Log).Errors);
+        Assert.Null(tabs.Current);
+        Assert.False(first.IsVisible);
+        first.Transition = Transitions.None;
+        await tabs.SwitchAsync("Map");
+        Assert.True(first.IsInteractive);
     });
 
     [Fact] public Task TabHideNotificationFailureDoesNotRestoreCommittedSelection() => FrameTest.Run(async () =>

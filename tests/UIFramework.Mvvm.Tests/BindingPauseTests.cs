@@ -48,7 +48,11 @@ public sealed partial class BindingPauseTests
     private static UIContext Context(Host? host = null)
     { host ??= new Host(); return new UIContext(host, new Loader(), host); }
     private static async Task<UINode> Node(UIContext ui, string name = "View")
-    { var node = new UINode(); await node.AttachAsync(ui.Root, name); return node; }
+    {
+        var node = new UINode();
+        await node.AttachAsync(ui.Root, name, initiallyVisible: true);
+        return node;
+    }
 
     [Theory]
     [InlineData(BindingMode.OneTime)]

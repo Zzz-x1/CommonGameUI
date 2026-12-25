@@ -2,6 +2,12 @@
 
 Esc 先处理顶层弹窗，再关对比窗，再返回页面，最后确认退出。
 
+## 判断控件能否接收新输入
+
+手动处理按键时，检查控件所属节点的 `IsInteractive`。`BindClick`、MVVM 命令和双向写回都会检查它。节点隐藏、尚未完成入场、正在关闭，或自身及祖先有输入锁时，都不接受新操作。隐藏一张对比卡时，另一张仍可点击。如果第二张卡也申请关闭，内核开始执行关闭操作时，它才停止接受新操作。取消其中一条请求不会解除其他请求的保护。
+
+商店内弹出购买确认框时，商店可以保持激活，但它的 `IsInteractive` 为 `false`。只有 `UIContext.InputOwner` 指向的弹窗及其子树能接受新操作。Esc 和遮罩点击只交给持有输入且可交互的弹窗。其他容器仍可[通过代码关闭已有弹窗](modals-and-dialogs.md#失去输入后如何关闭弹窗)。
+
 ## 强类型窗口按钮
 
 在 `OnCreate` 中绑定一次。同步动作使用 `BindClick("Sort", Sort)`。直接返回 `UIOperation` 的关闭使用 `BindClick("Close", CloseSelfAsync)`。返回 `Task` 的方法可先等待业务，再等待自己关闭。关闭不会反过来等待按钮回调。
@@ -37,7 +43,7 @@ private async Task TryCloseAsync()
 
 ## 用法
 
-这是项目返回规则。容器负责自己的输入锁；挂载外的按钮和全局按键由外壳控制。
+项目决定返回顺序，由外壳控制挂载外的按钮和全局按键。
 
 ```csharp
 async Task BackAsync()
@@ -66,7 +72,6 @@ Stack 首次显示且没有其他窗口持有有效焦点时，选中首选控�
 
 ## 要点
 
-- 只在当前层 IsInteractive 时提交操作；初始化和转场期间等待。
 - compareWindows 由项目维护，关闭后移除引用。确认弹窗用业务答案表达取消。
 - 当前 Modal 包含多级菜单时，先返回其内部 Stack；首页再关闭 Modal。SettingsFlowWindow 见 [Modal + Stack](modals-and-dialogs.md#单窗口多级菜单modal--stack)。
 - 输入门保留按钮业务 Disabled／interactable 状态；焦点只恢复到有效、可见、可用的控件。

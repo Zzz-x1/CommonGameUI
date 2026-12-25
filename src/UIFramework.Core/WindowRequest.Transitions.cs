@@ -28,12 +28,15 @@ internal sealed partial class WindowRequest
 
     private IUITransition? Choose(CancellationToken token)
     {
-        if (Warm || Reason == LifecycleReason.Show || Action is WindowAction.Restore or WindowAction.Expire)
+        if (Reason == LifecycleReason.Show || Action is WindowAction.Restore or WindowAction.Expire)
             return null;
         _source = Current as PageView;
         if (_source?.IsVisible != true) _source = null;
         if (_source == Next || LostSource) return null;
+        _operationToken = token;
         _closing = Reason is LifecycleReason.Return or LifecycleReason.Close or LifecycleReason.Hide;
+        // A hidden modal may still have a lower destination, but no visible exit to play.
+        if (_closing && _source == null && Owner is ModalContainerNode) return null;
         if (!_closing) _from = (_source as WindowViewBase)?.Self;
         else if (_source is WindowViewBase source && Reason != LifecycleReason.Hide &&
             source.Self.From == (Next as WindowViewBase)?.Self)
@@ -55,13 +58,23 @@ internal sealed partial class WindowRequest
         if (Transition is not Transitions.Paired pair) return Transition;
         var direction = _closing ? pair.Close : pair.Open;
         if (direction is not Transitions.SelectedTransition branch) return direction;
-        return Transitions.Paired.Direction(Select(branch, token), _closing ? "close" : "open");
+        return Select(branch, token, direction: true);
     }
 
-    private IUITransition Select(Transitions.SelectedTransition selector, CancellationToken token)
+    private IUITransition Select(Transitions.SelectedTransition selector, CancellationToken token, bool direction = false)
     {
         var principal = Describe((_closing ? _source : Next)!, !_closing, token);
-        var selected = Transitions.Resolve(selector, principal);
+        IUITransition selected;
+        try
+        {
+            selected = Transitions.Resolve(selector, principal);
+            if (direction) Transitions.Paired.Direction(selected, _closing ? "close" : "open");
+        }
+        catch (Exception error)
+        {
+            ReportEffect(error);
+            selected = Transitions.None;
+        }
         Check(token);
         return selected;
     }
@@ -179,7 +192,6 @@ internal sealed partial class WindowRequest
         var recipe = _recipe;
         if (recipe == null || recipe is InstantTransition || LostSource) return;
         _wake = wake;
-        _operationToken = token;
         _playback = new CancellationTokenSource();
         _source?.BeginTransition();
         Next?.BeginTransition();
@@ -210,36 +222,62 @@ internal sealed partial class WindowRequest
         Check(token);
         if (effect is Transitions.SelectedTransition)
         {
-            effect = Transitions.Resolve(effect, context);
-            Transitions.Grouped.ValidateSegment(effect, nameof(effect));
+            try
+            {
+                effect = Transitions.Resolve(effect, context);
+                Transitions.Grouped.ValidateSegment(effect, nameof(effect));
+            }
+            catch (Exception error)
+            {
+                ReportEffect(error);
+                return;
+            }
+            Check(token);
         }
         if (effect is InstantTransition) return;
         if (effect is ProgressEffect progress)
         {
-            segment.Progress = progress.Reserve(this);
-            var system = segment.Progress.Owner!;
-            if (system.Activate(segment.Progress, in context))
+            try
             {
-                _writers++;
-                Context.Kernel.Track(system);
+                // Keep the handle even when project preparation only partially succeeds.
+                segment.Progress = progress.Reserve(this);
+                if (!segment.Progress.Owner!.Activate(segment.Progress, in context)) return;
             }
+            catch (Exception error)
+            {
+                ReportEffect(error);
+                return;
+            }
+            _writers++;
+            Context.Kernel.Track(segment.Progress.Owner!);
             return;
         }
-        segment.Native = effect.Create(context) ?? throw new InvalidOperationException("Missing transition run.");
+        try { segment.Native = effect.Create(context) ?? throw new InvalidOperationException("Missing transition run."); }
+        catch (Exception error) { ReportEffect(error); }
     }
 
     private void Play(Segment segment, CancellationToken token)
     {
         if (segment.Native == null) return;
         Check(token);
-        var task = segment.Native.PlayAsync(_playback!.Token)
-            ?? throw new InvalidOperationException("Transition returned no task.");
-        if (task.IsCompleted) task.GetAwaiter().GetResult();
-        else
+        Task task;
+        try
         {
-            _writers++;
-            ObservePlayback(task, _wake);
+            task = segment.Native.PlayAsync(_playback!.Token)
+                ?? throw new InvalidOperationException("Transition returned no task.");
+            if (task.IsCompleted)
+            {
+                task.GetAwaiter().GetResult();
+                return;
+            }
         }
+        catch (Exception error)
+        {
+            ReportEffect(error);
+            return;
+        }
+        _writers++;
+        ObservePlayback(task, _wake);
     }
 
     private void ObservePlayback(Task task, UIKernel.Receipt wake)
@@ -257,6 +295,13 @@ internal sealed partial class WindowRequest
         });
     }
 
+    private void ReportEffect(Exception error)
+    {
+        if (error is OperationCanceledException && (_playback?.IsCancellationRequested == true ||
+            _operationToken.IsCancellationRequested || Revoked || PlaybackInvalid)) return;
+        Context.Report(error, "Window transition effect");
+    }
+
     private void RecordFailure(Exception error)
     {
         if (_playbackFailure == null) _playbackFailure = error;
@@ -266,8 +311,12 @@ internal sealed partial class WindowRequest
 
     internal bool StoppedWriting(Exception? error, bool abandoned = false)
     {
-        if (error != null && !(error is OperationCanceledException && Stopping)) RecordFailure(error);
-        return --_writers == 0 || !abandoned && error != null;
+        if (error != null)
+        {
+            if (abandoned && error is not OperationCanceledException) RecordFailure(error);
+            else ReportEffect(error);
+        }
+        return --_writers == 0;
     }
 
     internal void ProgressEnded(Exception? error)
@@ -280,7 +329,7 @@ internal sealed partial class WindowRequest
         if (_playback == null || _playback.IsCancellationRequested) return;
         FinishPresentation(false);
         try { _playback.Cancel(); }
-        catch (Exception error) { RecordFailure(error); }
+        catch (Exception error) { ReportEffect(error); }
     }
 
     internal bool TryFinishPlayback(CancellationToken token, bool abort, out Exception? failure)
@@ -324,6 +373,6 @@ internal sealed partial class WindowRequest
             if (segment.Native != null) segment.Native.Restore();
             else segment.Progress.Release();
         }
-        catch (Exception error) { RecordFailure(error); }
+        catch (Exception error) { ReportEffect(error); }
     }
 }

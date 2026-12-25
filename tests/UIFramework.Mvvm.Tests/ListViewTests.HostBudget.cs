@@ -12,7 +12,6 @@ public sealed partial class ListViewTests
         protected override void OnCreate()
         {
             Tabs = BindTabs("Body", "Home");
-            Tabs.Prewarm("Offers");
         }
     }
 
@@ -35,17 +34,13 @@ public sealed partial class ListViewTests
     }
 
     [Fact]
-    public async Task DisposingBeforeTheListFlushReleasesTheOtherContextsWarmup()
+    public async Task DisposingBeforeTheListFlushReleasesTheClockForAnotherContextsBuffers()
     {
         var host = new ManualHost();
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
         await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
-        var panel = new PanelContainerNode();
-        await panel.AttachAsync(ui.Root, "Market");
-        var open = panel.OpenAsync(new Window<Market>("Shop"));
-        host.Tick();
-        var tabs = open.GetResult().View.Tabs;
-
+        var bag = new UINode();
+        await bag.AttachAsync(ui.Root, "Bag", initiallyVisible: true);
         var other = new UIContext(host, new TypedSourceTests.Loader(), host);
         var shelf = new UINode();
         await shelf.AttachAsync(other.Root, "Shelf", initiallyVisible: true);
@@ -54,10 +49,39 @@ public sealed partial class ListViewTests
         view.ViewportSize = 10;
         view.State.Invalidate();
         host.Tick();
-        Assert.Single(tabs.Children);
         await other.DisposeAsync();
         Assert.Equal(0, view.Created);
-        Assert.Equal(2, tabs.Children.Count);
+
+        var active = new View { Layout = new(100, 10, buffer: 1), ViewportSize = 10 };
+        using var binding = active.Bind(bag, Data(2));
+        Assert.Equal(2, active.Created);
+    }
+
+    [Fact]
+    public async Task ExhaustingTimeDuringBufferCreationCountsOneOverrunAndResumesNextFrame()
+    {
+        var host = new ManualHost();
+        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var shelf = new UINode();
+        await shelf.AttachAsync(ui.Root, "Shelf", initiallyVisible: true);
+        var view = new View { Layout = new(100, 10, buffer: 2), ViewportSize = 0 };
+        view.Creating = id =>
+        {
+            if (id == 2) host.Clock.PrewarmBudget = TimeSpan.Zero;
+        };
+        using var binding = view.Bind(shelf, Data(3));
+        view.ViewportSize = 10;
+        view.State.Invalidate();
+        host.Tick();
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(2, view.Created);
+        Assert.Equal(1, host.Clock.PrewarmOverruns);
+        host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
+        host.Tick();
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(3, view.Created);
+        Assert.Equal(1, host.Clock.PrewarmOverruns);
     }
 
     [Fact]
@@ -131,7 +155,7 @@ public sealed partial class ListViewTests
     [InlineData(true, true, true)]
     [InlineData(false, false, true)]
     [InlineData(true, false, true)]
-    public async Task BothVisibleListsPrecedeBuffersAndTabWarmup(bool exhaust, bool separateRuntime, bool late)
+    public async Task BothVisibleListsPrecedeBuffersAndLeaveOtherTabsUncreated(bool exhaust, bool separateRuntime, bool late)
     {
         var host = new ManualHost();
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
@@ -148,7 +172,6 @@ public sealed partial class ListViewTests
             var view = new View { Layout = new(100, 10, buffer: 1), ViewportSize = 0 };
             view.Creating = id =>
             {
-                if (tabs.Children.Count == 2) calls.Add("warm");
                 calls.Add(name + id);
                 if (exhaust && id == 1) host.Clock.PrewarmBudget = TimeSpan.FromTicks(1);
             };
@@ -173,12 +196,12 @@ public sealed partial class ListViewTests
         if (!late) host.Tick();
         driver.Tick();
         Assert.Equal(exhaust ? ["bag1", "shop1"] : new[] { "bag1", "shop1", "bag2", "shop2" }, calls);
-        Assert.Equal(exhaust ? 1 : 2, tabs.Children.Count);
+        Assert.Single(tabs.Children);
         if (!exhaust) return;
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(5);
         host.Tick();
         driver.Tick();
         Assert.Equal(new[] { "bag1", "shop1", "bag2", "shop2" }, calls);
-        Assert.Equal(2, tabs.Children.Count);
+        Assert.Single(tabs.Children);
     }
 }

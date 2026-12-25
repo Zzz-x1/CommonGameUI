@@ -74,7 +74,8 @@ internal sealed partial class UIKernel
         foreach (var queue in _registeredBatch)
         {
             if (!queue.CanEnable) continue;
-            WriteValue(queue.Owner, true, false, true);
+            if (queue.Owner is not PanelContainerNode || queue.Entering != null)
+                WriteValue(queue.Owner, true, false, true);
             if (queue.Entering is { InputUnlocked: true } target)
                 WriteValue(target, true, false, true);
         }

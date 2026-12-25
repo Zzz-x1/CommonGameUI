@@ -7,7 +7,7 @@ internal class PresentationSession(ContainerNode container, UINode node)
     internal readonly Guid ContainerId = container.Id;
     internal readonly UINode Node = node;
     internal bool Ended => EndTask != null;
-    internal bool Destroyed;
+    internal bool Destroyed, Exiting;
     internal Task? EndTask;
     private readonly TaskCompletionSource<Task> _closed = new();
 
@@ -59,6 +59,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
             ?? throw new InvalidOperationException("Container operations require execution context flow.");
         internal readonly HashSet<Request> Dependencies = new();
         internal Request? Predecessor;
+        internal UINode? Leaving;
+        internal IReadOnlyList<PresentationSession>? Removed;
         internal CancellationTokenRegistration Registration;
         internal Exception? Failure;
         internal bool Settled;
@@ -70,6 +72,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
             Registration.Dispose();
             for (var frame = Caller; frame != null; frame = frame.Previous)
                 frame.Request?.Dependencies.Remove(this);
+            Leaving = null;
+            Removed = null;
             Dependencies.Clear();
             Predecessor = null;
             Caller = null;
@@ -121,10 +125,74 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal ContainerNode Owner => owner;
     internal UINode? Entering { get; private set; }
     internal bool CanEnable => _validated && _commit != null && owner.IsActive && owner.ButtonLocks == 0 &&
-        (owner is ModalContainerNode || owner.Parent?.IsInteractive == true);
+        owner.Presentation is not { Exiting: true } && (owner is ModalContainerNode || owner.Parent?.CanRouteInput == true);
     internal bool IsBusy => _idle != null;
     internal Task CurrentTask => _members[0].Completion;
     internal Task WhenIdle => _idle?.Task ?? Task.CompletedTask;
+
+    // A retained page keeps its Lifetime across openings. Stop only the queues
+    // below departing pages and reject new child work until this request releases.
+    internal async Task StopChildrenAsync(UINode page, IReadOnlyList<PresentationSession>? removed = null)
+    {
+        // Custom containers may use the protected presentation helper without
+        // a queued navigation request. They own their operation lifetime.
+        if (_active is not { } request) return;
+        request.Leaving = page;
+        request.Removed = removed;
+        List<ContainerOperations>? queues = null;
+        void Collect(UINode node)
+        {
+            if (node is ContainerNode { Queue: { } queue } && (queue.IsBusy || queue._failure != null))
+            {
+                if (queue._active is { } child)
+                {
+                    if (Reaches(child, request, new HashSet<Request>()))
+                        throw new InvalidOperationException("Circular dependency while waiting for a child operation.");
+                    request.Dependencies.Add(child);
+                }
+                (queues ??= new()).Add(queue);
+            }
+            for (int i = 0; i < node.ChildrenCore.Count; i++)
+                Collect(node.ChildrenCore[i]);
+        }
+
+        if (removed == null) Collect(page);
+        else
+            for (int i = 0; i < removed.Count; i++)
+                if (!removed[i].Ended) Collect(removed[i].Node);
+        if (queues == null) return;
+
+        // A writer may be awaiting another queue. Release pending callers and
+        // signal all writers before waiting for any one of them to finish.
+        foreach (var queue in queues)
+        {
+            foreach (var pending in queue._pending)
+                queue.Settle(pending, new OperationCanceledException(pending.Token));
+            queue._pending.Clear();
+            queue._restart = false;
+            try
+            {
+                if (!queue._validated) queue._execution?.Cancel();
+            }
+            catch (Exception error) { owner.Context.Report(error, "Stop child operation"); }
+            queue.RetireIfIdle();
+        }
+        foreach (var queue in queues)
+            await queue.WhenIdle;
+        await ResumeOnFrame();
+        foreach (var queue in queues)
+            if (queue._failure != null) ExceptionDispatchInfo.Capture(queue._failure).Throw();
+    }
+
+    internal static bool Departing(UINode node)
+    {
+        if (node.Parent is not ContainerNode parent || parent.Queue?._active is not { } request) return false;
+        if (request.Leaving == node) return true;
+        if (request.Removed is { } removed)
+            for (int i = 1; i < removed.Count; i++)
+                if (removed[i].Node == node) return true;
+        return false;
+    }
 
     internal void Block(Exception failure)
     {
@@ -174,6 +242,10 @@ internal sealed class ContainerOperations(ContainerNode owner)
 
     private void Admit(Request request)
     {
+        // Requests from a child's cancellation callbacks still enter through the
+        // next frame, but cannot restart work while the parent is draining it.
+        for (UINode? node = owner; node != null; node = node.Parent)
+            if (Departing(node)) throw new OperationCanceledException(request.Token);
         if (request.Token.IsCancellationRequested) _pendingCancellation = true;
         else if (request.Token.CanBeCanceled)
             request.Registration = ((IUIFrameHost)owner.Context.Host).RegisterCancellation(request.Token, Cancel);

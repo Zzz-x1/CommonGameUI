@@ -69,27 +69,23 @@ public partial class DemoApp
         var originalFailure = new IOException("Expected category failure.");
         switching = inventory.SelectTabAsync("装备");
         held.Gate.SetException(originalFailure);
-        try
-        {
-            await switching;
-            throw new InvalidOperationException("Expected category failure.");
-        }
-        catch (IOException failure)
-        {
-            pass(ReferenceEquals(failure, originalFailure) && !Busy && inventory.Tabs.CurrentName == "材料"
-                && filter.FocusMode == focusMode && tab.MouseFilter != Control.MouseFilterEnum.Ignore,
-                "category failure propagates original error and restores project input");
-        }
+        await switching;
+        pass(!Busy && inventory.Tabs.CurrentName == "装备" && inventory.Tabs.Current!.IsInteractive
+            && filter.FocusMode == focusMode && tab.MouseFilter != Control.MouseFilterEnum.Ignore,
+            "category effect failure commits selection and restores project input");
+        target.Transition = originalTransition;
+        target = inventory.Tabs.GetChild("材料");
+        originalTransition = target.Transition;
         held = new HeldTabTransition();
         target.Transition = held;
         using (var cancel = new CancellationTokenSource())
         {
-            switching = RunAsync(inventory, () => inventory.Tabs.SwitchAsync("装备", cancellationToken: cancel.Token));
+            switching = RunAsync(inventory, () => inventory.Tabs.SwitchAsync("材料", cancellationToken: cancel.Token));
             cancel.Cancel();
             await ExpectCancellationAsync(switching);
         }
         target.Transition = originalTransition;
-        pass(!Busy && inventory.Tabs.CurrentName == "材料" && filter.FocusMode == focusMode,
+        pass(!Busy && inventory.Tabs.CurrentName == "装备" && filter.FocusMode == focusMode,
             "category cancellation restores project input without changing selection");
 
         await ModalAsync(new ModalArgs("Settings"));

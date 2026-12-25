@@ -2,6 +2,47 @@ namespace UIFramework;
 
 public sealed class UIContext : IAsyncDisposable
 {
+    internal readonly struct CleanupTask(IUIHost host, Task task, Action<Exception>? failed = null)
+        : System.Runtime.CompilerServices.INotifyCompletion
+    {
+        public bool IsCompleted => task.IsCompleted;
+
+        public CleanupTask GetAwaiter()
+        {
+            return this;
+        }
+
+        public void OnCompleted(Action continuation)
+        {
+            if (host is not IUIFrameHost frames)
+            {
+                task.GetAwaiter().UnsafeOnCompleted(continuation);
+                return;
+            }
+
+            // Register the worker wake from the UI. A nested cleanup can also finish inside
+            // the UI pump under a different synchronization context, with no wake needed.
+            int owner = Environment.CurrentManagedThreadId;
+            var signal = new CancellationTokenSource();
+            var registration = frames.RegisterCancellation(signal.Token, continuation);
+            task.ContinueWith(_ =>
+            {
+                using (signal)
+                using (registration)
+                {
+                    if (Environment.CurrentManagedThreadId == owner) continuation();
+                    else signal.Cancel();
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        public void GetResult()
+        {
+            try { task.GetAwaiter().GetResult(); }
+            catch (Exception error) when (failed != null) { failed(error); }
+        }
+    }
+
     private readonly SynchronizationContext? _synchronization = SynchronizationContext.Current;
     internal void Post(Action action)
     {
@@ -57,7 +98,6 @@ public sealed class UIContext : IAsyncDisposable
                 if (Host is IUIFrameHost frames)
                 {
                     frames.Clock.Frame += _kernel.OnFrame;
-                    frames.Clock.Warmup += _kernel.Prewarm;
                 }
             }
             return _kernel;
@@ -71,7 +111,6 @@ public sealed class UIContext : IAsyncDisposable
         if (Host is IUIFrameHost frames)
         {
             frames.Clock.Frame -= _kernel.OnFrame;
-            frames.Clock.Warmup -= _kernel.Prewarm;
         }
         return _kernel.ShutdownAsync();
     }
@@ -206,31 +245,9 @@ public sealed class UIContext : IAsyncDisposable
         return AllowsInput(node, InputOwnerNode);
     }
 
-    // Ancestors stay active to route input to a nested dialog, but their own controls are behind it.
-    internal bool AllowsControlInput(UINode node)
-    {
-        if (PendingModal != null || IsModalInputBlocked ||
-            InputOwnerNode is { } owner && (!owner.IsInteractive || !IsWithin(node, owner))) return false;
-        for (var current = node; current != null; current = current.Parent)
-        {
-            if (current is not PageView page) continue;
-            if (!page.CanActivate) return false;
-            if (page.InputUnlocked) continue;
-            // An in-place argument update keeps the last published bindings until commit.
-            if (page is not WindowViewBase { Parent: PanelContainerNode, ButtonLocks: 0 } panel ||
-                !Kernel.UpdatingArguments(panel)) return false;
-        }
-        return true;
-    }
-
     internal static bool AllowsInput(UINode node, UINode? owner)
     {
-        if (owner == null) return true;
-        for (var n = node; n != null; n = n.Parent)
-            if (ReferenceEquals(n, owner)) return true;
-        for (var n = owner; n != null; n = n.Parent)
-            if (ReferenceEquals(n, node)) return true;
-        return false;
+        return owner == null || IsWithin(node, owner) || IsWithin(owner, node);
     }
 
     // Retained modal containers keep their history while their panel, page or tab is hidden.
@@ -240,13 +257,25 @@ public sealed class UIContext : IAsyncDisposable
         if (open) _modalContainers.Add(container);
         else _modalContainers.Remove(container);
     }
+    internal bool HasModals => _modalContainers.Count != 0;
+
+    internal UINode? ResolveModalInput(UIKernel? batch = null)
+    {
+        UINode? Top(ModalContainerNode modal)
+        {
+            return batch == null ? modal.VisibleTop : batch.ProjectedTop(modal);
+        }
+        // A reappearing subtree must not displace the visible modal that already owns input.
+        var current = InputOwnerNode?.Parent is ModalContainerNode owner ? Top(owner) : null;
+        for (var i = _modalContainers.Count - 1; current == null && i >= 0; i--)
+            current = Top(_modalContainers[i]);
+        return current;
+    }
+
     internal bool ReconcileModalInput(ModalContainerNode? closing = null, object? restoreFocus = null)
     {
         var previous = InputOwnerNode;
-        // A reappearing subtree must not displace the visible modal that already owns input.
-        var current = (previous?.Parent as ModalContainerNode)?.VisibleTop;
-        for (var i = _modalContainers.Count - 1; current == null && i >= 0; i--)
-            current = _modalContainers[i].VisibleTop;
+        var current = ResolveModalInput();
         if (ReferenceEquals(previous, current)) return false;
         InputOwnerNode = current;
         Root.ApplyState();
@@ -256,7 +285,7 @@ public sealed class UIContext : IAsyncDisposable
             var history = current.Parent == closing ? restoreFocus : current.LastFocus;
             if (history is FocusBookmark saved)
             {
-                if (saved.TryRestore(this, current)) return true;
+                if (saved.TryRestore(this)) return true;
                 history = null;
             }
             if (!FocusPage(current, history)) Host.ClearFocus();
@@ -284,7 +313,7 @@ public sealed class UIContext : IAsyncDisposable
             for (UINode? owner = page; owner != null; owner = owner.Parent)
                 if (owner.Presentation is { } opening) _openings.Add(opening);
         }
-        internal bool TryRestore(UIContext context, UINode? modal = null)
+        internal bool TryRestore(UIContext context)
         {
             var page = _page;
             object? target = _control;
@@ -292,7 +321,7 @@ public sealed class UIContext : IAsyncDisposable
             // Use the outermost reopened window's entry focus in that case.
             foreach (var opening in _openings)
                 if (opening.Ended) { page = opening.Node; target = null; }
-            return page.IsInteractive && (modal == null || IsWithin(page, modal)) && context.FocusPage(page, target);
+            return page.IsInteractive && context.FocusPage(page, target);
         }
     }
 
@@ -303,7 +332,7 @@ public sealed class UIContext : IAsyncDisposable
         {
             foreach (var child in parent.ChildrenCore)
             {
-                if (!child.IsInteractive) continue;
+                if (!child.CanRouteInput) continue;
                 var nested = Find(child);
                 if (nested != null) return nested;
                 if (parent is ContainerNode && child.Element is { } scope && Host.ContainsFocus(scope, control)) return child;
@@ -343,7 +372,7 @@ public sealed class UIContext : IAsyncDisposable
     internal void FocusAfterChange(ContainerNode container, UINode? exiting, UINode? entering, object? captured, bool modalChanged)
     {
         if (modalChanged && InputOwnerNode != null) return;
-        if (!container.IsInteractive || (InputOwnerNode != null && !IsWithin(container, InputOwnerNode))) return;
+        if (!container.IsInteractive) return;
         var current = Host.CaptureFocus();
         if (modalChanged && current != null) return;
         var wasInPage = captured != null && exiting?.Element is { } oldScope && Host.ContainsFocus(oldScope, captured);
@@ -357,19 +386,19 @@ public sealed class UIContext : IAsyncDisposable
 
     internal UINode? CaptureStackFocusOwner(ContainerNode container, object? captured)
     {
-        if (container is not StackContainerNode stack || !stack.IsInteractive || stack.Current?.Node is not { } page) return null;
+        if (container is not StackContainerNode stack || !stack.CanRouteInput || stack.Current?.Node is not { } page) return null;
         var scope = InputOwnerNode is { } modal && IsWithin(modal, page) ? modal.Element : page.Element;
         return captured == null || scope != null && Host.ContainsFocus(scope, captured) ? page : null;
     }
 
     internal void RestoreInterruptedFocus(ContainerNode container, object? captured, UINode? previousPage)
     {
-        if ((captured == null && previousPage == null) || Host.CaptureFocus() != null || !container.IsInteractive) return;
+        if ((captured == null && previousPage == null) || Host.CaptureFocus() != null || !container.CanRouteInput) return;
         if (previousPage != null && container is StackContainerNode stack && !ReferenceEquals(previousPage, stack.Current?.Node))
         {
             // A lifetime exposed this page while the stack was still locked. The failed operation
             // never reached its own focus commit and its original control went away with the old page.
-            if (stack.Current?.Node is { IsInteractive: true } page)
+            if (stack.Current?.Node is { CanRouteInput: true } page)
             {
                 var owner = InputOwnerNode is { } modal && IsWithin(modal, page) ? modal : page;
                 FocusPage(owner, owner.LastFocus);
@@ -379,7 +408,7 @@ public sealed class UIContext : IAsyncDisposable
         if (captured != null) Host.TryFocus(InputOwnerNode?.Element, captured);
     }
 
-    private static bool IsWithin(UINode node, UINode ancestor)
+    internal static bool IsWithin(UINode node, UINode ancestor)
     {
         for (UINode? n = node; n != null; n = n.Parent)
             if (ReferenceEquals(n, ancestor)) return true;
@@ -502,7 +531,8 @@ public sealed class UIContext : IAsyncDisposable
             node.RegisteredType = typeof(T); node.CacheMode = registration.CacheMode;
             node.ResourceLease = lease;
             token.ThrowIfCancellationRequested();
-            await node.AttachAsync(parent, typeof(T).Name, element, token, () => registration.Configure?.Invoke(owner));
+            await node.AttachAsync(parent, typeof(T).Name, element, token, () => registration.Configure?.Invoke(owner),
+                initiallyVisible: parent is PanelContainerNode ? false : null);
             return node;
         }
         catch (Exception ex)
@@ -531,7 +561,7 @@ public sealed class UIContext : IAsyncDisposable
     internal async Task CleanupAsync(Exception primary, Func<Task> cleanup)
     {
         Host.VerifyAccess();
-        try { await cleanup(); }
+        try { await new CleanupTask(Host, cleanup()); }
         catch (Exception secondary) { Report(secondary, "Cleanup after failure"); UIFailure.AddSecondary(primary, secondary); }
     }
 
@@ -551,11 +581,11 @@ public sealed class UIContext : IAsyncDisposable
     private async Task DisposeCoreAsync(ValueTask root)
     {
         Exception? first = null;
-        try { await root; } catch (Exception error) { first = error; }
-        try { await _resources.DisposeAsync(); }
+        try { await new CleanupTask(Host, root.AsTask()); } catch (Exception error) { first = error; }
+        try { await new CleanupTask(Host, _resources.DisposeAsync()); }
         catch (Exception error) { Report(error, "Dispose resources"); if (first == null) first = error; else UIFailure.AddSecondary(first, error); }
         foreach (var extension in Enumerable.Reverse(_contextExtensions))
-            try { await extension.DisposeAsync(); }
+            try { await new CleanupTask(Host, extension.DisposeAsync().AsTask()); }
             catch (Exception error) { Report(error, "Dispose context extension"); if (first == null) first = error; else UIFailure.AddSecondary(first, error); }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }

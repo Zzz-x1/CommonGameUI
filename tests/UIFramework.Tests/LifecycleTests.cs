@@ -24,6 +24,18 @@ public sealed class RecordingLifecycle : NodeLifecycle
 
 public class LifecycleTests
 {
+    private sealed class DelayedCleanup(Task cleanup) : UINode
+    {
+        protected override Task OnDisposeAsync()
+        {
+            return cleanup;
+        }
+    }
+
+    private sealed class FailingPage : CounterView
+    {
+    }
+
     private static UIContext Create() { var host = new TestHost(); return new UIContext(host, host, host); }
     private static async Task<T> Attach<T>(UIContext ui) where T : UINode, new()
     { var n = new T(); await n.AttachAsync(ui.Root, typeof(T).Name); return n; }
@@ -120,8 +132,8 @@ public class LifecycleTests
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui);
         var b = new RecordingLifecycle(); var n = new CounterView(); n.AddLifecycle(b); ui.Register(() => n);
         await stack.PushAsync<CounterView>(); b.Events.Clear();
-        ui.Register(() => new ArgumentView { Transition = new FailureTransition(new IOException("transition")) });
-        await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<ArgumentView>("failed"));
+        ui.Register(() => new FailingPage { EnterFailure = new IOException("prepare") });
+        await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<FailingPage>());
         Assert.Equal(new[] { "exiting:Covered" }, b.Events); Assert.True(n.IsActive); Assert.Same(n, stack.Current);
     });
     [Fact] public Task ForcedModalDisposalRestoresActivationAndFocusWithoutNormalExit() => FrameTest.Run(async () =>
@@ -193,15 +205,19 @@ public class LifecycleTests
         public void Restore()
         { Restored = true; FadedOut = false; if (RestoreFailure != null) throw RestoreFailure; }
     }
-    [Fact] public Task RollbackRestoresPresentationAndExposesRestoreFailureAsSecondary() => FrameTest.Run(async () =>
+    [Fact] public Task FailedEffectsRestorePresentationAndStillCommit() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui); var restore = new RestoringTransition();
         var page = new CounterView { Transition = restore }; ui.Register(() => page); await stack.PushAsync<CounterView>();
         var primary = new IOException("next enter"); var secondary = new Exception("restore"); restore.RestoreFailure = secondary;
         ui.Register(() => new ArgumentView { Transition = new FailureTransition(primary) });
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<ArgumentView>("next")));
-        Assert.True(restore.Restored); Assert.False(restore.FadedOut); Assert.Contains(secondary, UIFailure.GetSecondaryExceptions(primary));
-        Assert.Same(page, stack.Current); Assert.True(page.IsActive);
+        restore.Restored = false;
+        var next = await stack.PushAsync<ArgumentView>("next");
+        Assert.True(restore.Restored);
+        Assert.False(restore.FadedOut);
+        Assert.Equal(new[] { primary, secondary }, ((TestHost)ui.Log).Errors);
+        Assert.Same(next, stack.Current);
+        Assert.False(page.IsActive);
     });
 
     [Fact] public Task FailedTargetRestoreStillAttemptsSourceRestore() => FrameTest.Run(async () =>
@@ -212,9 +228,13 @@ public class LifecycleTests
         targetTransition.PlayFailure = primary;
         var target = new CounterView { Transition = targetTransition };
         await tabs.BindAsync("Source", source); await tabs.BindAsync("Target", target); await tabs.SwitchAsync("Source");
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => tabs.SwitchAsync("Target")));
-        Assert.True(sourceTransition.Restored); Assert.True(targetTransition.Restored); Assert.Same(source, tabs.Current); Assert.True(source.IsInteractive);
-        Assert.Contains(targetTransition.RestoreFailure, UIFailure.GetSecondaryExceptions(primary));
+        sourceTransition.Restored = false;
+        await tabs.SwitchAsync("Target");
+        Assert.True(sourceTransition.Restored);
+        Assert.True(targetTransition.Restored);
+        Assert.Same(target, tabs.Current);
+        Assert.True(target.IsInteractive);
+        Assert.Equal(new[] { primary, targetTransition.RestoreFailure }, ((TestHost)ui.Log).Errors);
     });
 
     [Fact] public Task ReadOnlyLifecycleCannotCompleteDialogResult() => FrameTest.Run(async () =>
@@ -233,6 +253,57 @@ public class LifecycleTests
         dialog.Complete(false);
         await modals.CloseAsync(dialog);
     });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkerCleanupReturnsToHostBeforeTheNextLifecycleCallback(bool fail)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var host = new ManualHost();
+            await using var ui = new UIContext(host, new TestHost(), host);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var node = new DelayedCleanup(gate.Task);
+            var lifecycle = new RecordingLifecycle();
+            node.AddLifecycle(lifecycle);
+            await node.AttachAsync(ui.Root, "Details");
+            var closing = node.DisposeAsync().AsTask();
+            var failure = new IOException("cleanup");
+            var worker = new Thread(() =>
+            {
+                if (fail) gate.SetException(failure);
+                else gate.SetResult();
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.DoesNotContain("dispose", lifecycle.Events);
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                host.Pump();
+                return closing.IsCompleted;
+            }, TimeSpan.FromSeconds(3)));
+            if (fail)
+            {
+                Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => closing));
+                Assert.Same(failure, Assert.Single(host.Errors));
+            }
+            else
+            {
+                await closing;
+                Assert.Empty(host.Errors);
+            }
+            Assert.Equal(1, lifecycle.Events.Count(step => step == "dispose"));
+            Assert.Equal(NodeState.Disposed, node.State);
+            Assert.Empty(ui.Root.Children);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
 
     [Fact] public Task DisposalCancellationSharesTheAlreadyPublishedTask() => FrameTest.Run(async () =>
     {

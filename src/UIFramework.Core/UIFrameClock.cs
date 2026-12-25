@@ -14,7 +14,6 @@ public sealed class UIFrameClock
     private readonly List<Action> _background = new();
     private bool _running;
     internal event Action<float>? Frame;
-    internal event Action<UIFrameClock>? Warmup;
 
     public TimeSpan PrewarmBudget
     {
@@ -96,7 +95,6 @@ public sealed class UIFrameClock
         }
         finally { _background.Clear(); }
         _elapsed = null;
-        Warmup?.Invoke(this);
     }
 
     internal bool HasTime()

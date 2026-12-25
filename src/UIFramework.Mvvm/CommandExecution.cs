@@ -26,13 +26,16 @@ internal sealed class CommandExecution : IDisposable
             return false;
         }
     }
-    internal void Start(Func<Task> action) => _completion.SetResult(Run(action));
-    private async Task Run(Func<Task> action)
+    internal void Start(Func<Task> action)
     {
-        var previous = Current.Value; Current.Value = this;
-        try { await action(); }
-        finally { Current.Value = previous; Dispose(); }
+        var previous = Current.Value;
+        Current.Value = this;
+        Task result;
+        try { result = action(); }
+        finally { Current.Value = previous; }
+        _completion.SetResult(result);
     }
+
     internal void Cancel() { if (!Completion.IsCompleted) _cancellation.Cancel(); }
     public void Dispose() { _nodeLifetime.Dispose(); _cancellation.Dispose(); }
 }

@@ -114,8 +114,9 @@ public partial class DemoApp
                 library!.AddAnimation("enter", animation); library.AddAnimation("exit", animation);
                 player.AddAnimationLibrary("", library);
             }
+            bool restored = false;
             node = new UINode { Transition = timeline
-                ? EngineUI.Transitions.Animation("AnimationPlayer", "enter", "exit", _ => throw new Exception("Destroyed timeline must not be restored."))
+                ? EngineUI.Transitions.Animation("AnimationPlayer", "enter", "exit", _ => restored = true)
                 : EngineUI.Transitions.Fade(.5) };
             await tabs.BindAsync("Page", node, page);
             lifetime = tabs.BindLifetime(scene);
@@ -125,7 +126,7 @@ public partial class DemoApp
             Check(node.IsTransitioning, "the scene must be destroyed during playback");
             scene.Free();
             await ExpectCancellationAsync(pending); await lifetime.Completion;
-            pass(tabs.State == NodeState.Disposed && node.State == NodeState.Disposed,
+            pass(!restored && tabs.State == NodeState.Disposed && node.State == NodeState.Disposed,
                 timeline ? "timeline destruction cancels playback and releases subtree" : "fade destruction cancels playback and releases subtree");
             await context.DisposeAsync();
         }

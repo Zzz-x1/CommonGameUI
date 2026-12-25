@@ -6,9 +6,13 @@ Projects do not construct, enable or dispose a Runtime. Core invokes the module 
 
 ## Generated binding members
 
-`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. Commands and two-way input stay disabled during entry.
+`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. The window rejects new commands and two-way writes during entry and in-place updates.
 
-Update Core, MVVM, the Weaver and the generator together and rebuild the affected assemblies. Each assembly calling `ArgsSource()` for a struct needs the generator. The generated source and extension are internal to that assembly, so multiple features can share one argument type. The assembly defining just the struct needs no MVVM reference.
+The assembly declaring an argument struct generates its `ArgsSource()` extension. To migrate a shared `PriceArgs` in a library named `Contracts`, follow these steps.
+
+1. Update Core, MVVM, the Weaver and the generator together. To bind the arguments, reference MVVM in `Contracts`, enable the generator there and add `[ViewModel]` to the non-generic `PriceArgs` struct. Keep plain arguments unchanged if you only read them through `Parameters` or `OnSetArgs`.
+2. Build `Contracts` first. The generated `PriceArgsSource` and `ArgsSource()` extension share the argument type’s namespace. Make the type and all containing types public to use the source across assemblies. Effectively internal types get internal sources. Private and file-local types get no source.
+3. Reference `Contracts` from each window project, import the argument type’s namespace and rebuild. Calling the shared extension alone requires no generator in the consumer. Keep it enabled for local `Bind` properties, VM sources or adapters.
 
 `Binder.Apply(target, source1, …, handler, timing)` accepts one to three `PropertyRef<TOwner, TValue>` inputs. The handler receives the target followed by typed values. The default is `EndOfFrame`. Use `Immediate` for synchronous updates. Dispose the returned handle to disconnect early. `Binder.Command(target, command, parameter)` uses an `ICommandTarget` and a generated `CommandRef<TVm>`. Engine extensions `Text`, `Visible` and `Value` forward to Apply. See [typed price display](../manual/mvvm.md).
 
@@ -36,7 +40,9 @@ Engine frame observers call `ObserveTasks`, which rethrows completed failures un
 
 When a command awaits Runtime disposal, bindings end first and its VM remains alive until the command returns. External `DisposeAsync` awaits complete release; `IsDisposed` indicates that complete phase has ended.
 
-Unity and Godot advance bindings automatically. A custom host attaches each runtime to a `MvvmFrameDriver` using `Attach(runtime)` and calls `Tick()` once at its UI frame boundary. A headless test can call `runtime.FlushBindings()` to present pending properties. Delayed conversion and display errors propagate from the frame call after the remaining bindings run.
+Asynchronous VM disposal can finish on a worker. The framework releases assets and cleans up the remaining VMs in the binding scope on the owning UI thread. The runtime processes subsequent scopes on that thread, and Core continues node cleanup there too. If the first step fails, required cleanup continues and preserves the original exception and any later errors.
+
+Unity and Godot advance bindings automatically. [Custom hosts](../integrations/custom-engine.md#deliver-asynchronous-results) construct each `MvvmRuntime` on the UI thread, attach it to a `MvvmFrameDriver` with `Attach(runtime)`, and call `Tick()` once per UI frame. Keep processing callbacks from that host and calling `Tick()` on the same thread while waiting for commands or cleanup, including during shutdown. A headless test can call `runtime.FlushBindings()` to present pending properties. Delayed conversion and display errors propagate from the frame call after the remaining bindings run.
 
 ## Context and Node
 
@@ -110,7 +116,7 @@ IDisposable BindTwoWay<T1, T2, T3, TEdit>(this IUINode node, string path1, strin
 
 | Attribute | Purpose |
 |---|---|
-| `[ViewModel]` | Explicitly selects a class for weaving |
+| `[ViewModel]` | Selects a class VM for weaving. A non-generic argument struct gets a read-only window source. Nested class VMs keep their notifications and writable members |
 | `[FieldNotify]` | Notifies when the value changes, even if the setter throws after writing. The original error propagates |
 | `[FieldNotify(nameof(Gold))]` | Computed dependencies, including transitive dependencies |
 | `[Command(CanExecute = nameof(CanBuy))]` | Command with a public bool guard marked with `[FieldNotify]` |

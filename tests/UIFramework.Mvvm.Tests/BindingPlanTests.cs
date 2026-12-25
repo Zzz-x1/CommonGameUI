@@ -104,7 +104,7 @@ public sealed class BindingPlanTests
     private static async Task<UINode> Row(UIContext ui, int index, Product model)
     {
         var row = new UINode();
-        await row.AttachAsync(ui.Root, "Row" + index);
+        await row.AttachAsync(ui.Root, "Row" + index, initiallyVisible: true);
         row.SetViewModel("Item", model);
         return row;
     }

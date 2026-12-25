@@ -5,9 +5,10 @@ namespace UIFramework.Mvvm.Tests;
 
 public sealed partial class BindingPauseTests
 {
-    private class WarmInputTab : TabView
+    private sealed class InputTab : TabView
     {
-        internal readonly PlayerVm Player = new() { Gold = 123 };
+        internal readonly PlayerVm Player = new();
+        internal readonly TaskCompletionSource<int> Data = new();
         internal int InitialGold => Target.Value;
         private readonly Target Target = new();
         private readonly Target Draft = new() { Value = 77 };
@@ -18,16 +19,20 @@ public sealed partial class BindingPauseTests
             this.Bind("Player.Gold", Target, BindingMode.OneTime);
             this.Bind("Player.Amount", Draft, BindingMode.OneWayToViewModel);
         }
+
+        protected override void OnOpen()
+        {
+            Prepare(_ => Data.Task, gold => Player.Gold = gold);
+        }
     }
 
-    private sealed class WarmTestShop : WindowView
+    private sealed class TestShop : WindowView
     {
         internal EmbeddedTabs Tabs = null!;
         protected override void OnCreate()
         {
             Tabs = BindTabs("Body", "Home");
-            Tabs.BindView<WarmInputTab>("Offers");
-            Tabs.Prewarm("Offers");
+            Tabs.BindView<InputTab>("Offers");
         }
     }
 
@@ -60,7 +65,7 @@ public sealed partial class BindingPauseTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task PrewarmedTabSynchronizesEachDirectionOnceOnFirstDisplay(bool reopen)
+    public async Task LazyTabSynchronizesEachDirectionOnceOnFirstDisplay(bool reopen)
     {
         var host = new ManualHost();
         var loader = new TypedSourceTests.Loader();
@@ -68,14 +73,13 @@ public sealed partial class BindingPauseTests
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(1);
         var panel = new PanelContainerNode();
         await panel.AttachAsync(ui.Root, "Shop");
-        var shop = new WarmTestShop();
-        var definition = new Window<WarmTestShop>("Shop", () => shop, cacheMode: NodeCacheMode.KeepAlive);
+        var shop = new TestShop();
+        var definition = new Window<TestShop>("Shop", () => shop, cacheMode: NodeCacheMode.KeepAlive);
         var open = panel.OpenAsync(definition);
         host.Tick();
         var window = open.GetResult();
         host.Tick();
-        var offer = (WarmInputTab)shop.Tabs.GetChild("Offers");
-        Assert.Equal((0, 0), (offer.InitialGold, offer.Player.Amount));
+        Assert.Single(shop.Tabs.Children);
         if (reopen)
         {
             var close = panel.CloseAsync(window);
@@ -83,13 +87,19 @@ public sealed partial class BindingPauseTests
             close.GetResult();
             var again = panel.OpenAsync(definition);
             host.Tick();
-            again.GetResult();
+            Assert.Same(shop, again.GetResult().View);
             host.Tick();
+            Assert.Single(shop.Tabs.Children);
         }
         var select = shop.Tabs.SwitchAsync("Offers");
         host.Tick();
+        var offer = Assert.IsType<InputTab>(shop.Tabs.GetChild("Offers"));
+        ui.GetMvvm().FlushBindings();
+        Assert.False(select.IsCompleted);
+        Assert.Equal((0, 0), (offer.InitialGold, offer.Player.Amount));
+        offer.Data.SetResult(123);
+        host.Tick();
         select.GetResult();
-        Assert.Same(offer, shop.Tabs.GetChild("Offers"));
         Assert.Equal((123, 77), (offer.InitialGold, offer.Player.Amount));
         offer.Player.Amount = 58;
         offer.Player.Gold = 999;
@@ -99,6 +109,7 @@ public sealed partial class BindingPauseTests
         var showAgain = shop.Tabs.SwitchAsync("Offers");
         host.Tick();
         showAgain.GetResult();
+        Assert.Same(offer, shop.Tabs.GetChild("Offers"));
         Assert.Equal((123, 58), (offer.InitialGold, offer.Player.Amount));
     }
 }

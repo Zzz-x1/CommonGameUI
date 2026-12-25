@@ -65,7 +65,9 @@ Captures the current Panel/Stack/Modal opening and waits for closure including c
 
 ## UINode / `UINode<TArgs>`
 
-Ordinary nodes start hidden. Context is unavailable before attach. Framework controls state properties; null Transition inherits. AddLifecycle registers before attach or during initialization before handlers start; a collection item factory's configure callback is the latter. Registering after handlers start fails. RemoveLifecycle can unsubscribe while idle and Ready, but initialized behaviors still receive disposal. Attach does not reparent.
+Ordinary nodes start hidden. To show one on attachment, pass `initiallyVisible: true` to `AttachAsync`. Whether its controls can accept new actions also depends on activity, input locks and modal ownership. See [IsInteractive](../manual/input-and-focus.md).
+
+Context is unavailable before attach. Framework controls state properties; null Transition inherits. AddLifecycle registers before attach or during initialization before handlers start; a collection item factory's configure callback is the latter. Registering after handlers start fails. RemoveLifecycle can unsubscribe while idle and Ready, but initialized behaviors still receive disposal. Attach does not reparent.
 
 ```csharp
 Guid Id { get; }
@@ -188,7 +190,11 @@ Use one navigation style per stack. `PopAsync()` operates on typed openings. For
 
 ### `EmbeddedTabs`
 
+Call `BindView` in the parent’s `OnCreate` to register a factory for an existing child. Initial selection or the first switch request creates the View. See the [Tab guide](../manual/tabs.md).
+
 ```csharp
+string? CurrentName { get; }
+void BindView<TView>(string name) where TView : TabView, new()
 UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 ```
@@ -244,7 +250,7 @@ Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken =
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 
-`CloseCurrentAsync` closes and disposes the top modal, restoring input and focus to the lower modal. Closing the last modal leaves the container empty. An empty container throws `InvalidOperationException`. Transition, cancellation, result waiting and cleanup follow the same behavior as `CloseAsync`.
+`CloseCurrentAsync` closes and disposes the top modal in this container. If it owned input, the lower modal regains input and focus. An input owner in another container keeps input and focus. Closing the last modal leaves the container empty. An empty container throws `InvalidOperationException`. Transition, cancellation, result waiting and cleanup follow the same behavior as `CloseAsync`.
 
 ### `DialogNode<TResult>`
 
@@ -291,11 +297,11 @@ ValueTask DisposeAsync(UINode node)
 
 Select is synchronous/read-only; Create produces a run and Restore always executes after a run is successfully created. Progress is monotonic 0..1. UIResourceLease.Dispose releases ownership synchronously. Secondary failures do not wrap the primary. ConsoleUILog.Exception(Exception exception, string context) provides basic console logging.
 
-For typed windows and embedded tabs, each direction of a `Pair` accepts one effect or a `Group`. Each group segment accepts one effect. Invalid nesting throws `ArgumentException` at construction or when a `Select` branch returns an invalid combination.
+For typed windows and embedded tabs, each direction of a `Pair` accepts one effect or a `Group`. Each group segment accepts one effect. Invalid nesting throws `ArgumentException` at construction. If a `Select` branch returns an invalid combination at runtime, the framework logs the original exception and skips that branch.
 
 Selectors on a window or a direction of a pair run once after the window applies preparation results and before it refreshes incoming bindings. Selecting `None` skips animation preparation. Segment selectors can read controls after layout. `Source` and `Target` describe the actual pages. A configured `shared` segment runs even if one endpoint is absent. Supply project data with `WithArgs(in TArgs args)`. See the [transition guide](../manual/transitions.md).
 
-For both typed windows and registered nodes, the `play` callback of `Transitions.Async` receives the group’s playback cancellation signal through `context.CancellationToken`.
+For both typed windows and registered nodes, the `play` callback of `Transitions.Async` receives the group’s playback cancellation signal through `context.CancellationToken`. A failed effect leaves that signal unchanged. The framework reports effect errors through `IUILog.Exception` and commits the window when its requirements are met.
 
 For typed windows and registered nodes, a request override wins over the View’s `Transition`, then the direct container’s `DefaultTransition`, then `ui.DefaultTransition`. An explicit `Transitions.None` stops inheritance. Use `Transitions.None.Create(context)` when a run is required. The public `InstantTransition` type supports type checks. Its constructor is internal. Read `node.TransitionState?.Progress ?? 0`. The current phase is available through `state.Context.Phase` while `state.IsRunning`.
 

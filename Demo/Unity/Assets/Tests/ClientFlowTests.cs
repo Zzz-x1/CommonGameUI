@@ -85,6 +85,10 @@ namespace StarCourt.UnityDemo.Tests
             var right = await second;
             var a = left.View;
             var b = right.View;
+            Assert.That(a.GetControl<Text>("Panel/Title").text, Is.EqualTo("装备对比 · 1"));
+            Assert.That(b.GetControl<Text>("Panel/Title").text, Is.EqualTo("装备对比 · 2"));
+            Assert.That(a.GetControl<Text>("Panel/Text").text, Is.EqualTo(ClientStore.Items[0] + "\n\n攻击 +80"));
+            Assert.That(b.GetControl<Text>("Panel/Text").text, Is.EqualTo(ClientStore.Items[1] + "\n\n攻击 +95"));
             var offset = b.GetControl<RectTransform>("Panel").anchoredPosition -
                 a.GetControl<RectTransform>("Panel").anchoredPosition;
             Assert.That(offset.x, Is.EqualTo(370).Within(.01f));
@@ -285,42 +289,55 @@ namespace StarCourt.UnityDemo.Tests
             }
 
             int samples = 0;
-            IUITransition Enter(int id, string expected)
+            string sampledText = null;
+            bool visible = false, locked = false;
+            IUITransition Enter(int id)
             {
                 return Transitions.Async(context =>
                 {
                     var view = (Catalog)context.Node;
-                    var card = Card(view, "Cards", id);
+                    var list = view.GetControl<ListView>("Cards");
+                    if (!list.TryGetItemView(id, out var row))
+                        return Task.CompletedTask;
+                    var card = row.GetRoot().GetComponent<Button>();
                     var title = card.transform.Find("Text").GetComponent<Text>();
-                    Assert.That(title.isActiveAndEnabled, Is.True);
-                    Assert.That(title.text, Is.EqualTo(expected));
-                    Assert.That(title.rectTransform.rect.width, Is.GreaterThan(0));
-                    Assert.That(view.IsInteractive || card.IsInteractable(), Is.False);
+                    sampledText = title.text;
+                    visible = title.isActiveAndEnabled && title.rectTransform.rect.width > 0;
+                    locked = !view.IsInteractive && !card.IsInteractable();
                     ExecuteEvents.Execute(card.gameObject, new BaseEventData(EventSystem.current), ExecuteEvents.submitHandler);
-                    Assert.That(clicks, Is.Zero);
                     samples++;
                     return Task.CompletedTask;
                 });
             }
 
+            void CheckSample(int count, string expected)
+            {
+                Assert.That(samples, Is.EqualTo(count));
+                Assert.That(sampledText, Is.EqualTo(expected));
+                Assert.That(visible, Is.True);
+                Assert.That(locked, Is.True);
+                Assert.That(clicks, Is.Zero);
+            }
+
             var initial = new ClientInventoryVm();
             initial.Items.Add(new ClientInventoryItemVm { Id = 1, Text = "Shield", Open = Select });
             initial.Items.Add(new ClientInventoryItemVm { Id = 2, Text = "Boots", Open = Select });
-            var first = await panels.OpenAsync(definition, initial, transition: Enter(1, "Shield"));
+            var first = await panels.OpenAsync(definition, initial, transition: Enter(1));
             var catalog = first.View;
-            Assert.That(samples, Is.EqualTo(1));
+            CheckSample(1, "Shield");
             await panels.CloseAsync(first, transition: Transitions.None);
             var gate = new TaskCompletionSource<int>();
             catalog.Pending = gate.Task;
             var next = new ClientInventoryVm();
-            var reopen = panels.OpenAsync(definition, next, transition: Enter(3, "Sword"));
+            var reopen = panels.OpenAsync(definition, next, transition: Enter(3));
             await Frame();
-            Assert.That(samples, Is.EqualTo(1));
+            bool waitedForPreparation = samples == 1;
             next.Items.Add(new ClientInventoryItemVm { Id = 3, Text = "Sword", Open = Select });
             gate.SetResult(0);
             var second = await reopen;
+            Assert.IsTrue(waitedForPreparation, "Entry started before async preparation completed.");
             Assert.That(second.View, Is.SameAs(catalog));
-            Assert.That(samples, Is.EqualTo(2));
+            CheckSample(2, "Sword");
             var button = Card(catalog, "Cards", 3);
             Assert.That(button.transform.parent.GetComponentsInChildren<Button>().Length, Is.EqualTo(1));
             Assert.That(button.IsInteractable(), Is.True);

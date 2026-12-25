@@ -49,6 +49,16 @@ public sealed class PageActionTests
         }
     }
 
+    private sealed class Confirm : Dialog<bool>
+    {
+        internal readonly Button Yes = new();
+
+        protected override void OnCreate()
+        {
+            BindClick(Yes, () => Complete(true), protect: this);
+        }
+    }
+
     private sealed class Waiting : WindowView
     {
         internal UIOperation Other = null!;
@@ -79,6 +89,37 @@ public sealed class PageActionTests
         var open = panel.OpenAsync(page);
         host.Tick();
         return open.GetResult().View;
+    }
+
+    [Fact]
+    public async Task ParentCallbackRestoresNativeRouteToNestedDialog()
+    {
+        await using var ui = await Create();
+        var parent = Open();
+        var modal = new ModalContainerNode();
+        var mount = new MemoryElement();
+        await modal.AttachAsync(parent, "Confirmations", mount);
+        parent.Save.Click();
+        var answer = modal.ShowDialogAsync(new Window<Confirm, ValueTuple, bool>("Confirm"));
+        host.Tick();
+        var child = Assert.IsType<Confirm>(modal.Current);
+        Assert.Same(child, ui.InputOwner);
+        Assert.False(child.IsInteractive);
+        var display = Assert.IsType<MemoryElement>(child.Element);
+        Assert.False(display.Interactive);
+        child.Yes.Click();
+        Assert.False(answer.IsCompleted);
+
+        parent.Request.SetResult(true);
+        host.Tick();
+        Assert.False(parent.IsInteractive);
+        Assert.True(child.IsInteractive);
+        Assert.True(Assert.IsType<MemoryElement>(parent.Element).Interactive);
+        Assert.True(mount.Interactive);
+        Assert.True(display.Interactive);
+        child.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
     }
 
     [Fact]

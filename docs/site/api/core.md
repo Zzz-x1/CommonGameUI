@@ -65,7 +65,9 @@ static Task WaitForCloseAsync(this IUINode node, CancellationToken cancellationT
 
 ## UINode / `UINode<TArgs>`
 
-普通节点初始隐藏；Context 在未挂载时不可取。状态属性由框架维护；Transition=null 表示继承。AddLifecycle 可在挂载前或初始化期间、处理器开始初始化前注册，集合条目工厂的配置回调属于后者；处理器开始初始化后注册直接报错。RemoveLifecycle 可在静止的 Ready 状态取消后续通知，但已初始化行为仍在销毁时清理。Attach 不支持重挂载。
+普通节点初始隐藏。要让普通节点从挂载起就显示，请在 `AttachAsync` 中传入 `initiallyVisible: true`。控件能否接受新操作还取决于激活状态、输入锁和模态输入范围，见 [IsInteractive](../manual/input-and-focus.md)。
+
+Context 在未挂载时不可取。状态属性由框架维护；Transition=null 表示继承。AddLifecycle 可在挂载前或初始化期间、处理器开始初始化前注册，集合条目工厂的配置回调属于后者；处理器开始初始化后注册直接报错。RemoveLifecycle 可在静止的 Ready 状态取消后续通知，但已初始化行为仍在销毁时清理。Attach 不支持重挂载。
 
 ```csharp
 Guid Id { get; }
@@ -188,7 +190,11 @@ Task PopToAsync(IUINode owner, bool playAnimation = true, CancellationToken canc
 
 ### `EmbeddedTabs`
 
+在父页 `OnCreate` 中用 `BindView` 为已有子节点登记工厂。初选或首次请求切换到该页时才创建 View。见 [Tab 指南](../manual/tabs.md)。
+
 ```csharp
+string? CurrentName { get; }
+void BindView<TView>(string name) where TView : TabView, new()
 UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 ```
@@ -244,7 +250,7 @@ Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken =
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 
-`CloseCurrentAsync` 关闭并销毁当前顶层，恢复下层的输入与焦点；最后一层关闭后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
+`CloseCurrentAsync` 关闭并销毁本容器的栈顶弹窗。若它持有输入，下层弹窗恢复输入与焦点。其他容器持有的输入与焦点不变。关闭最后一层后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
 
 ### `DialogNode<TResult>`
 
@@ -291,11 +297,11 @@ ValueTask DisposeAsync(UINode node)
 
 Select 同步只读；每次 Create 产生执行对象，成功创建执行对象后，Restore 总会执行。进度单调 0..1。UIResourceLease.Dispose 同步归还持有；附加失败不包装主异常。ConsoleUILog.Exception(Exception exception, string context) 可用作基础控制台日志。
 
-强类型窗口和内嵌 Tab 的 `Pair` 每个方向接受单个效果或 `Group`。组内每段只接受单个效果。非法嵌套在构造时抛出 `ArgumentException`，通过 `Select` 动态返回时在解析该分支时抛出。
+强类型窗口和内嵌 Tab 的 `Pair` 每个方向接受单个效果或 `Group`。组内每段只接受单个效果。静态构造时非法嵌套会抛出 `ArgumentException`。若 `Select` 在播放时返回非法组合，框架记录原异常，仅跳过相应分支。
 
 窗口及配对方向的选择器在应用准备结果后、刷新入场绑定前各执行一次，选择 `None` 直接走无动画流程。组内选择器可在布局就绪后读取控件。`Source` 和 `Target` 表示实际参与的页面，缺少一端时仍执行已配置的 `shared`。用 `WithArgs(in TArgs args)` 提供业务数据。见[转场指南](../manual/transitions.md)。
 
-`Transitions.Async` 的 `play` 通过 `context.CancellationToken` 接收本组播放的取消信号，适用于强类型窗口和注册式节点。
+`Transitions.Async` 的 `play` 通过 `context.CancellationToken` 接收本组播放的取消信号，适用于强类型窗口和注册式节点。单个效果失败不会取消该信号。框架通过 `IUILog.Exception` 报告效果异常，窗口按正常条件提交。
 
 强类型和注册式按同一顺序选择转场。依次取本次请求、View 的 `Transition`、直接容器的 `DefaultTransition`、`ui.DefaultTransition`。显式 `Transitions.None` 停止继承。需要运行对象时使用 `Transitions.None.Create(context)`。`InstantTransition` 仍可用于类型判断，构造函数仅供框架内部使用。进度用 `node.TransitionState?.Progress ?? 0`。仅在 `state.IsRunning` 时从 `state.Context.Phase` 读取当前阶段。
 

@@ -78,7 +78,11 @@ namespace StarCourt.UnityDemo.Tests
             view.Node.TransitionChanged -= Cancelling;
             Assert.That(view.Tabs.Current, Is.Null); Assert.That(view.Director.playableGraph.IsValid(), Is.False);
             Assert.That(view.Rect.Find("Hero").GetComponent<CanvasGroup>().alpha, Is.EqualTo(1));
-            await view.Tabs.SwitchAsync("Lobby"); Assert.That(view.Node.IsInteractive, Is.True);
+            var logged = _log.Errors.Count;
+            await view.Tabs.SwitchAsync("Lobby");
+            Assert.That(view.Node.IsInteractive, Is.True);
+            Assert.That(view.Node.TransitionState.Stage, Is.EqualTo(TransitionStage.Completed));
+            Assert.That(_log.Errors.Count, Is.EqualTo(logged));
         }
         [UnityTest] public IEnumerator TimelineExternalStopCommitsSelectedTab() => Await(StopTimeline());
         private async Task StopTimeline()
@@ -99,24 +103,55 @@ namespace StarCourt.UnityDemo.Tests
         {
             var view = await TimelineTab();
             var original = new System.IO.IOException("Timeline observer identity");
-            void Failure(TransitionState state) { if (state.Stage == TransitionStage.Playing && state.Progress > .1) throw original; }
+            void Failure(TransitionState state)
+            {
+                if (state.Stage == TransitionStage.Playing && state.Progress > .1) throw original;
+            }
             view.Node.TransitionChanged += Failure;
-            try { await view.Tabs.SwitchAsync("Lobby"); Assert.Fail("Expected observer failure."); }
-            catch (System.IO.IOException error) { Assert.That(error, Is.SameAs(original)); }
+            await view.Tabs.SwitchAsync("Lobby");
             view.Node.TransitionChanged -= Failure;
-            Assert.That(view.Tabs.CurrentName, Is.Null);
+            CollectionAssert.AreEqual(new[] { original }, _log.Errors);
+            Assert.That(view.Tabs.CurrentName, Is.EqualTo("Lobby"));
+            Assert.That(view.Node.IsInteractive, Is.True);
             Assert.That(view.Director.playableGraph.IsValid(), Is.False);
+            Assert.That(view.Rect.Find("Hero").GetComponent<CanvasGroup>().alpha, Is.EqualTo(1));
+            await view.Tabs.HideAsync(false);
             await view.Tabs.SwitchAsync("Lobby");
             Assert.That(view.Node.IsInteractive, Is.True);
+            Assert.That(view.Node.TransitionState.Stage, Is.EqualTo(TransitionStage.Completed));
+            CollectionAssert.AreEqual(new[] { original }, _log.Errors);
         }
-        [UnityTest] public IEnumerator TimelineRejectsInvalidDirectorConfiguration() => Await(TimelineInvalid());
+
+        [UnityTest]
+        public IEnumerator TimelineRejectsInvalidDirectorConfiguration()
+        {
+            return Await(TimelineInvalid());
+        }
+
         private async Task TimelineInvalid()
         {
-            var view = await TimelineTab(); view.Director.playOnAwake = true;
-            try { await view.Tabs.SwitchAsync("Lobby"); Assert.Fail("Expected invalid Play On Awake."); } catch (InvalidOperationException error) { Assert.That(error.Message, Does.Contain("Play On Awake")); }
-            view.Director.playOnAwake = false; var asset = view.Director.playableAsset; view.Director.playableAsset = null;
-            try { await view.Tabs.SwitchAsync("Lobby"); Assert.Fail("Expected missing asset."); } catch (InvalidOperationException error) { Assert.That(error.Message, Does.Contain("asset")); }
-            view.Director.playableAsset = asset; await view.Tabs.SwitchAsync("Lobby"); Assert.That(view.Node.IsInteractive, Is.True);
+            var view = await TimelineTab();
+            view.Director.playOnAwake = true;
+            await view.Tabs.SwitchAsync("Lobby");
+            Assert.That(_log.Errors.Single(), Is.TypeOf<InvalidOperationException>());
+            Assert.That(_log.Errors.Single().Message, Does.Contain("Play On Awake"));
+            Assert.That(view.Tabs.Current, Is.SameAs(view.Node));
+            Assert.That(view.Node.IsInteractive, Is.True);
+            view.Director.playOnAwake = false;
+            await view.Tabs.HideAsync(false);
+            var asset = view.Director.playableAsset;
+            view.Director.playableAsset = null;
+            await view.Tabs.SwitchAsync("Lobby");
+            Assert.That(_log.Errors.Count, Is.EqualTo(2));
+            Assert.That(_log.Errors[1], Is.TypeOf<InvalidOperationException>());
+            Assert.That(_log.Errors[1].Message, Does.Contain("asset"));
+            Assert.That(view.Node.IsInteractive, Is.True);
+            await view.Tabs.HideAsync(false);
+            view.Director.playableAsset = asset;
+            await view.Tabs.SwitchAsync("Lobby");
+            Assert.That(view.Node.TransitionState.Stage, Is.EqualTo(TransitionStage.Completed));
+            Assert.That(view.Node.IsInteractive, Is.True);
+            Assert.That(_log.Errors.Count, Is.EqualTo(2));
         }
         [UnityTest] public IEnumerator TimelineBoundDestructionCancelsWithoutWritingDeadControls() => Await(TimelineDestruction());
         private async Task TimelineDestruction()

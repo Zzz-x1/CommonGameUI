@@ -2,6 +2,12 @@
 
 Esc handles the top modal, then comparison windows, page history and finally quit confirmation.
 
+## Check whether a control can accept new input
+
+For custom key handlers, check `IsInteractive` on the node that owns the control. `BindClick`, MVVM commands and two-way writes check it automatically. A hidden, entering or closing node rejects new actions, as does a node with an input lock on itself or an ancestor. Hiding one comparison card leaves the other clickable. If the second card also requests a close, it stops accepting input when the kernel starts closing it. Canceling one request leaves any other input locks in place.
+
+When a shop opens a purchase dialog, the shop can remain active while its `IsInteractive` is `false`. Only the dialog identified by `UIContext.InputOwner` and its descendants can accept new actions. Escape and backdrop clicks reach only that dialog while it is interactive. Other containers can still [close their dialogs programmatically](modals-and-dialogs.md#closing-a-dialog-after-it-loses-input).
+
 ## Typed window buttons
 
 Bind once in `OnCreate`. Use `BindClick("Sort", Sort)` for a synchronous action and `BindClick("Close", CloseSelfAsync)` for a direct `UIOperation`. A method returning `Task` can await business work and then await its own close. The close completes independently of the callback.
@@ -37,7 +43,7 @@ The following navigation example uses registered windows.
 
 ## Usage
 
-This return policy belongs to the project. Containers own their input locks; the shell gates external buttons and global keys.
+The project sets the return order. The shell gates external buttons and global keys.
 
 ```csharp
 async Task BackAsync()
@@ -66,7 +72,6 @@ When a Stack page takes focus for the first time, it selects its preferred contr
 
 ## Key points
 
-- Submit only when the current layer is interactive; wait during initialization/transitions.
 - Maintain compareWindows and remove closed references. Cancel confirmation through a business answer.
 - If the current Modal hosts a menu history, pop its internal Stack first and close the Modal at the first window. SettingsFlowWindow is shown in [Modal + Stack](modals-and-dialogs.md#one-window-with-multiple-menu-levels-modal--stack).
 - Input gates preserve business Disabled/interactable state; focus restores to valid visible usable controls.

@@ -62,13 +62,17 @@ public class UINode : IUINode
     internal UIResourceLease? ResourceLease { get; set; }
     public NodeState State { get { VerifyAccess(); return field; } private set; }
     public bool IsVisible { get { VerifyAccess(); return _visible && (Parent?.IsVisible ?? true); } }
+    internal bool LocallyVisible => _committedVisible;
     internal bool CommittedVisible => _committedVisible && (Parent?.CommittedVisible ?? true);
     public bool IsActive { get { VerifyAccess(); return CommittedVisible && _interactive && Context.AllowsInput(this) && (Parent?.IsActive ?? true); } }
     internal int ButtonLocks;
+    internal bool LocallyActive => _interactive && _committedVisible;
     internal bool CanActivate => _interactive && CommittedVisible;
-    internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked;
-    internal bool CanAnswer => IsActive && !_inputLocked && Parent?.IsInteractive == true;
-    public bool IsInteractive => IsVisible && IsActive && InputUnlocked && Context.PendingModal == null && (Parent?.IsInteractive ?? true);
+    internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked && Presentation is not { Exiting: true };
+    internal bool CanAnswer => IsActive && Context.InputOwnerNode == this && !_inputLocked && Parent?.CanRouteInput == true;
+    internal bool CanRouteInput => IsVisible && IsActive && InputUnlocked && Context.PendingModal == null && (Parent?.CanRouteInput ?? true);
+    /// <summary>Whether this node's own controls can start a new action.</summary>
+    public bool IsInteractive => CanRouteInput && (Context.InputOwnerNode is not { } owner || UIContext.IsWithin(this, owner));
     public CancellationToken Lifetime { get { VerifyAccess(); return _lifetime.Token; } }
     private int _transitionOrder;
     /// <summary>Higher values draw on top during paired transitions; equal values use the container's default.</summary>
@@ -347,10 +351,19 @@ public class UINode : IUINode
         _visible = _committedVisible = visible; _interactive = interactive; ApplyState();
     }
     internal void StageVisibility(bool visible) { _visible = visible; ApplyState(); }
+    // A native ancestor can rewrite every descendant's input. Reapply child locks
+    // after enabling the parent without disturbing staged visibility.
+    internal void ApplyInput()
+    {
+        Element?.SetInteractive(CanRouteInput);
+        if (this is ModalContainerNode modal) modal.UpdateBackdropInput(updateVisibility: false);
+        foreach (var child in _children) child.ApplyInput();
+    }
+
     internal void ApplyState()
     {
         Element?.SetVisible(IsVisible);
-        Element?.SetInteractive(IsInteractive);
+        Element?.SetInteractive(CanRouteInput);
         OnApplyState();
         foreach (var child in _children) child.ApplyState();
     }
@@ -422,20 +435,23 @@ public class UINode : IUINode
         try
         {
             Exception? first = null;
-            async Task Attempt(Func<Task> action)
+            Action<Exception> failed = ex =>
             {
-                try { await action(); }
-                catch (Exception ex)
-                {
-                    Context.Report(ex, $"Dispose {GetType().Name}/{Name} ({Id})");
-                    if (first == null) first = ex; else UIFailure.AddSecondary(first, ex);
-                }
+                Context.Report(ex, $"Dispose {GetType().Name}/{Name} ({Id})");
+                if (first == null) first = ex; else UIFailure.AddSecondary(first, ex);
+            };
+            UIContext.CleanupTask Attempt(Func<Task> action)
+            {
+                Task task;
+                try { task = action(); }
+                catch (Exception error) { failed(error); task = Task.CompletedTask; }
+                return new UIContext.CleanupTask(Context.Host, task, failed);
             }
             await Attempt(() => { if (this is IDialogResult dialog) dialog.EndSession(); _lifetime.Cancel(); return Task.CompletedTask; });
-            if (_busy != 0 && _idle != null) await _idle.Task;
+            if (_busy != 0 && _idle != null) await new UIContext.CleanupTask(Context.Host, _idle.Task);
             if (this == Context.Root) await Attempt(Context.ShutdownKernelAsync);
             await Attempt(WaitForOperationsAsync);
-            if (_transitionParticipants != 0) await _transitionsIdle!.Task;
+            if (_transitionParticipants != 0) await new UIContext.CleanupTask(Context.Host, _transitionsIdle!.Task);
             await Attempt(() =>
             {
                 SetLocalState(false, false);
@@ -447,13 +463,13 @@ public class UINode : IUINode
                 return Task.CompletedTask;
             });
             foreach (var child in Enumerable.Reverse(_children.ToArray()))
-                await Attempt(async () => await child.DisposeAsync());
+                await Attempt(() => child.DisposeAsync().AsTask());
             foreach (var extension in _initializedExtensions.AsEnumerable().Reverse())
-                await Attempt(async () => await extension.DisposeAsync(this));
+                await Attempt(() => extension.DisposeAsync(this).AsTask());
             await Attempt(OnDisposeAsync);
             foreach (var handler in _initializedHandlers.AsEnumerable().Reverse())
                 await Attempt(() => handler.DisposeAsync(Owner));
-            if (Element != null) await Attempt(async () => await Element.DisposeAsync());
+            if (Element != null) await Attempt(() => Element.DisposeAsync().AsTask());
             await Attempt(() => { ResourceLease?.Dispose(); ResourceLease = null; return Task.CompletedTask; });
             var formerParent = Parent;
             await Attempt(() =>

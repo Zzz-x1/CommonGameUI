@@ -11,6 +11,7 @@ public abstract partial class ContainerNode : UINode
         return Operations.ResumeOnFrame();
     }
 
+    internal ContainerOperations? Queue => _operations;
     internal bool HasPendingOperations => _operations?.IsBusy == true;
     internal void BlockOperations(Exception failure) => Operations.Block(failure);
     internal override Task WaitForOperationsAsync()
@@ -54,7 +55,7 @@ public abstract partial class ContainerNode : UINode
             {
                 await close(session.Node, cancellation);
                 return true;
-            }, ct, null, false);
+            }, ct, null, false, session);
         }, token, false, session, ContainerOperations.Intent.Close);
     }
 
@@ -64,7 +65,8 @@ public abstract partial class ContainerNode : UINode
     }
 
     private protected Task OperateOpeningAsync(string operation, IUINode owner,
-        Func<UINode, CancellationToken, Task<bool>> action, CancellationToken token, ContainerOperations.Intent intent = ContainerOperations.Intent.Other)
+        Func<UINode, CancellationToken, Task<bool>> action, CancellationToken token,
+        ContainerOperations.Intent intent = ContainerOperations.Intent.Other, bool exiting = false)
     {
         VerifyAccess();
         var session = (owner ?? throw new ArgumentNullException(nameof(owner))).Node.Presentation;
@@ -75,7 +77,8 @@ public abstract partial class ContainerNode : UINode
                 throw new InvalidOperationException("The instance does not belong to this container.");
             if (liveReturn && session.Destroyed) throw new OperationCanceledException();
             RequireOpening(session.Node, session);
-            return ExecuteOperationAsync(operation, cancellation => action(session.Node, cancellation), ct, null, false);
+            return ExecuteOperationAsync(operation, cancellation => action(session.Node, cancellation),
+                ct, null, false, exiting ? session : null);
         }, token, false, session, intent);
     }
 
@@ -161,12 +164,28 @@ public abstract partial class ContainerNode : UINode
 
     protected virtual void OnOperationLockChanged(bool locked) { }
     private bool _operationLocked;
+    private PresentationSession? _panelExit;
     private Task? _notification;
-    private void LockOperation(bool locked)
+    private void LockOperation(bool locked, PresentationSession? exiting = null)
     {
         if (_operationLocked == locked) return;
         _operationLocked = locked;
-        try { SetInputLocked(locked); OnOperationLockChanged(locked); }
+        try
+        {
+            // Only the running hide or close protects its opening. A nested
+            // container may also hold an independent lock on the same node.
+            if (locked && this is PanelContainerNode) _panelExit = exiting;
+            if (_panelExit is { } session)
+            {
+                session.Exiting = locked;
+                if (!locked) _panelExit = null;
+                var node = session.Node;
+                if (node.Presentation == session && node.State == NodeState.Ready && node.IsVisible)
+                    Context.Notify(node.ApplyInput, locked ? "Protect panel input" : "Restore panel input");
+            }
+            else SetInputLocked(locked);
+            OnOperationLockChanged(locked);
+        }
         catch (Exception error) { BlockOperations(error); throw; }
     }
     protected override bool InitiallyVisible => true;
@@ -179,7 +198,8 @@ public abstract partial class ContainerNode : UINode
             token, false, intent: ContainerOperations.Intent.Back);
     }
 
-    private async Task<T> ExecuteOperationAsync<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken token, Action? beforeLock, bool allowCached)
+    private async Task<T> ExecuteOperationAsync<T>(string operation, Func<CancellationToken, Task<T>> action,
+        CancellationToken token, Action? beforeLock, bool allowCached, PresentationSession? exiting = null)
     {
         T result = default!;
         await RunAsync(operation, async ct =>
@@ -192,7 +212,7 @@ public abstract partial class ContainerNode : UINode
                 focusedPage = Context.CaptureStackFocusOwner(this, FocusBeforeOperation);
                 beforeLock?.Invoke();
                 if (Context.InputOwnerNode is { } modal) Context.RememberFocus(modal, FocusBeforeOperation);
-                LockOperation(true);
+                LockOperation(true, exiting);
                 await Operations.AwaitPreparation(nextFrame: false);
                 ct.ThrowIfCancellationRequested();
                 try { result = await action(ct); }
@@ -234,7 +254,7 @@ public abstract partial class ContainerNode : UINode
         {
             // Final input was enabled in the shared write phase. Publish state
             // without disabling it again between that write and unlock.
-            ProtectInput(false);
+            if (_panelExit == null) ProtectInput(false);
             ApplyPresentation(exiting);
             ApplyPresentation(entering);
             if (entering != null) entering.HasEntered = true;
@@ -270,9 +290,15 @@ public abstract partial class ContainerNode : UINode
         return pending ?? Task.CompletedTask;
     }
 
-    private protected Task CommitHiddenAsync()
+    private protected async Task CommitHiddenAsync(UINode node, CancellationToken token)
     {
-        return Operations.ReadyToCommit();
+        var lifetime = node.Lifetime;
+        await Operations.StopChildrenAsync(node);
+        lifetime.ThrowIfCancellationRequested();
+        token.ThrowIfCancellationRequested();
+        await Operations.ReadyToCommit(lifetime: lifetime);
+        lifetime.ThrowIfCancellationRequested();
+        token.ThrowIfCancellationRequested();
     }
 
     protected async Task FinishCloseAsync(UINode node, Action notify)
@@ -287,8 +313,13 @@ public abstract partial class ContainerNode : UINode
         await ReleaseClosedAsync(node);
     }
 
-    protected async Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? enter, CancellationToken token, bool playAnimation,
+    protected Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? enter, CancellationToken token, bool playAnimation,
         TransitionDirection direction = TransitionDirection.None, Func<CancellationToken, Task>? accompanyingAnimation = null)
+        => PrepareChangeAsync(exit, enter, token, playAnimation, direction, accompanyingAnimation, null);
+
+    private protected async Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? enter, CancellationToken token,
+        bool playAnimation, TransitionDirection direction, Func<CancellationToken, Task>? accompanyingAnimation, Action? recoverAnimation,
+        IReadOnlyList<PresentationSession>? removed = null)
     {
         var outgoing = exit?.Node.Node;
         var incoming = enter?.Node.Node;
@@ -298,7 +329,13 @@ public abstract partial class ContainerNode : UINode
             outgoing?.Lifetime ?? default, incoming?.Lifetime ?? default);
         try
         {
-            await TransitionFlow.PrepareAsync(this, exit, enter, direction, playAnimation, lifetime.Token, accompanyingAnimation);
+            if (outgoing != null && !ContainerOperations.Departing(outgoing))
+            {
+                await Operations.StopChildrenAsync(outgoing, removed);
+                lifetime.Token.ThrowIfCancellationRequested();
+            }
+            await TransitionFlow.PrepareAsync(this, exit, enter, direction, playAnimation, lifetime,
+                accompanyingAnimation, recoverAnimation);
             lifetime.Token.ThrowIfCancellationRequested();
             await Operations.ReadyToCommit(incoming ?? exit?.Target?.Node, lifetime.Token);
             lifetime.Token.ThrowIfCancellationRequested();
@@ -381,7 +418,7 @@ public partial class PanelContainerNode : ContainerNode
             record.Shown = false;
             CompleteChange(exit, node, exit, null, null);
             return true;
-        }, cancellationToken);
+        }, cancellationToken, exiting: true);
 
     public Task ShowAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default) =>
         OperateOpeningAsync("Show", owner, async (node, ct) =>
@@ -406,8 +443,7 @@ public partial class PanelContainerNode : ContainerNode
             var record = RequireWindow(node);
             if (!record.Shown)
             {
-                await CommitHiddenAsync();
-                ct.ThrowIfCancellationRequested();
+                await CommitHiddenAsync(node, ct);
                 RemoveWindow(node);
                 await ReleaseClosedAsync(node);
                 return;
@@ -500,8 +536,11 @@ public partial class StackContainerNode : ContainerNode
             enter = previous == null ? null : Describe(previous, LifecycleReason.Return, current, previous);
             try
             {
-                // Only the two endpoints own the transition.
-                await PrepareChangeAsync(exit, enter, ct, playAnimation, TransitionDirection.Backward);
+                // Drain child writers for the entire range. Only the two
+                // endpoints own the transition and can interrupt playback.
+                int firstRemoved = target == null ? 0 : _history.IndexOf(target) + 1;
+                var departing = _history.Skip(firstRemoved).Reverse().ToArray();
+                await PrepareChangeAsync(exit, enter, ct, playAnimation, TransitionDirection.Backward, null, null, departing);
                 break;
             }
             catch (OperationCanceledException) when (followTarget && source.Ended && !ct.IsCancellationRequested && !target!.Ended)
@@ -725,6 +764,7 @@ public partial class ModalContainerNode : ContainerNode
         {
             Context.Host.VerifyAccess(); Context.VerifyMutation(); token.ThrowIfCancellationRequested();
             var node = CurrentNode ?? throw new InvalidOperationException("No modal is available to dismiss.");
+            if (Context.InputOwnerNode != node) return false;
             if (_backdropLocked || _dismissPending || !node.IsInteractive) throw new InvalidOperationException("The modal cannot receive a dismiss request now.");
             if (node.DismissRequested == null) return false; // Explicitly non-dismissible business UI.
             _dismissPending = true;
@@ -738,14 +778,17 @@ public partial class ModalContainerNode : ContainerNode
     protected override void OnOperationLockChanged(bool locked)
     {
         _backdropLocked = locked;
-        if (locked != _ownsInputBlock)
+        // Closing a retained modal only locks its own branch.
+        var block = locked && (Context.InputOwnerNode?.Parent == this ||
+            _modals.Count == 0 && Context.InputOwnerNode == null && Context.PendingModal == null);
+        if (block != _ownsInputBlock)
         {
-            _ownsInputBlock = locked;
-            if (locked) Context.BeginModalInputBlock(); else Context.EndModalInputBlock();
+            _ownsInputBlock = block;
+            if (block) Context.BeginModalInputBlock(); else Context.EndModalInputBlock();
         }
         UpdateBackdropInput();
     }
-    private void UpdateBackdropInput()
+    internal void UpdateBackdropInput(bool updateVisibility = true)
     {
         if (Top != null)
         {
@@ -754,21 +797,21 @@ public partial class ModalContainerNode : ContainerNode
             {
                 if (entry.Backdrop == null) continue;
                 if (BackdropMode == ModalBackdropMode.Shared && entry.Instance != current) continue;
-                entry.Backdrop.SetVisible(entry.Instance!.IsVisible);
-                entry.Backdrop.SetInteractive(entry.Instance == current && IsInteractive);
+                if (updateVisibility) entry.Backdrop.SetVisible(entry.Instance!.IsVisible);
+                entry.Backdrop.SetInteractive(entry.Instance == current && CanRouteInput);
             }
             return;
         }
         if (_sharedBackdrop != null)
         {
-            _sharedBackdrop.SetVisible(IsVisible && _modals.Any(entry => entry.Node.IsVisible));
-            _sharedBackdrop.SetInteractive(!_backdropLocked && IsInteractive && CurrentBackdrop != null);
+            if (updateVisibility) _sharedBackdrop.SetVisible(IsVisible && _modals.Any(entry => entry.Node.IsVisible));
+            _sharedBackdrop.SetInteractive(!_backdropLocked && CanRouteInput && CurrentBackdrop != null);
             return;
         }
         foreach (var entry in _modals)
         {
-            entry.Backdrop?.SetVisible(IsVisible && entry.Node.IsVisible);
-            entry.Backdrop?.SetInteractive(!_backdropLocked && IsInteractive && ReferenceEquals(entry.Backdrop, CurrentBackdrop));
+            if (updateVisibility) entry.Backdrop?.SetVisible(IsVisible && entry.Node.IsVisible);
+            entry.Backdrop?.SetInteractive(!_backdropLocked && CanRouteInput && ReferenceEquals(entry.Backdrop, CurrentBackdrop));
         }
     }
     protected override void OnApplyState() => UpdateBackdropInput();
@@ -839,10 +882,11 @@ public partial class ModalContainerNode : ContainerNode
                 }
                 participants.Token.ThrowIfCancellationRequested();
                 await PrepareChangeAsync(null, enter, participants.Token, playAnimation, TransitionDirection.None,
-                    createdBackdrop ? token => backdrop!.ShowAsync(playAnimation, token) : null);
+                    createdBackdrop ? token => backdrop!.ShowAsync(playAnimation, token) : null,
+                    createdBackdrop ? () => RestoreBackdrop(backdrop!, true) : null);
                 node.Element?.BringToFront();
                 participants.Token.ThrowIfCancellationRequested();
-                if (!IsActive) throw new InvalidOperationException("Cannot open a dialog in an inactive container.");
+                VerifyActiveForOpen();
                 if (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this)
                     throw new InvalidOperationException("Another modal container acquired input while this modal was preparing.");
             }
@@ -873,9 +917,9 @@ public partial class ModalContainerNode : ContainerNode
             return (T)node.Owner;
         }, cancellationToken, () =>
         {
-            if (!IsActive) throw new InvalidOperationException("Cannot open a dialog in an inactive container.");
             if (Outstanding != 0 || Top != null || Context.PendingModal != null || Context.IsModalInputBlocked || (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this))
                 throw new InvalidOperationException("Another modal container owns input or is preparing a modal operation.");
+            VerifyActiveForOpen();
             var source = Context.InputOwnerNode?.Presentation as ModalRecord;
             if (FocusBeforeOperation != null && (source?.Node.Element is not { } scope || !Context.Host.ContainsFocus(scope, FocusBeforeOperation)))
                 source = null;
@@ -944,11 +988,14 @@ public partial class ModalContainerNode : ContainerNode
                 // Reveal the final destination behind the exiting top, not an intermediate modal.
                 using var participants = CancellationTokenSource.CreateLinkedTokenSource(
                     removed.Select(entry => entry.Node.Lifetime).Append(target?.Lifetime ?? default).Append(token).ToArray());
+                await Operations.StopChildrenAsync(current, removed);
+                participants.Token.ThrowIfCancellationRequested();
                 foreach (var entry in removed.Skip(1)) entry.Node.StageVisibility(false);
                 UpdateBackdropInput();
                 var backdrop = BackdropMode == ModalBackdropMode.PerModal || target == null ? CurrentBackdrop : null;
                 await PrepareChangeAsync(exit, null, participants.Token, playAnimation, TransitionDirection.None,
-                    backdrop == null ? null : ct => backdrop.HideAsync(playAnimation, ct));
+                    backdrop == null ? null : ct => backdrop.HideAsync(playAnimation, ct),
+                    backdrop == null ? null : () => RestoreBackdrop(backdrop, false));
                 participants.Token.ThrowIfCancellationRequested();
             }
             catch (Exception ex)
@@ -1027,7 +1074,26 @@ public partial class ModalContainerNode : ContainerNode
         if (record.CloseAttempt != null) return AwaitCloseAsync(record);
         if (record.EndTask != null) return record.EndTask;
         RequireOpening(record.Node, record);
-        return CloseAsync(record.Node.Owner, playAnimation, token);
+        return CloseInstanceAsync(record.Node.Owner, async (node, ct) =>
+        {
+            if (node == CurrentNode)
+            {
+                await CloseRangeAsync(_modals.Count - 1, LifecycleReason.Close, playAnimation, ct);
+                return;
+            }
+            // A question can expire under a newer modal. Retire just its own
+            // opening in queue order, without playing an exit over the cover.
+            var exit = Describe(node, LifecycleReason.Close, node, CurrentNode);
+            await PrepareChangeAsync(exit, null, ct, playAnimation: false);
+            RemoveRecord(record);
+            try { await FinishCloseAsync(node, () => CompleteChange(exit, node, exit, null, null)); }
+            catch (Exception error)
+            {
+                await Context.CleanupAsync(error, () => ReleaseBackdropAsync(record));
+                throw;
+            }
+            await ReleaseBackdropAsync(record);
+        }, token);
     }
 
     public async Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default)
@@ -1044,7 +1110,7 @@ public partial class ModalContainerNode : ContainerNode
         }
         catch (Exception ex)
         {
-            Context.Report(ex, $"Dialog {node.Name}");
+            if (ex is not OperationCanceledException) Context.Report(ex, $"Dialog {node.Name}");
             await Context.CleanupAsync(ex, () => CloseDialogOpeningAsync(record, playAnimation, default));
             throw;
         }
@@ -1058,20 +1124,25 @@ public partial class ModalContainerNode : ContainerNode
         var ownsInput = ReferenceEquals(Context.InputOwnerNode, child);
         if (child.Presentation is not ModalRecord record) return;
         var focus = record.Focus;
-        var index = _modals.IndexOf(record);
-        if (index >= 0)
-        {
-            _modals.RemoveAt(index);
-            if (index < _modals.Count && _modals[index].Focus.Source == record) _modals[index].Focus = focus;
-            if (_loadingFocus.Source == record) _loadingFocus = focus;
-            if (_modals.Count == 0) Context.TrackModal(this, false);
-        }
-        record.Focus = default;
+        RemoveRecord(record);
         if (ownsInput)
         {
             CommitState(() => Context.ReconcileModalInput(this, focus.Target));
             Context.PublishChanges(new LifecycleContext(child, this, LifecycleReason.Disposal, child, CurrentNode), continueOnFailure: true);
         }
+    }
+
+    private void RemoveRecord(ModalRecord record)
+    {
+        var index = _modals.IndexOf(record);
+        if (index >= 0)
+        {
+            _modals.RemoveAt(index);
+            if (index < _modals.Count && _modals[index].Focus.Source == record) _modals[index].Focus = record.Focus;
+            if (_loadingFocus.Source == record) _loadingFocus = record.Focus;
+            if (_modals.Count == 0) Context.TrackModal(this, false);
+        }
+        record.Focus = default;
     }
 
     protected override Task OnChildRemovedAsync(UINode child) =>

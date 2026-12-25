@@ -44,7 +44,7 @@ await pages.PopAsync();
 - 需要根据动效设置跳过整次播放时，在窗口或 `Pair` 的对应方向使用 `UIFramework.Transitions.Select`。异步准备结果应用后，选择器只执行一次。返回 `Transitions.None` 与直接指定它一样，无需等待动画所需的可见行。
 - 需要查找物品图标时，在 `shared` 段使用 `UIFramework.Transitions.Select`，或在效果的 `Prepare` 中查找。此时绑定已刷新，布局和可见行已就绪。即使缺少一端，配置的 `shared` 仍会执行。若物品已移除，选择器可返回 `Transitions.None`，只跳过图标动画。
 
-第一次采样前，缓存重开的窗口也已排到正确层级。多个 Panel 按请求受理顺序排列。播放期间输入仍受保护，当前窗口和窗口外的参数绑定尚未切换。取消或失败会撤回入场显示并保留原页面顺序，项目负责清理自己创建的动画对象。
+第一次采样前，缓存重开的窗口也已排到正确层级。多个 Panel 按请求受理顺序排列。播放期间输入仍受保护，当前窗口和窗口外的参数绑定尚未切换。窗口操作取消或必要布局失败时，框架撤回入场显示并保留原页面顺序。项目负责清理自己创建的动画对象。
 
 ### 共用一个自定义效果
 
@@ -54,7 +54,21 @@ await pages.PopAsync();
 2. `Process(float progress, ref TState state, in TArgs args)` 更新画面。可重写 `Evaluate` 应用曲线。零时长只采样终点。
 3. 若同组还有原生动画，先完成的段不再采样。整组停写后执行 `Cleanup`，最后再提交窗口操作。准备中途失败也会清理，请判断资源是否已经取得。
 
-参考仓库中的 `Demo/Godot/Scripts/CompareView.cs` 和 `Demo/Unity/Assets/Scripts/CompareView.cs`。强类型窗口和注册式节点都可用 `UIFramework.Transitions.Async(play, cleanup)`。同组其他段失败时，`play` 收到的 `context.CancellationToken` 会取消。请在播放器停止写入后再结束任务。
+参考仓库中的 `Demo/Godot/Scripts/CompareView.cs` 和 `Demo/Unity/Assets/Scripts/CompareView.cs`。强类型窗口和注册式节点都可用 `UIFramework.Transitions.Async(play, cleanup)`。窗口操作取消、父页退出或参与页面失效时，框架通过 `context.CancellationToken` 请求所有相关效果停写。请在播放器停止写入后再结束任务。
+
+## 自定义转场可以修改什么
+
+自定义转场可以改变参与动画的 View 的位置、缩放和透明度。临时效果由项目在这些 View 内创建和清理。例如，给 Tab B 加阴影时，把阴影挂在 B 的内容节点下。飞行图标也可以放在已有的独立特效层中，保持窗口层级不变。
+
+框架管理窗口的父子关系、同级顺序和显隐，负责还原自身临时调整的顺序。当前版本不支持自定义转场插入与窗口同级的临时节点（例如把阴影挂成 B 的同级节点），也不支持改变窗口的父节点、同级顺序或显隐。
+
+## 某个效果出错时
+
+打开详情时，即使飞行图标出错，详情页仍可正常淡入。强类型窗口、内嵌 Tab 和注册式节点都按以下规则处理。
+
+- 选择、创建、准备、采样或播放出错时，框架将原异常交给宿主，只跳过或结束该效果。效果自行取消也按此处理。其他效果继续播放，期间输入仍受保护。
+- 所有效果停写后，框架逐项调用清理。某项 `Cleanup` 或 `Restore` 抛错会记录异常并继续清理。窗口满足提交条件后正常进入或退出。
+- 注册式节点的 `TransitionStage.Failed` 可表示效果失败。框架记录 `TransitionChanged` 观察者的异常，播放照常继续。请等待窗口操作获取实际结果。
 
 ## 注册式节点
 

@@ -203,7 +203,9 @@ namespace StarCourt.UnityDemo.Tests
             var events = new GameObject("Events", typeof(EventSystem)); var canvas = new GameObject("Canvas", typeof(Canvas));
             var log = new TestLog(); var ui = EngineUI.UI.Create(canvas.GetComponent<Canvas>(), events.GetComponent<EventSystem>(), logger: log);
             var root = new GameObject("Root", typeof(RectTransform)); root.transform.SetParent(canvas.transform, false);
-            var owner = new UINode(); await owner.AttachToAsync(ui.Root, "Root", (RectTransform)root.transform);
+            var owner = new UINode();
+            await owner.AttachAsync(ui.Root, "Root",
+                new EngineUI.UIElement((EngineUI.UIHost)ui.Host, (RectTransform)root.transform), initiallyVisible: true);
             var player = new ClientShopVm(); owner.SetViewModel("Player", player);
             var template = new GameObject("Row", typeof(RectTransform), typeof(CollectionRowNode)); template.SetActive(false);
             var target = new CollectionTarget(owner, (RectTransform)root.transform, template, sources: new[] { new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" } });
@@ -239,7 +241,9 @@ namespace StarCourt.UnityDemo.Tests
             var config = rect.GetComponent<MvvmBindings>();
             config.Bindings.Add(new ViewBindingData { Target = label.GetComponent<Text>(), Source = template.name + ".Gold", Converter = "FormatNumber" });
             config.Bindings.Add(new ViewBindingData { Target = button.GetComponent<Button>(), Source = template.name + ".Buy", Kind = ViewBindingKind.Command });
-            var node = new UINode(); await node.AttachToAsync(ui.Root, "View", (RectTransform)rect.transform);
+            var node = new UINode();
+            await node.AttachAsync(ui.Root, "View",
+                new EngineUI.UIElement((EngineUI.UIHost)ui.Host, (RectTransform)rect.transform), initiallyVisible: true);
             var vm = node.GetViewModel<NativePlayerVm>(template.name); Assert.That(vm.InitializationCount, Is.EqualTo(1)); Assert.That(template.InitializationCount, Is.EqualTo(0)); Assert.That(vm, Is.Not.SameAs(template)); Assert.That(label.GetComponent<Text>().text, Is.EqualTo("100"));
             var host = (EngineUI.UIHost)ui.Host;
             await host.NextFrameAsync();

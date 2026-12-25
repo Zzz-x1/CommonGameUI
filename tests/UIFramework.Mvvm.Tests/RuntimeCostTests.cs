@@ -29,7 +29,7 @@ public sealed class RuntimeCostTests(ITestOutputHelper output)
         var host = new ManualHost();
         await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
         var node = new UINode();
-        await node.AttachAsync(ui.Root, "Shop");
+        await node.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var runtime = ui.GetMvvm();
         var driver = new MvvmFrameDriver();
         driver.Attach(runtime);

@@ -77,43 +77,54 @@ public partial class DemoApp
         }
 
         int samples = 0;
-        IUITransition Enter(int id, string expected)
+        string? sampledText = null;
+        bool visible = false, locked = false;
+        IUITransition Enter(int id)
         {
             return Transitions.Async(context =>
             {
                 var view = (AnimatedCatalog)context.Node;
                 var list = view.GetControl<ListView>("Pages/装备");
-                Check(list.TryGetItemView(id, out var row), "first sample has the expected card");
+                if (!list.TryGetItemView(id, out var row))
+                    return Task.CompletedTask;
                 var title = row.GetControl<Label>("Title");
                 var card = (Button)row.GetRoot();
-                pass(title.IsVisibleInTree() && title.Text == expected && title.Size.X > 0,
-                    $"first animation sample shows {expected} in the native list");
-                Check(!view.IsInteractive && card.MouseFilter == MouseFilterEnum.Ignore && card.FocusMode == FocusModeEnum.None,
-                    "entry still blocks pointer and keyboard input");
+                sampledText = title.Text;
+                visible = title.IsVisibleInTree() && title.Size.X > 0;
+                locked = !view.IsInteractive && card.MouseFilter == MouseFilterEnum.Ignore && card.FocusMode == FocusModeEnum.None;
                 card.EmitSignal(BaseButton.SignalName.Pressed);
-                Check(clicks == 0, "a synthetic press cannot bypass the entry lock");
                 samples++;
                 return Task.CompletedTask;
             });
         }
 
+        void CheckSample(int count, string expected)
+        {
+            Check(samples == count, "entry sampled the expected card");
+            pass(visible && sampledText == expected, $"first animation sample shows {expected} in the native list");
+            Check(locked, "entry still blocks pointer and keyboard input");
+            Check(clicks == 0, "a synthetic press cannot bypass the entry lock");
+        }
+
         var initial = new ClientInventoryVm();
         initial.Equipment.Add(new ClientInventoryItemVm { Id = 1, Title = "Shield", Open = Select });
         initial.Equipment.Add(new ClientInventoryItemVm { Id = 2, Title = "Boots", Open = Select });
-        var first = await panels.OpenAsync(definition, initial, transition: Enter(1, "Shield"));
+        var first = await panels.OpenAsync(definition, initial, transition: Enter(1));
         var catalog = first.View;
-        Check(samples == 1, "initial entry played");
+        CheckSample(1, "Shield");
         await panels.CloseAsync(first, transition: Transitions.None);
         var gate = new TaskCompletionSource<int>();
         catalog.Pending = gate.Task;
         var next = new ClientInventoryVm();
-        var reopen = panels.OpenAsync(definition, next, transition: Enter(3, "Sword"));
+        var reopen = panels.OpenAsync(definition, next, transition: Enter(3));
         await WaitForUIFrameAsync();
-        Check(samples == 1, "entry waits for async preparation");
+        bool waitedForPreparation = samples == 1;
         next.Equipment.Add(new ClientInventoryItemVm { Id = 3, Title = "Sword", Open = Select });
         gate.SetResult(0);
         var second = await reopen;
-        Check(ReferenceEquals(second.View, catalog) && samples == 2, "reopened the cached catalog");
+        Check(waitedForPreparation, "entry waits for async preparation");
+        Check(ReferenceEquals(second.View, catalog), "reopened the cached catalog");
+        CheckSample(2, "Sword");
         var list = catalog.GetControl<ListView>("Pages/装备");
         Check(list.TryGetItemView(3, out var row), "committed card still present");
         var button = (Button)row.GetRoot();
@@ -640,20 +651,18 @@ public partial class DemoApp
         pending = windows.OpenAsync<RewardView>(new PresentationArgs("原始动画错误"));
         while (SkipCinematic == null)
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        // An external stop completes early. Invalid speed is a real playback failure.
-        windows.Children.Single().GetRoot().GetNode<AnimationPlayer>("AnimationPlayer").SpeedScale = 0;
-        Exception original;
-        try
-        {
-            await pending;
-            throw new IOException("Expected AnimationPlayer error.");
-        }
-        catch (InvalidOperationException ex)
-        {
-            original = ex;
-        }
-
-        pass(log.Errors.Contains(original) && SkipCinematic == null && mount.GetChildCount() == 0, "raw animation failure cleanup");
+        // Invalid playback speed stops this optional effect. The reward still opens.
+        int before = log.Errors.Count;
+        var player = windows.Children.Single().GetRoot().GetNode<AnimationPlayer>("AnimationPlayer");
+        player.SpeedScale = 0;
+        var reward = await pending;
+        pass(log.Errors.Count == before + 1 && log.Errors[before] is InvalidOperationException failure &&
+            failure.Message.Contains("speed must remain finite and positive") && !player.IsPlaying() &&
+            SkipCinematic == null && reward.IsInteractive && reward.GetRoot().Modulate.A == 1 &&
+            reward.GetControl<Control>("Center/Cards/C0").Scale == Vector2.One,
+            "AnimationPlayer error stops playback, restores presentation and leaves the reward usable");
+        await windows.CloseAsync(reward, playAnimation: false);
+        Check(mount.GetChildCount() == 0, "Failed animation left a reward behind after close");
         pending = windows.OpenAsync<RewardView>(new PresentationArgs("销毁中的动画"));
         while (SkipCinematic == null)
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

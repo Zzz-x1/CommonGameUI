@@ -23,9 +23,15 @@ public class TransitionBackdropTests
     private sealed class Run(Recipe owner, TransitionContext context) : IUITransitionRun
     {
         public TransitionContext Context => context;
-        public bool Started, Restored;
+        public bool Started;
+        public int Restores;
+        public bool Restored => Restores == 1;
         public Task PlayAsync(CancellationToken token) { Started = true; return owner.Play?.Invoke(context, token) ?? Task.CompletedTask; }
-        public void Restore() { Restored = true; if (owner.RestoreFailure != null) throw owner.RestoreFailure; }
+        public void Restore()
+        {
+            Restores++;
+            if (owner.RestoreFailure != null) throw owner.RestoreFailure;
+        }
     }
     private sealed class Backdrop : MemoryElement, IUIBackdrop
     {
@@ -48,6 +54,226 @@ public class TransitionBackdropTests
             var backdrop = new Backdrop { ShowFailure = ShowFailure }; Configure?.Invoke(backdrop); Displays.Add(backdrop); return Task.FromResult<IUIBackdrop>(backdrop);
         }
     }
+
+    [Fact]
+    public Task RegisteredPanelWaitsForChildTransitionBeforeCachingAndReopening() => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<CounterView>();
+        var tabs = await Attach<TabContainerNode>(shop);
+        var next = new CounterView();
+        int entries = 0;
+        next.AddLifecycle(new RecordingLifecycle { OnEntered = _ => entries++ });
+        await tabs.BindAsync("Equipment", new CounterView(), new MemoryElement());
+        await tabs.BindAsync("Materials", next, new MemoryElement());
+        await tabs.SwitchAsync("Equipment", playAnimation: false);
+
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        int cleanups = 0;
+        Task? fromCancellation = null;
+        next.Transition = Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            stop.Register(() => fromCancellation = tabs.SwitchAsync("Materials", playAnimation: false));
+            return writer.Task;
+        }, _ => cleanups++);
+
+        var change = tabs.SwitchAsync("Materials");
+        var queued = tabs.SwitchAsync("Materials", playAnimation: false);
+        FrameTest.Tick();
+        var close = panels.CloseAsync(shop, playAnimation: false);
+        Assert.False(stop.IsCancellationRequested);
+        FrameTest.Tick();
+        var late = tabs.SwitchAsync("Materials", playAnimation: false);
+        FrameTest.Tick();
+        var before = (stop.IsCancellationRequested, close.IsCompleted, shop.IsCached, cleanups);
+        var reopen = panels.OpenAsync<CounterView>(playAnimation: false);
+        FrameTest.Tick();
+        try
+        {
+            // The caller's Task continuation runs on its own synchronization context.
+            // Let it run while the child writer still holds the parent exit.
+            Assert.NotNull(fromCancellation);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fromCancellation.WaitAsync(TimeSpan.FromSeconds(2)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TimeSpan.FromSeconds(2)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => late.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.True(queued.IsCanceled && late.IsCanceled);
+            Assert.False(reopen.IsCompleted || close.IsCompleted || shop.IsCached);
+        }
+        finally
+        {
+            writer.SetResult(true);
+        }
+        var error = await Record.ExceptionAsync(() => change);
+        await close;
+        Assert.Same(shop, await reopen);
+        Assert.Equal((true, false, false, 0, "Equipment"),
+            (before.IsCancellationRequested, before.IsCompleted, before.IsCached, before.cleanups, tabs.CurrentName));
+        Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.Equal(1, cleanups);
+        // Entered counts OnEnteringAsync, which precedes animation.
+        Assert.Equal(1, next.Entered);
+        Assert.Equal(0, entries);
+        Assert.False(next.HasEntered);
+        Assert.Equal(0, next.Activated);
+        await tabs.SwitchAsync("Materials", playAnimation: false);
+        Assert.True(next.IsInteractive);
+        Assert.Equal(1, entries);
+    });
+
+    [Theory]
+    [InlineData("hidden")]
+    [InlineData("stack")]
+    [InlineData("modal")]
+    public Task ClosingAnIntermediatePageStopsNestedWritersBeforeCache(string route) => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", windowMode: WindowInstanceMode.Multiple, cacheMode: NodeCacheMode.KeepAlive);
+        ui.Register(() => new ArgumentView(), "Top");
+        CounterView shop;
+        Func<Task> close;
+        if (route == "hidden")
+        {
+            var panels = await Attach<PanelContainerNode>(ui.Root);
+            shop = await panels.OpenAsync<CounterView>();
+            await panels.HideAsync(shop);
+            close = () => panels.CloseAsync(shop);
+        }
+        else if (route == "stack")
+        {
+            var stack = await Attach<StackContainerNode>(ui.Root);
+            var first = await stack.PushAsync<CounterView>();
+            shop = await stack.PushAsync<CounterView>();
+            await stack.PushAsync<ArgumentView>("cover");
+            close = () => stack.PopToAsync(first);
+        }
+        else
+        {
+            var modals = await Attach<ModalContainerNode>(ui.Root);
+            var first = await modals.OpenAsync<CounterView>();
+            shop = await modals.OpenAsync<CounterView>();
+            await modals.OpenAsync<ArgumentView>("cover");
+            close = () => modals.CloseToAsync(first);
+        }
+        var page = await Attach<UINode>(shop);
+        var tabs = await Attach<TabContainerNode>(page);
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        var target = new CounterView { Transition = Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            return writer.Task;
+        }) };
+        await tabs.BindAsync("Materials", target, new MemoryElement());
+        var change = tabs.SwitchAsync("Materials");
+        FrameTest.Tick();
+        bool visible = shop.IsVisible;
+        var closing = close();
+        FrameTest.Tick();
+        bool waiting = stop.IsCancellationRequested && !closing.IsCompleted && !shop.IsCached && shop.IsVisible == visible;
+        writer.SetResult(true);
+        await closing;
+        Assert.True(waiting);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        Assert.Null(tabs.Current);
+        Assert.True(shop.IsCached);
+    });
+
+    [Fact]
+    public Task CancelledParentExitWaitsForAllChildWritersThenAllowsNewWork() => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<CounterView>();
+        var a = await Attach<TabContainerNode>(shop);
+        var b = new TabContainerNode();
+        await b.AttachAsync(shop, "Second", new MemoryElement());
+        var releases = new TaskCompletionSource<bool>();
+        int stops = 0;
+        IUITransition effect = Transitions.Async(context =>
+        {
+            context.CancellationToken.Register(() => stops++);
+            return releases.Task;
+        });
+        foreach (var tabs in new[] { a, b })
+            await tabs.BindAsync("Item", new CounterView { Transition = effect }, new MemoryElement());
+        var left = a.SwitchAsync("Item");
+        var right = b.SwitchAsync("Item");
+        FrameTest.Tick();
+        using var cancel = new CancellationTokenSource();
+        var close = panels.CloseAsync(shop, cancellationToken: cancel.Token);
+        FrameTest.Tick();
+        cancel.Cancel();
+        bool held = stops == 2 && !close.IsCompleted && !shop.IsInteractive;
+        releases.SetResult(true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => left);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => right);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => close);
+        Assert.True(held);
+        Assert.True(shop.IsInteractive);
+        await a.SwitchAsync("Item", playAnimation: false);
+        Assert.True(a.Current!.IsInteractive);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ParticipantLossWhileDrainingChildrenCancelsTheClose(bool hidden) => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        ui.Register(() => new ArgumentView(), "Lobby");
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var stack = await Attach<StackContainerNode>(ui.Root);
+        var lobby = await stack.PushAsync<ArgumentView>("home");
+        var shop = hidden ? await panels.OpenAsync<CounterView>() : await stack.PushAsync<CounterView>();
+        if (hidden) await panels.HideAsync(shop);
+        var tabs = await Attach<TabContainerNode>(shop);
+        var release = new TaskCompletionSource<bool>();
+        await tabs.BindAsync("Details", new CounterView { Transition = Transitions.Async(_ => release.Task) });
+        var change = tabs.SwitchAsync("Details");
+        FrameTest.Tick();
+        var closing = hidden ? panels.CloseAsync(shop) : stack.PopToAsync(lobby);
+        FrameTest.Tick();
+        var disposal = hidden ? shop.DisposeAsync() : lobby.DisposeAsync();
+        release.SetResult(true);
+        await disposal;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing);
+        Assert.False(shop.IsCached);
+        if (hidden) Assert.NotSame(shop, await panels.OpenAsync<CounterView>());
+        else Assert.Same(shop, stack.Current);
+    });
+
+    [Fact]
+    public Task UnsafeChildRestorationAlsoPreventsCachingOnRetry() => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<CounterView>();
+        var tabs = await Attach<TabContainerNode>(shop);
+        var release = new TaskCompletionSource<bool>();
+        var failure = new IOException("child order");
+        var target = new CounterView { Transition = Transitions.Async(_ => release.Task) };
+        await tabs.BindAsync("Details", target, new MemoryElement { RestoreOrderFailure = failure });
+        var change = tabs.SwitchAsync("Details");
+        FrameTest.Tick();
+        var closing = panels.CloseAsync(shop);
+        FrameTest.Tick();
+        release.SetResult(true);
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        Assert.Contains(failure, UIFailure.GetSecondaryExceptions(canceled));
+        var first = await Record.ExceptionAsync(() => closing);
+        var retry = await Record.ExceptionAsync(() => panels.CloseAsync(shop));
+        Assert.False(shop.IsCached);
+        Assert.Same(failure, first);
+        Assert.Same(failure, retry);
+    });
 
     [Fact] public Task ContextDefaultIsInheritedAndCanBeOverriddenDisabledAndRestored() => FrameTest.Run(async () =>
     {
@@ -154,43 +380,65 @@ public class TransitionBackdropTests
     [Theory]
     [InlineData(true, true)] [InlineData(true, false)]
     [InlineData(false, true)] [InlineData(false, false)]
-    public Task ModalAnimationFailureCancelsPartnerAndWaitsForItsCleanup(bool opening, bool backdropFails) => FrameTest.Run(async () =>
+    public Task ModalAnimationFailureLeavesPartnerRunningUntilCommit(bool opening, bool backdropFails) => FrameTest.Run(async () =>
     {
-        await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root);
-        var factory = new Factory(); modals.ConfigureBackdrop(factory); ui.Register<CounterView>(() => new CounterView(), "modal", windowMode: WindowInstanceMode.Multiple);
+        await using var ui = Create();
+        var modals = await Attach<ModalContainerNode>(ui.Root);
+        var factory = new Factory();
+        modals.ConfigureBackdrop(factory);
+        ui.Register<CounterView>(() => new CounterView(), "modal", windowMode: WindowInstanceMode.Multiple);
         var view = opening ? null : await modals.OpenAsync<CounterView>();
-        var failure = new IOException("modal animation"); var failed = new TaskCompletionSource<bool>();
-        var canceled = new TaskCompletionSource<bool>(); var cleanup = new TaskCompletionSource<bool>();
-        async Task Partner(CancellationToken token)
+        var failure = new IOException("modal animation");
+        var failed = new TaskCompletionSource<bool>();
+        var finish = new TaskCompletionSource<bool>();
+        var host = (TestHost)ui.Host;
+        host.ErrorReported = new();
+        CancellationToken siblingToken = default;
+        Task Partner(CancellationToken token)
         {
-            try { await Task.Delay(Timeout.Infinite, token); }
-            catch (OperationCanceledException) { canceled.SetResult(true); await cleanup.Task; throw; }
+            siblingToken = token;
+            return finish.Task;
         }
-        Task BackdropPlay(CancellationToken token) => backdropFails ? failed.Task : Partner(token);
-        modals.DefaultTransition = new Recipe { Play = (_, token) => backdropFails ? Partner(token) : failed.Task };
+        Task BackdropPlay(CancellationToken token)
+        {
+            return backdropFails ? failed.Task : Partner(token);
+        }
+        var recipe = new Recipe { Play = (_, token) => backdropFails ? Partner(token) : failed.Task };
+        modals.DefaultTransition = recipe;
         if (opening) factory.Configure = display => display.ShowPlay = BackdropPlay;
         else factory.Displays[0].HidePlay = BackdropPlay;
         Task operation = opening ? modals.OpenAsync<CounterView>() : modals.CloseAsync(view!);
         FrameTest.Tick();
-        failed.SetException(failure);
-        await canceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.False(operation.IsCompleted);
         var display = Assert.Single(factory.Displays);
-        Assert.Equal(0, display.Disposals); Assert.Equal(0, ((TestHost)ui.Host).Loaded.Single().Disposals);
-        cleanup.SetResult(true);
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => operation));
-        Assert.Single(((TestHost)ui.Log).Errors, error => ReferenceEquals(error, failure));
+        try
+        {
+            failed.SetException(failure);
+            Assert.Same(failure, await host.ErrorReported.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.False(siblingToken.IsCancellationRequested);
+            Assert.False(operation.IsCompleted);
+            Assert.False(modals.IsInteractive);
+            Assert.Equal(0, display.Disposals);
+            Assert.Equal(0, host.Loaded.Single().Disposals);
+        }
+        finally { finish.TrySetResult(true); }
+        await operation;
+        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.True(Assert.Single(recipe.Runs).Restored);
+        Assert.Equal(backdropFails ? 1 : 0, display.Restores);
+        Assert.Equal(!opening, modals.IsInteractive);
         if (opening)
         {
-            Assert.Empty(modals.Children); Assert.Null(ui.InputOwner); Assert.Equal(1, display.Disposals);
+            Assert.NotNull(modals.Current);
+            Assert.True(modals.Current.IsInteractive);
+            Assert.Same(modals.Current, ui.InputOwner);
+            Assert.True(display.Visible && display.Interactive);
         }
         else
         {
-            Assert.Same(view, modals.Current); Assert.Same(view, ui.InputOwner);
-            Assert.True(view!.IsInteractive); Assert.True(display.Visible); Assert.True(display.Interactive);
-            Assert.Equal(0, display.Disposals);
+            Assert.Null(modals.Current);
+            Assert.Null(ui.InputOwner);
+            Assert.Equal(1, display.Disposals);
         }
-        Assert.True(modals.IsInteractive);
     });
 
     [Theory] [InlineData(true)] [InlineData(false)]
@@ -214,7 +462,7 @@ public class TransitionBackdropTests
         FrameTest.Tick();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.Equal(2, stopped); Assert.True(modals.IsInteractive);
+        Assert.Equal(2, stopped); Assert.Equal(opening, modals.IsInteractive);
         if (opening) { Assert.Null(modals.Current); Assert.Null(ui.InputOwner); Assert.Equal(1, factory.Displays[0].Disposals); }
         else { Assert.Same(view, modals.Current); Assert.True(view!.IsInteractive); Assert.True(factory.Displays[0].Visible); }
     });
@@ -281,39 +529,84 @@ public class TransitionBackdropTests
         exit.SetResult(true); Assert.False(pending.IsCompleted); Assert.Same(first, stack.Current);
         enter.SetResult(true); await pending; Assert.Equal(2, stack.History.Count);
     });
-    [Fact] public Task FirstAnimationFailureCancelsPartnerAndObservesAllOriginalFailures() => FrameTest.Run(async () =>
+    [Fact]
+    public Task IndependentPlaybackFailuresAreBothLoggedAndBothRunsAreCleaned() => FrameTest.Run(async () =>
     {
-        await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
-        var first = await stack.PushAsync<CounterView>(); var recipe = new Recipe();
-        var primary = new IOException("exit"); var secondary = new InvalidOperationException("enter");
-        recipe.Play = (c, _) => Task.FromException(c.Entering ? secondary : primary); stack.DefaultTransition = recipe;
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<CounterView>()));
-        Assert.Contains(secondary, UIFailure.GetSecondaryExceptions(primary)); Assert.All(recipe.Runs, r => Assert.True(r.Restored));
-        Assert.Same(first, stack.Current); Assert.True(first.IsInteractive); Assert.Single(stack.Children);
-    });
-    [Fact] public Task FailedPartnerCancelsWaitingAnimationAndRestoresState() => FrameTest.Run(async () =>
-    {
-        await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
-        var first = await stack.PushAsync<CounterView>(); var recipe = new Recipe(); var primary = new IOException("enter");
-        var canceled = false;
-        recipe.Play = async (c, token) =>
-        {
-            if (c.Entering) throw primary;
-            try { await Task.Delay(Timeout.Infinite, token); } catch (OperationCanceledException) { canceled = true; throw; }
-        };
+        await using var ui = Create();
+        var stack = await Attach<StackContainerNode>(ui.Root);
+        ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
+        var first = await stack.PushAsync<CounterView>();
+        var exit = new IOException("exit");
+        var enter = new InvalidOperationException("enter");
+        var recipe = new Recipe { Play = (c, _) => c.Entering ? Task.FromException(enter) : throw exit };
         stack.DefaultTransition = recipe;
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<CounterView>().WaitAsync(TimeSpan.FromSeconds(2))));
-        Assert.True(canceled); Assert.All(recipe.Runs, r => Assert.True(r.Restored)); Assert.Same(first, stack.Current);
+        var second = await stack.PushAsync<CounterView>();
+        Assert.Equal(new Exception[] { exit, enter }, ((TestHost)ui.Log).Errors);
+        Assert.Equal(2, recipe.Runs.Count);
+        Assert.All(recipe.Runs, r => Assert.True(r.Restored));
+        Assert.Same(second, stack.Current);
+        Assert.True(second.IsInteractive);
+        Assert.False(first.IsVisible);
     });
-    [Fact] public Task CreatingSecondExecutionFailureRestoresFirstCapturedExecution() => FrameTest.Run(async () =>
+
+    [Fact]
+    public Task SelfCanceledPlaybackDoesNotCancelSiblingOrWindow() => FrameTest.Run(async () =>
     {
-        await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); var source = new Recipe();
-        ui.Register(() => new CounterView { Transition = source }); var first = await stack.PushAsync<CounterView>(); source.Runs.Clear();
-        var original = new IOException("create target"); var target = new Recipe { CreateFailure = original };
-        ui.Register(() => new ArgumentView { Transition = target });
-        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<ArgumentView>("next")));
-        Assert.True(Assert.Single(source.Runs).Restored); Assert.Same(first, stack.Current); Assert.True(first.IsVisible);
+        await using var ui = Create();
+        var stack = await Attach<StackContainerNode>(ui.Root);
+        ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
+        var first = await stack.PushAsync<CounterView>();
+        var held = new TaskCompletionSource<bool>();
+        var canceled = Task.FromCanceled(new CancellationToken(true));
+        CancellationToken siblingToken = default;
+        var recipe = new Recipe { Play = (c, token) =>
+        {
+            if (c.Entering) return canceled;
+            siblingToken = token;
+            return held.Task;
+        } };
+        stack.DefaultTransition = recipe;
+        var push = stack.PushAsync<CounterView>();
+        FrameTest.Tick();
+        try
+        {
+            Assert.False(siblingToken.IsCancellationRequested);
+            Assert.False(push.IsCompleted);
+            Assert.Same(first, stack.Current);
+            Assert.False(first.IsInteractive);
+        }
+        finally { held.TrySetResult(true); }
+        var next = await push;
+        Assert.Same(next, stack.Current);
+        Assert.True(next.IsInteractive);
+        Assert.All(recipe.Runs, run => Assert.Equal(1, run.Restores));
+        Assert.IsType<TaskCanceledException>(Assert.Single(((TestHost)ui.Log).Errors));
     });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task CreationFailureStillPlaysAndCleansOtherEffect(bool enterFails) => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        var stack = await Attach<StackContainerNode>(ui.Root);
+        var source = new Recipe();
+        ui.Register(() => new CounterView { Transition = source });
+        var first = await stack.PushAsync<CounterView>();
+        source.Runs.Clear();
+        var error = new IOException("create");
+        var target = new Recipe();
+        (enterFails ? target : source).CreateFailure = error;
+        ui.Register(() => new ArgumentView { Transition = target });
+        var next = await stack.PushAsync<ArgumentView>("next");
+        Assert.Same(error, Assert.Single(((TestHost)ui.Log).Errors));
+        var run = Assert.Single((enterFails ? source : target).Runs);
+        Assert.True(run.Started && run.Restored);
+        Assert.Same(next, stack.Current);
+        Assert.False(first.IsVisible);
+        Assert.True(next.IsInteractive);
+    });
+
     [Fact] public Task SharedRecipeCreatesIndependentRunsForMultipleWindows() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root); var recipe = new Recipe(); panels.DefaultTransition = recipe;
@@ -351,21 +644,39 @@ public class TransitionBackdropTests
         Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.OpenAsync<CounterView>()));
         Assert.Equal(1, Assert.Single(factory.Displays).Disposals); Assert.Empty(modals.Children); Assert.Null(ui.InputOwner);
     });
-    [Fact] public Task FailedNestedOpenKeepsSharedBackdropAndOuterInput() => FrameTest.Run(async () =>
+    [Fact]
+    public Task FailedNestedOpenKeepsSharedBackdropAndOuterInput() => FrameTest.Run(async () =>
     {
-        await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); var factory = new Factory(); modals.ConfigureBackdrop(factory);
-        ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple); var outer = await modals.OpenAsync<CounterView>(); var display = modals.CurrentBackdrop;
-        var original = new IOException("nested transition"); ui.Register(() => new ArgumentView { Transition = new FailureTransition(original) });
-        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.OpenAsync<ArgumentView>("inner")));
-        Assert.Same(display, modals.CurrentBackdrop); Assert.Single(factory.Displays); Assert.Equal(0, factory.Displays[0].Disposals); Assert.True(outer.IsInteractive);
+        await using var ui = Create();
+        var modals = await Attach<ModalContainerNode>(ui.Root);
+        var factory = new Factory();
+        modals.ConfigureBackdrop(factory);
+        var original = new IOException("nested preparation");
+        int created = 0;
+        ui.Register(() => new CounterView { EnterFailure = ++created == 2 ? original : null },
+            windowMode: WindowInstanceMode.Multiple);
+        var outer = await modals.OpenAsync<CounterView>();
+        var display = modals.CurrentBackdrop;
+        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.OpenAsync<CounterView>()));
+        Assert.Same(display, modals.CurrentBackdrop);
+        Assert.Equal(0, Assert.Single(factory.Displays).Disposals);
+        Assert.True(outer.IsInteractive);
     });
-    [Fact] public Task HideFailureRestoresBackdropAndLeavesModalOpen() => FrameTest.Run(async () =>
+
+    [Fact]
+    public Task NonAnimatedHideFailureRestoresBackdropAndLeavesModalOpen() => FrameTest.Run(async () =>
     {
-        await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); var factory = new Factory(); modals.ConfigureBackdrop(factory); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
-        var modal = await modals.OpenAsync<CounterView>(); var backdrop = factory.Displays[0]; var primary = new IOException("hide"); backdrop.HideFailure = primary;
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => modals.CloseAsync(modal)));
-        Assert.Same(modal, modals.Current); Assert.True(modal.IsVisible); Assert.True(backdrop.Visible); Assert.True(backdrop.Interactive);
-        backdrop.HideFailure = null;
+        await using var ui = Create();
+        var modals = await Attach<ModalContainerNode>(ui.Root);
+        var factory = new Factory();
+        modals.ConfigureBackdrop(factory);
+        ui.Register<CounterView>(() => new CounterView());
+        var modal = await modals.OpenAsync<CounterView>();
+        var backdrop = factory.Displays[0];
+        var primary = backdrop.HideFailure = new IOException("hide");
+        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => modals.CloseAsync(modal, playAnimation: false)));
+        Assert.Same(modal, modals.Current);
+        Assert.True(modal.IsVisible && backdrop.Visible && backdrop.Interactive);
     });
     [Fact] public Task ForcedDisposalReleasesAllBackdropDisplaysEvenWhenContentCleanupFails() => FrameTest.Run(async () =>
     {
@@ -383,21 +694,25 @@ public class TransitionBackdropTests
         Assert.Contains(secondary, UIFailure.GetSecondaryExceptions(primary)); Assert.Null(modals.Current); Assert.Null(modals.CurrentBackdrop); await ui.DisposeAsync();
     });
 
-    [Fact] public Task RestoreFailuresDoNotHidePlaybackFailureOrSkipOtherRestores() => FrameTest.Run(async () =>
+    [Fact] public Task CleanupAndPlaybackFailuresAreLoggedWithoutSkippingOtherRestores() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); var recipe = new Recipe(); stack.DefaultTransition = recipe; ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var page = await stack.PushAsync<CounterView>(); recipe.Runs.Clear();
         var primary = new IOException("animation"); var restore = new InvalidOperationException("restore");
         recipe.Play = (_, _) => Task.FromException(primary); recipe.RestoreFailure = restore;
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<CounterView>()));
-        Assert.All(recipe.Runs, r => Assert.True(r.Restored)); Assert.Contains(restore, UIFailure.GetSecondaryExceptions(primary)); Assert.Same(page, stack.Current);
+        var next = await stack.PushAsync<CounterView>();
+        Assert.All(recipe.Runs, r => Assert.Equal(1, r.Restores));
+        Assert.Equal(new Exception[] { primary, restore }, ((TestHost)ui.Log).Errors);
+        Assert.Same(next, stack.Current);
+        Assert.False(page.IsInteractive);
+        Assert.True(next.IsInteractive);
     });
     [Theory] [InlineData(false)] [InlineData(true)]
     public Task BackdropCreateOrShowFailureDoesNotPublishModal(bool show) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); var original = new IOException("backdrop");
         var factory = new Factory { Failure = show ? null : original, ShowFailure = show ? original : null }; modals.ConfigureBackdrop(factory); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
-        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.OpenAsync<CounterView>()));
+        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.OpenAsync<CounterView>(playAnimation: false)));
         Assert.Empty(modals.Children); Assert.Null(modals.Current); Assert.Null(ui.InputOwner);
         Assert.All(factory.Displays, d => Assert.Equal(1, d.Disposals));
     });
@@ -406,9 +721,43 @@ public class TransitionBackdropTests
         await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); var factory = new Factory(); modals.ConfigureBackdrop(factory); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var node = await modals.OpenAsync<CounterView>(); var backdrop = factory.Displays[0];
         var original = new IOException("hide"); var secondary = new InvalidOperationException("restore"); backdrop.HideFailure = original; backdrop.RestoreFailure = secondary;
-        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.CloseAsync(node)));
+        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.CloseAsync(node, playAnimation: false)));
         Assert.Contains(secondary, UIFailure.GetSecondaryExceptions(original)); Assert.Same(node, modals.Current);
     });
+    [Fact]
+    public Task FailedAnimatedBackdropWithUnsafeRecoveryBlocksCommit() => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        var modals = await Attach<ModalContainerNode>(ui.Root);
+        var animation = new IOException("show");
+        var restore = new InvalidOperationException("restore");
+        var factory = new Factory { ShowFailure = animation, Configure = b => b.RestoreFailure = restore };
+        modals.ConfigureBackdrop(factory);
+        ui.Register(() => new CounterView());
+        var release = new TaskCompletionSource<bool>();
+        CancellationToken writer = default;
+        var recipe = new Recipe
+        {
+            Play = (_, token) =>
+            {
+                writer = token;
+                return release.Task.WaitAsync(token);
+            }
+        };
+        modals.DefaultTransition = recipe;
+        var opening = modals.OpenAsync<CounterView>();
+        FrameTest.Tick();
+        try { Assert.True(writer.IsCancellationRequested); }
+        finally { release.TrySetResult(true); }
+        Assert.Same(restore, await Assert.ThrowsAsync<InvalidOperationException>(() => opening));
+        Assert.True(Assert.Single(recipe.Runs).Restored);
+        Assert.Equal(new Exception[] { animation, restore }, ((TestHost)ui.Log).Errors);
+        Assert.Null(modals.Current);
+        Assert.Null(ui.InputOwner);
+        Assert.Equal(1, Assert.Single(factory.Displays).Disposals);
+        Assert.Same(restore, await Assert.ThrowsAsync<InvalidOperationException>(() => modals.OpenAsync<CounterView>()));
+    });
+
     [Fact] public Task DismissFailureAndConcurrentRequestAreObservable() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple); var node = await modals.OpenAsync<CounterView>();
@@ -487,10 +836,55 @@ public class TransitionBackdropTests
         Assert.True(tabs.Current!.IsInteractive);
     });
 
+    [Fact]
+    public Task CancellationAfterAnEffectFailedWaitsForLateWriterBeforeCleanupAndRollback() => FrameTest.Run(async () =>
+    {
+        await using var ui = Create();
+        var stack = await Attach<StackContainerNode>(ui.Root);
+        ui.Register(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
+        var first = await stack.PushAsync<CounterView>();
+        var error = new IOException("enter effect");
+        var release = new TaskCompletionSource<bool>();
+        using var cancel = new CancellationTokenSource();
+        CancellationToken writer = default;
+        var stopped = new TaskCompletionSource<bool>();
+        var recipe = new Recipe
+        {
+            Play = (context, token) =>
+            {
+                if (context.Entering) return Task.FromException(error);
+                writer = token;
+                token.Register(() => stopped.SetResult(true));
+                return release.Task;
+            }
+        };
+        stack.DefaultTransition = recipe;
+        var opening = stack.PushAsync<CounterView>(cancellationToken: cancel.Token);
+        FrameTest.Tick();
+        try
+        {
+            Assert.Same(error, Assert.Single(((TestHost)ui.Log).Errors));
+            Assert.False(writer.IsCancellationRequested);
+            cancel.Cancel();
+            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(writer.IsCancellationRequested);
+            Assert.False(opening.IsCompleted);
+            Assert.Equal(2, recipe.Runs.Count);
+            Assert.All(recipe.Runs, run => Assert.Equal(0, run.Restores));
+            Assert.False(first.IsInteractive);
+        }
+        finally { release.TrySetResult(true); }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening);
+        Assert.All(recipe.Runs, run => Assert.True(run.Restored));
+        Assert.Same(first, stack.Current);
+        Assert.True(first.IsInteractive);
+        Assert.True((await stack.PushAsync<CounterView>(playAnimation: false)).IsInteractive);
+    });
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public Task FailedAsyncTransitionCancelsItsPartnerAndCleansBothRuns(bool enterFails) => FrameTest.Run(async () =>
+    public Task FailedAsyncTransitionWaitsForIndependentPartnerAndCleansBothRuns(bool enterFails) => FrameTest.Run(async () =>
     {
         await using var ui = Create();
         var stack = await Attach<StackContainerNode>(ui.Root);
@@ -498,25 +892,32 @@ public class TransitionBackdropTests
         var first = await stack.PushAsync<CounterView>();
         var primary = new IOException("play");
         var cleaned = new List<bool>();
-        var stopped = new TaskCompletionSource<bool>();
+        var release = new TaskCompletionSource<bool>();
+        CancellationToken sibling = default;
+        int plays = 0;
         stack.DefaultTransition = Transitions.Async(c =>
         {
+            plays++;
             if (c.Entering == enterFails) return Task.FromException(primary);
-            c.CancellationToken.Register(() => stopped.TrySetResult(true));
-            return stopped.Task;
+            sibling = c.CancellationToken;
+            return release.Task;
         }, c => cleaned.Add(c.Entering));
         var operation = stack.PushAsync<CounterView>();
+        FrameTest.Tick();
         try
         {
-            Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => operation.WaitAsync(TimeSpan.FromSeconds(2))));
-            Assert.True(stopped.Task.IsCompletedSuccessfully);
-            Assert.Equal(new[] { false, true }, cleaned);
+            Assert.Equal(2, plays);
+            Assert.False(operation.IsCompleted);
+            Assert.False(sibling.IsCancellationRequested);
+            Assert.Empty(cleaned);
             Assert.Same(first, stack.Current);
-            Assert.True(first.IsInteractive);
+            Assert.False(first.IsInteractive);
         }
-        finally
-        {
-            stopped.TrySetResult(true);
-        }
+        finally { release.TrySetResult(true); }
+        var second = await operation;
+        Assert.Equal(new[] { false, true }, cleaned);
+        Assert.Same(primary, Assert.Single(((TestHost)ui.Log).Errors));
+        Assert.Same(second, stack.Current);
+        Assert.True(second.IsInteractive);
     });
 }

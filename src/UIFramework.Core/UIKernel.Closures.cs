@@ -29,6 +29,24 @@ internal sealed partial class UIKernel
 
     internal void AdmitDialogClose(ModalContainerNode modal, WindowRef window)
     {
+        // An expiry can rediscover the same top dialog while waiting for children.
+        // Only an unconditional close already in the queue guarantees its removal.
+        if (_queues.TryGetValue(modal, out var queue))
+        {
+            // The cancellation is settled even if a covered expiry still has
+            // child writers. A queued programmatic close has no such effect.
+            if (queue.Head.Window?.Action == WindowAction.Expire && queue.Head.Protected == null && modal.Top == window)
+            {
+                try { ProtectInput(queue.Head, window.Instance!); }
+                catch (Exception error) { Fail(queue.Head, error); }
+            }
+            for (var slot = queue.Head; slot != null; slot = slot.Next)
+            {
+                if (slot.Window?.Action != WindowAction.Close) continue;
+                for (var call = slot.Closures; call != null; call = call.Next)
+                    if (call.Target == window && !call.Token.CanBeCanceled) return;
+            }
+        }
         AdmitWindow(new WindowRequest(modal, window, WindowAction.Close), new CloseRequest(window, default, null), default);
     }
 

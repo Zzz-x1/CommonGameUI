@@ -2,7 +2,8 @@ using System.ComponentModel;
 
 namespace UIFramework.Mvvm;
 
-[AttributeUsage(AttributeTargets.Class)]
+/// <summary>Marks an observable class or a struct used as a read-only source of window arguments.</summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct)]
 public sealed class ViewModelAttribute : Attribute { }
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class FieldNotifyAttribute : Attribute

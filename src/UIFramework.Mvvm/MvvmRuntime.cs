@@ -5,6 +5,67 @@ namespace UIFramework.Mvvm;
 
 public sealed partial class MvvmRuntime : IAsyncDisposable
 {
+    internal sealed class ReferenceComparer : IEqualityComparer<object>
+    {
+        internal static readonly ReferenceComparer Instance = new();
+        public new bool Equals(object? x, object? y)
+        {
+            return ReferenceEquals(x, y);
+        }
+
+        public int GetHashCode(object obj)
+        {
+            return RuntimeHelpers.GetHashCode(obj);
+        }
+    }
+
+    internal readonly struct UiTask(Task action, MvvmRuntime runtime) : INotifyCompletion
+    {
+        public bool IsCompleted => action.IsCompleted;
+
+        public UiTask GetAwaiter()
+        {
+            return this;
+        }
+
+        public void OnCompleted(Action continuation)
+        {
+            // Use the host's context when available. Some contexts still post to a worker.
+            int owner = runtime._owner;
+            var queue = runtime._pendingContinuations;
+            action.GetAwaiter().UnsafeOnCompleted(() =>
+            {
+                if (Environment.CurrentManagedThreadId == owner) continuation();
+                else queue.Enqueue(continuation);
+            });
+        }
+
+        public void GetResult()
+        {
+            action.GetAwaiter().GetResult();
+        }
+    }
+
+    internal readonly struct UiResult(Task<Exception?> result, MvvmRuntime runtime) : INotifyCompletion
+    {
+        public bool IsCompleted => result.IsCompleted;
+
+        public UiResult GetAwaiter()
+        {
+            return this;
+        }
+
+        public void OnCompleted(Action continuation)
+        {
+            new UiTask(result, runtime).OnCompleted(continuation);
+        }
+
+        public Exception? GetResult()
+        {
+            return result.GetAwaiter().GetResult();
+        }
+    }
+
     private sealed class CommandIdentity : IEqualityComparer<(IMvvmObject Vm, string Name)>
     {
         public bool Equals((IMvvmObject Vm, string Name) a, (IMvvmObject Vm, string Name) b)
@@ -36,6 +97,9 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     private readonly List<BindingScope> _scopes = new();
     private readonly LinkedList<Observation> _tasks = new();
     private readonly ConcurrentQueue<LinkedListNode<Observation>> _completed = new();
+    private readonly int _owner = Environment.CurrentManagedThreadId;
+    private readonly ConcurrentQueue<Action> _pendingContinuations = new();
+    private int _pendingDrains;
     private Exception? _idleFailure;
     private readonly HashSet<(IMvvmObject Vm, string Name)> _running = new(new CommandIdentity());
     internal bool IsRunning(IMvvmObject vm, string name) => _running.Contains((vm, name));
@@ -47,6 +111,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     public IUILog Log { get; }
     internal int PendingTaskCount => _tasks.Count;
     public bool IsDisposed => _dispose?.IsCompleted == true;
+    internal bool CanDetach => IsDisposed && _pendingDrains == 0;
     public void Observe(Task task)
     {
         Observe(task, null);
@@ -61,10 +126,11 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     }
     public async Task WhenIdleAsync()
     {
-        var first = await DrainTasksAsync();
+        ResumePending();
+        var first = await new UiResult(DrainTasksAsync(), this);
         if (first != null) Failure(ref _idleFailure, first);
         if (_dispose != null)
-            try { await _dispose; } catch (Exception error) { Failure(ref first, error); }
+            try { await new UiTask(_dispose, this); } catch (Exception error) { Failure(ref first, error); }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
     private async Task<Exception?> DrainTasksAsync(Exception? first = null)
@@ -73,7 +139,10 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         {
             // Explicit waiters also observe operations that finish in a concurrent frame tick.
             var batch = _tasks.ToArray();
-            await Task.WhenAll(batch.Select(entry => entry.Signal));
+            // The frame can consume every receipt before the host delivers a posted waiter.
+            _pendingDrains++;
+            try { await new UiTask(Task.WhenAll(batch.Select(entry => entry.Signal)), this); }
+            finally { _pendingDrains--; }
             first = await WaitForTasksAsync(batch.Select(entry => entry.Task), first);
             DrainCompleted(ref first);
         }
@@ -167,14 +236,25 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     {
         _scopes.Remove(scope);
     }
-    internal async ValueTask Release(object value, IViewModelAssets? assets)
+    // A plain await of an inner cleanup can still switch threads when the host pumps
+    // under a different SynchronizationContext. Keep the caller on this runtime too.
+    internal UiTask Release(object value, IViewModelAssets? assets)
+    {
+        return new UiTask(ReleaseCoreAsync(value, assets), this);
+    }
+
+    private async Task ReleaseCoreAsync(object value, IViewModelAssets? assets)
     {
         Exception? first = null;
         try
         {
-            if (assets is IViewModelAssetLifecycle lifecycle) await lifecycle.DisposeAsync(value);
-            else if (value is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
+            ValueTask disposal = default;
+            if (assets is IViewModelAssetLifecycle lifecycle) disposal = lifecycle.DisposeAsync(value);
+            else if (value is IAsyncDisposable asyncDisposable) disposal = asyncDisposable.DisposeAsync();
             else if (value is IDisposable disposable) disposable.Dispose();
+
+            if (disposal.IsCompleted) disposal.GetAwaiter().GetResult();
+            else await new UiTask(disposal.AsTask(), this);
         }
         catch (Exception error) { Failure(ref first, error); }
         try { assets?.Release(value); } catch (Exception error) { Failure(ref first, error); }
@@ -188,16 +268,19 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         _commands.Add(execution);
         scope.Add(execution);
         Observe(execution.Completion, null, execution);
-        execution.Start(Run); return execution.Completion;
+        execution.Start(Run);
+        return execution.Completion;
+
         async Task Run()
         {
             Exception? first = null;
+            using var lifetime = execution;
             Task? action = null;
             try
             {
                 NotifyCommand(vm, command);
                 action = vm.Execute(command, parameter, execution.Token);
-                await action;
+                await new UiTask(action, this);
             }
             catch (Exception error)
             {
@@ -210,6 +293,14 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
             if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
         }
     }
+    private void ResumePending()
+    {
+        if (Environment.CurrentManagedThreadId != _owner)
+            throw new InvalidOperationException("Observe MVVM tasks on the runtime's UI thread.");
+        while (_pendingContinuations.TryDequeue(out var resume))
+            resume();
+    }
+
     internal static void CollectResult(Task task, ref Exception? first)
     {
         if (task.IsFaulted) CollectFaults(task, ref first);
@@ -248,6 +339,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     /// <summary>Engine adapters call this from their persistent frame observer.</summary>
     public void ObserveTasks()
     {
+        ResumePending();
         Exception? first = null;
         DrainCompleted(ref first);
         if (_observeDisposal && _dispose?.IsCompleted == true)
@@ -277,29 +369,41 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         foreach (var command in _commands.Where(command => !command.IsCaller).ToArray())
             try { command.Cancel(); } catch (Exception error) { Failure(ref first, error); }
         foreach (var scope in _scopes.ToArray())
-            try { await scope.DisposeAsync(); } catch (Exception error) { Failure(ref first, error); }
+            try { await new UiTask(scope.DisposeAsync().AsTask(), this); } catch (Exception error) { Failure(ref first, error); }
         var callers = new HashSet<Task>(_commands.Where(command => command.IsCaller).Select(command => command.Completion));
-        first = await WaitForTasksAsync(_tasks.Select(entry => entry.Task).Where(task => !callers.Contains(task) && !_releases.Contains(task)), first);
+        first = await WaitOnUiAsync(
+            _tasks.Select(entry => entry.Task).Where(task => !callers.Contains(task) && !_releases.Contains(task)), first);
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
     private async Task DisposeCoreAsync()
     {
         Exception? first = null;
-        try { await _close!; } catch (Exception error) { Failure(ref first, error); }
-        first = await DrainTasksAsync(first);
+        try { await new UiTask(_close!, this); } catch (Exception error) { Failure(ref first, error); }
+        first = await new UiResult(DrainTasksAsync(first), this);
         foreach (var owned in _owned.AsEnumerable().Reverse())
             try { await Release(owned.Value, owned.Assets); } catch (Exception error) { Report(error, "MVVM shared VM release"); Failure(ref first, error); }
         _owned.Clear(); _shared.Clear(); _globals.Clear(); _commands.Clear(); _releases.Clear(); _tasks.Clear();
         Plans.Clear();
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
+    internal UiResult WaitOnUiAsync(IEnumerable<Task> tasks, Exception? first = null)
+    {
+        return new UiResult(WaitForTasksAsync(tasks, first, this), this);
+    }
+
     // A canceled Task can synthesize a new TaskCanceledException on every await.
     private static readonly ConditionalWeakTable<Task, OperationCanceledException> Cancellations = new();
-    internal static async Task<Exception?> WaitForTasksAsync(IEnumerable<Task> tasks, Exception? first = null)
+    internal static async Task<Exception?> WaitForTasksAsync(IEnumerable<Task> tasks, Exception? first = null,
+        MvvmRuntime? runtime = null)
     {
         var batch = tasks.Distinct().ToArray();
         var completion = Task.WhenAll(batch);
-        try { await completion; }
+        try
+        {
+            // An unrelated worker can be the last task in a batch that also owns commands.
+            if (runtime == null) await completion;
+            else await new UiTask(completion, runtime);
+        }
         catch
         {
             foreach (var task in batch) CollectFaults(task, ref first);
@@ -325,12 +429,6 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     }
     internal void Report(Exception error, string context)
     { try { Log.Exception(error, context); } catch (Exception loggingError) { Exception? first = error; Failure(ref first, loggingError); } }
-    internal sealed class ReferenceComparer : IEqualityComparer<object>
-    {
-        internal static readonly ReferenceComparer Instance = new();
-        public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
-        public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
-    }
 }
 
 public sealed class MvvmNodeExtension : IUINodeExtension, INodePresentationExtension
