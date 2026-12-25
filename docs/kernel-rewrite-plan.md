@@ -426,10 +426,10 @@ node scripts/Check-Docs.mjs
 
 **场景。** 商店内嵌确认框时，购买按钮必须停用，确认框和遮罩仍能响应。详情换参期间，显示的物品和待交付的参数可能不同，暂停该页的新操作。隐藏一个独立窗口时，其他窗口仍能使用。完整规则见[输入保护](design-decisions.md#输入保护)。
 
-- [ ] **Core。** 公开的 `IsInteractive` 表示节点自己的控件能否响应。内部 `CanRouteInput` 保留通向子页的原生层级。检查嵌套弹窗的按钮、遮罩、焦点遍历、撤回和关闭后的恢复。已开始的回调可以完成作答。
-- [ ] **View 与 MVVM。** 普通点击、命令和双向编辑共用 `IsInteractive`。删除 `AllowsControlInput()` 及换参期间的输入例外。保留入场预览、隐藏和行复用检查。显式显示需要接收输入的测试节点，并保留隐藏节点拒绝输入的反例。
-- [ ] **操作边界。** 验证换参提交前不向任一 VM 写入，成功后只写新 VM，失败或取消后恢复旧 VM。独立窗口各自保护，验证在同级窗口隐藏时仍能请求关闭。已有命令、按钮组和结构操作各自按原有时序结束。
-- [ ] **交付。** 复核 Core、MVVM、生成器、两端原生场景、包内程序集及双语说明。Unity 只在隔离项目中使用 `-batchmode -nographics`，逐次核对空渲染设备。
+- [x] **Core。** 公开的 `IsInteractive` 表示节点自己的控件能否响应。内部 `CanRouteInput` 保留通往子页的原生输入通路。隐藏父窗口时保留未作答的弹窗，同时释放输入。重新显示时尊重当前弹窗归属。已覆盖[嵌套弹窗、遮罩和原生恢复失败](../tests/UIFramework.Tests/ModalKernelTests.cs)。
+- [x] **View 与 MVVM。** 普通点击、命令和双向编辑共用 `IsInteractive`。删除 `AllowsControlInput()` 及换参期间的输入例外。保留预览、隐藏和行复用检查。需要接收输入的测试节点显式显示，同时验证[隐藏节点拒绝输入](../tests/UIFramework.Mvvm.Tests/ModalInputTests.cs)。
+- [x] **操作边界。** 换参期间拒绝新命令和编辑。失败或取消时，在[原生输入恢复前还原参数](../tests/UIFramework.Tests/TypedContainerTests.cs)。注册式窗口只保护目标实例，[同级窗口可发起关闭](../tests/UIFramework.Tests/OperationQueueTests.cs)。已有操作、按钮组和弹窗作答按原有时序结束。
+- [x] **交付。** `bec0515` 上独立验证本节改动。Release 通过 Core 423、MVVM 339、生成器 19 项。Godot 4.7.2 .NET 无头 Core 场景、客户端 192 项和寿命 19 项通过。Unity 2022.3.62f3 隔离兼容工程 Play Mode 通过 Core 12 项、客户端 47 项，含对工作线程调用在写入或记录日志前即被拒绝的检查。所有启动均核对 `-batchmode -nographics` 和空渲染设备。包内 Core、MVVM 的 DLL 与 PDB 和 Release 产物逐字节一致。未验证 Unity 6、图形渲染或导出包。
 
 ### 其余阶段 10 工作
 
