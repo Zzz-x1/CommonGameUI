@@ -13,9 +13,19 @@ internal sealed partial class WindowRequest
     internal UIOperation? RevokeExpiredPages()
     {
         UIOperation? pending = null;
-        foreach (var entry in Owner.Openings)
-            if (entry.Dialog?.Expired == true)
-                pending = Context.Kernel.CancelPages(entry.Instance!) ?? pending;
+        // A child cancellation callback can expire an earlier dialog whose
+        // child is ready to publish in this batch. Only new revocations can cascade.
+        bool again;
+        do
+        {
+            again = false;
+            foreach (var entry in Owner.Openings)
+            {
+                if (entry.Dialog?.Expired != true) continue;
+                pending = Context.Kernel.CancelPages(entry.Instance!, out bool revoked) ?? pending;
+                again |= revoked;
+            }
+        } while (again);
         return pending;
     }
 
