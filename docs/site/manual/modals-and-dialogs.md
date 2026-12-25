@@ -2,6 +2,8 @@
 
 用于暂时阻止背景操作的窗口，例如商品详情上的购买确认、退出确认。顶层弹窗获得输入；打开新弹窗时，**下层弹窗保留实例并保持可见**，关闭后恢复其交互。
 
+先用 `await` 等待父面板显示或所属 Tab 切换完成，再打开弹窗。打开时若容器的 `IsActive` 为 `false`，操作以 `InvalidOperationException` 失败。`EnqueueDialogAsync` 在轮到该请求时检查。关闭或取消已有弹窗时会跳过这项检查。
+
 ## UI 线程上的强类型弹窗
 
 设置页需要当场确认是否恢复默认值时，用 `ShowDialogAsync`。窗口定义、参数和结果类型应与 View 一致。下面使用 Godot 控件并引入 `using UIFramework.Godot;`。Unity 项目改用预制体地址及对应的文本控件。需要动画时可在 View 的 `OnCreate` 中设置 [`Transition`](transitions.md)，也可在本次显示时传入 `transition`。

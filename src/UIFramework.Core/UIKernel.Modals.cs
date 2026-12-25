@@ -45,6 +45,7 @@ internal sealed partial class UIKernel
         {
             modal.VerifyModal();
             if (slot.Window!.Action != WindowAction.Open) return;
+            modal.VerifyActiveForOpen();
             if (modal.Top != null || ui.PendingModal != null) return;
             ui.PendingModal = modal;
             BlockBackground(ui.Root);

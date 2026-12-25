@@ -2,6 +2,8 @@
 
 Use it for windows that temporarily block background input, such as purchase confirmation over product details or quit confirmation. The top modal owns input. When another modal opens, **lower modals retain their instances and remain visible**. Closing it restores input to the previous modal.
 
+Use `await` to let the parent panel finish showing or the tab finish switching before opening a modal. If the container's `IsActive` is `false`, the open operation fails with `InvalidOperationException`. `EnqueueDialogAsync` checks this when the request reaches the front of the queue. Closing or canceling an existing dialog skips this check.
+
 ## Typed dialogs on the UI thread
 
 Use `ShowDialogAsync` for a question that the current window must resolve, such as resetting settings. Supply a resource and a View with matching argument and result types. This example uses Godot controls and `using UIFramework.Godot;`. In Unity supply a prefab path and update its label with the Unity adapter. Set [`Transition`](transitions.md) in the View’s `OnCreate` or pass `transition` to this call.

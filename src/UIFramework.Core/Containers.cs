@@ -852,6 +852,7 @@ public partial class ModalContainerNode : ContainerNode
         {
             if (Outstanding != 0 || Top != null || Context.PendingModal != null || Context.IsModalInputBlocked || (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this))
                 throw new InvalidOperationException("Another modal container owns input or is preparing a modal operation.");
+            VerifyActiveForOpen();
             var source = Context.InputOwnerNode?.Presentation as ModalRecord;
             if (FocusBeforeOperation != null && (source?.Node.Element is not { } scope || !Context.Host.ContainsFocus(scope, FocusBeforeOperation)))
                 source = null;

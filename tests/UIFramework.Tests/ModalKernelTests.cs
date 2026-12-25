@@ -193,6 +193,76 @@ public sealed class ModalKernelTests
         return call.GetResult().View;
     }
 
+    private async Task<(PanelContainerNode Panels, WindowRef<Settings> Shop)> AttachShopDialogs(UIContext ui)
+    {
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var open = panels.OpenAsync(settings);
+        host.Tick();
+        var shop = open.GetResult();
+        modal.ConfigureBackdrop(masks);
+        await modal.AttachAsync(shop.View, "ShopDialogs");
+        return (panels, shop);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HiddenPanelRejectsNewModalsBeforeLoading(bool questionDialog)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        var hide = panels.HideAsync(shop);
+        host.Tick();
+        hide.GetResult();
+        Assert.False(modal.IsActive);
+
+        UIOperation rejected = questionDialog ? modal.ShowDialogAsync(question, "Leave?") : modal.OpenAsync(settings);
+        Assert.Null(ui.PendingModal);
+        host.Tick();
+        Assert.True(rejected.IsCompleted);
+        var failure = Assert.Throws<InvalidOperationException>(rejected.GetResult);
+        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.Single(loader.Loaded);
+        Assert.Empty(masks.Made);
+        Assert.Null(modal.Current);
+        Assert.Null(ui.InputOwner);
+
+        var show = panels.ShowAsync(shop);
+        host.Tick();
+        show.GetResult();
+        var answer = modal.ShowDialogAsync(question, "Leave?");
+        host.Tick();
+        Assert.Same(Current, ui.InputOwner);
+        Current.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
+    }
+
+    [Fact]
+    public async Task HiddenPanelAllowsDialogCancellationButRejectsQueuedOpening()
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        using var cancel = new CancellationTokenSource();
+        var active = modal.ShowDialogAsync(question, "First", cancel.Token);
+        host.Tick();
+        var next = modal.EnqueueDialogAsync(question, "Second");
+        var hide = panels.HideAsync(shop);
+        host.Tick();
+        hide.GetResult();
+        cancel.Cancel();
+        host.Tick();
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => active.GetResult());
+        Assert.True(next.IsCompleted);
+        Assert.Throws<InvalidOperationException>(() => next.GetResult());
+        Assert.Equal(2, loader.Loaded.Count);
+        Assert.Single(masks.Made);
+        Assert.Null(modal.Current);
+        Assert.Null(ui.InputOwner);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

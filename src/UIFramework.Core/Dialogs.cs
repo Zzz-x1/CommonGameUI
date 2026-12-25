@@ -97,6 +97,12 @@ public partial class ModalContainerNode
             throw new InvalidOperationException("Another modal container owns input or is preparing a modal operation.");
     }
 
+    internal void VerifyActiveForOpen()
+    {
+        if (!IsActive)
+            throw new InvalidOperationException("Cannot open a dialog in an inactive container.");
+    }
+
     public UIOperation<WindowRef<TView>> OpenAsync<TView>(Window<TView> window,
         CancellationToken cancellationToken = default, IUITransition? transition = null) where TView : WindowView, new()
     {

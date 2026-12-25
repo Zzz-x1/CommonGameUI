@@ -86,9 +86,12 @@ public class ModalOwnershipTests
         await tabs.BindAsync("Offers", offers);
         await tabs.BindAsync("History", history);
         var modals = await Attach<ModalContainerNode>(offers);
-        var confirm = await modals.OpenAsync<Window>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => modals.OpenAsync<Window>());
         Assert.Null(ui.InputOwner);
-        await tabs.SwitchAsync("Offers"); Assert.Same(confirm, ui.InputOwner);
+        Assert.Null(modals.Current);
+        await tabs.SwitchAsync("Offers");
+        var confirm = await modals.OpenAsync<Window>();
+        Assert.Same(confirm, ui.InputOwner);
         await tabs.SwitchAsync("History"); Assert.Null(ui.InputOwner); Assert.True(history.IsInteractive);
         await tabs.SwitchAsync("Offers"); Assert.Same(confirm, ui.InputOwner);
         var details = await pages.PushAsync<Window>();
