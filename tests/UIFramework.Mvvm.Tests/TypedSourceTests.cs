@@ -2,6 +2,16 @@ using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
 
+// These types must compile without generated references from a different file.
+[ViewModel]
+file readonly record struct LocalArgs(int Id);
+
+file static class LocalHolder
+{
+    [ViewModel]
+    public readonly record struct NestedArgs(int Id);
+}
+
 [ViewModel]
 public readonly record struct OfferArgs(PlayerVm Player, PlayerVm Preview, int ItemId);
 

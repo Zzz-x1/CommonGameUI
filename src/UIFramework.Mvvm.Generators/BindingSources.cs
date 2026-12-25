@@ -49,8 +49,14 @@ public sealed partial class ControlAdapterGenerator
     private static bool Accessible(INamedTypeSymbol type)
     {
         for (var current = type; current != null; current = current.ContainingType)
+        {
             if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
                 return false;
+            // Unity's Roslyn predates IsFileLocal. Newer compilers report file types as internal.
+            if (current.DeclaredAccessibility == Accessibility.Internal && current.DeclaringSyntaxReferences.Any(r =>
+                ((TypeDeclarationSyntax)r.GetSyntax()).Modifiers.Any(m => m.Text == "file")))
+                return false;
+        }
         return true;
     }
 
