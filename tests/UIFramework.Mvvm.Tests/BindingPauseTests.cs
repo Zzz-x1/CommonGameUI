@@ -1,12 +1,13 @@
 using System.Collections.ObjectModel;
 using UIFramework.Mvvm;
+using UIFramework.Tests;
 using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
 
 public sealed partial class BindingPauseTests
 {
-    private sealed class Host : IUIHost, IUILog
+    private sealed class Host : IUIHost, ITestFrameHost, IUILog
     {
         public readonly List<Exception> Errors = new();
         public void VerifyAccess() { }

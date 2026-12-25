@@ -24,8 +24,8 @@ $taskAuthoringLog = Join-Path $taskWorkspace 'artifacts/unity-native-authoring.l
 & unity run $taskProject --editor-path $UnityPath --timeout 180 --format json -- -nographics -executeMethod UIFramework.Tests.Unity.NativeTestAssets.Build -logFile $taskAuthoringLog
 if ($LASTEXITCODE -ne 0) { throw "Native asset authoring failed; see $taskAuthoringLog" }
 $taskResults = Join-Path $taskWorkspace 'artifacts/unity-native-results.xml'
-& unity test $taskProject --editor-path $UnityPath --mode PlayMode --filter UIFramework.Tests.Unity.NativeNodeTests --output $taskResults --timeout 180 --format json
+& unity test $taskProject --editor-path $UnityPath --mode PlayMode --filter UIFramework.Tests.Unity.NativeNodeTests --output $taskResults --timeout 180 --format json -- -nographics
 if ($LASTEXITCODE -ne 0) { throw "Native node tests failed; see $taskResults" }
 [xml]$taskReport = Get-Content -LiteralPath $taskResults
 $taskReport.'test-run' | Select-Object result, total, passed, failed
-if ($taskReport.'test-run'.result -ne 'Passed' -or [int]$taskReport.'test-run'.total -ne 12) { throw "Unexpected native test result; see $taskResults" }
+if ($taskReport.'test-run'.result -ne 'Passed' -or [int]$taskReport.'test-run'.total -ne 14) { throw "Unexpected native test result; see $taskResults" }

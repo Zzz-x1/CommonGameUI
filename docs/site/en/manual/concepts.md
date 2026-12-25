@@ -35,7 +35,7 @@ In Godot, import `UIFramework` and `UIFramework.Godot`; pageMount is a `Control`
 
 ## Window ownership during transitions
 
-When returning from item details, a transition can reveal the inventory while `Current` and `History` still describe the committed pages. After playback, the container updates history, visibility and input before notifying the view. Canceling a return restores the surviving pages. If a scene destroys an intermediate page in a pending batch return, that return is canceled and the destroyed page leaves history.
+When returning from item details, a transition can reveal the inventory while `Current` and `History` still describe the committed pages. After playback, the container updates history, visibility and input before notifying the view. Canceling a return restores the surviving pages. If a scene destroys an intermediate page during a [direct return](stacks.md#return-directly-to-a-window), the stack removes that page and the transition continues.
 
 A Panel tracks open windows and their individual visibility. A Stack tracks openings in order. A Modal tracks ordered openings with their backdrops and focus. A Tab tracks embedded pages and the selected name. Custom containers deriving directly from `ContainerNode` implement `protected override bool IsPresented(UINode child)` to return the child's local visibility from their committed records. Commit, recovery and scene disposal use the same rule.
 

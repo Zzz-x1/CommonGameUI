@@ -30,7 +30,7 @@ public class ModalOwnershipTests
         return container;
     }
 
-    [Fact] public async Task ShowingRetainedPanelDoesNotDisplaceAnotherVisibleModal()
+    [Fact] public Task ShowingRetainedPanelDoesNotDisplaceAnotherVisibleModal() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -53,9 +53,9 @@ public class ModalOwnershipTests
         Assert.Same(confirm, ui.InputOwner);
         Assert.Same(confirm.Element, host.Focus);
         Assert.True(confirm.IsInteractive);
-    }
+    });
 
-    [Fact] public async Task ClosingHiddenTopNeverStealsFocusAndRestoresItsPreviousModalOnShow()
+    [Fact] public Task ClosingHiddenTopNeverStealsFocusAndRestoresItsPreviousModalOnShow() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -74,13 +74,13 @@ public class ModalOwnershipTests
         await panels.ShowAsync(shop);
         Assert.Same(lower, ui.InputOwner);
         Assert.True(lower.IsInteractive);
-    }
+    });
 
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task RetainedRegisteredDialogEndsWithoutDisturbingReconnect(bool cancel, bool covered)
+    public Task RetainedRegisteredDialogEndsWithoutDisturbingReconnect(bool cancel, bool covered) => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         ui.Register(() => new BoolDialog(), "Confirm");
@@ -89,6 +89,7 @@ public class ModalOwnershipTests
         var modals = await Attach<ModalContainerNode>(shop);
         using var token = new CancellationTokenSource();
         var answer = modals.ShowDialogAsync<BoolDialog, bool>(cancellationToken: token.Token);
+        FrameTest.Tick();
         var confirm = Assert.IsType<BoolDialog>(modals.Current);
         var cover = covered ? await modals.OpenAsync<Window>() : null;
         await panels.HideAsync(shop);
@@ -111,10 +112,10 @@ public class ModalOwnershipTests
         Assert.True(reconnect.IsInteractive);
         Assert.Same(focus, host.Focus);
         Assert.Empty(host.Errors);
-    }
+    });
 
     [Fact]
-    public async Task ExplicitCloseStillRequiresTheTopRegisteredModal()
+    public Task ExplicitCloseStillRequiresTheTopRegisteredModal() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out _);
         var modals = await Attach<ModalContainerNode>(ui.Root);
@@ -124,10 +125,10 @@ public class ModalOwnershipTests
         Assert.Same(top, ui.InputOwner);
         await modals.CloseAsync(top);
         Assert.Same(lower, modals.Current);
-    }
+    });
 
     [Fact]
-    public async Task RetainedRegisteredBackdropCannotDismissOrBlockReconnect()
+    public Task RetainedRegisteredBackdropCannotDismissOrBlockReconnect() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -143,8 +144,10 @@ public class ModalOwnershipTests
         var gate = new TaskCompletionSource<bool>();
         confirm.Transition = Transitions.Async(_ => gate.Task);
         var close = modals.CloseAsync(confirm);
+        FrameTest.Tick();
         try
         {
+            Assert.False(close.IsCompleted);
             Assert.Same(reconnect, ui.InputOwner);
             Assert.Same(reconnect.Element, host.Focus);
             Assert.True(reconnect.IsInteractive);
@@ -157,9 +160,9 @@ public class ModalOwnershipTests
         }
         Assert.Same(reconnect, ui.InputOwner);
         Assert.Empty(host.Errors);
-    }
+    });
 
-    [Fact] public async Task StackCoverAndReturnAndTabHideAndSwitchFollowCommittedVisibility()
+    [Fact] public Task StackCoverAndReturnAndTabHideAndSwitchFollowCommittedVisibility() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out _);
         var pages = await Attach<StackContainerNode>(ui.Root);
@@ -181,10 +184,10 @@ public class ModalOwnershipTests
         Assert.Null(ui.InputOwner); Assert.True(details.IsInteractive);
         await pages.PopAsync(playAnimation: true); Assert.Same(confirm, ui.InputOwner);
         await tabs.HideAsync(); Assert.Null(ui.InputOwner);
-    }
+    });
 
     [Fact]
-    public async Task HidingRegisteredPanelOnlyLocksItsOwnSubtreeUntilCancellation()
+    public Task HidingRegisteredPanelOnlyLocksItsOwnSubtreeUntilCancellation() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out _);
         ui.Register(() => new PausableWindow());
@@ -202,9 +205,9 @@ public class ModalOwnershipTests
         Assert.True(available);
         Assert.True(shop.IsInteractive);
         Assert.True(lobby.IsInteractive);
-    }
+    });
 
-    [Fact] public async Task CancelingParentHideRetainsModalAndFocus()
+    [Fact] public Task CancelingParentHideRetainsModalAndFocus() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         ui.Register(() => new PausableWindow());
@@ -220,5 +223,5 @@ public class ModalOwnershipTests
         Assert.Same(confirm, ui.InputOwner);
         Assert.True(confirm.IsInteractive);
         Assert.Same(confirm.Element, host.Focus);
-    }
+    });
 }

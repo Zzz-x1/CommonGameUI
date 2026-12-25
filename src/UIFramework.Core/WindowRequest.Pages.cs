@@ -6,7 +6,6 @@ internal sealed partial class WindowRequest
     private readonly WindowRef? _parent;
     private List<EmbeddedTabs.Page>? _pages;
     private int _prepared;
-    internal bool Revoked;
 
     internal WindowRequest(EmbeddedTabs group, EmbeddedTabs.Page? page)
     {
@@ -128,6 +127,11 @@ internal sealed partial class WindowRequest
     internal bool Uses(UINode node)
     {
         if (View == node || Owner == node || _source == node || Next == node || _page?.View == node) return true;
+        if (_removed != null)
+        {
+            foreach (var entry in _removed)
+                if (entry.Instance == node) return true;
+        }
         if (_pages != null)
         {
             foreach (var page in _pages)

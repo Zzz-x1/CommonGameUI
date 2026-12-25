@@ -35,14 +35,14 @@ await pages.PushAsync(itemDetails, itemId, transition: pair);
 await pages.PopAsync();
 ```
 
-本次调用的配置优先，其次是目标 View 的 `Transition`，最后是容器的 `DefaultTransition`。直接返回原来那次打开的页面时，沿用已选组合，也可以在返回调用中覆盖。跨层返回按实际目标页重新选择。
+本次调用的配置优先，其次是目标 View 的 `Transition`、直接容器的 `DefaultTransition` 和 `ui.DefaultTransition`。上下文初值为 `Transitions.None`。直接返回原来那次打开的页面时，沿用已选效果，包括显式的 `Transitions.None`。返回请求可以覆盖这个选择。打开时没有配置效果的页面，返回时可以继承之后设置的默认效果。跨层返回按实际目标页重新选择。
 
 `Pair` 的每个方向可以是单个效果或一个 `Group`。单个关闭效果作用于离开的页面。组内的 `exit`、`enter` 和 `shared` 各接收单个效果。`context.Source` 与 `context.Target` 表示实际两端，任一端都可能为空。用 `context.Entering` 区分方向，Tab 动画还可通过 `SourceIndex` 和 `TargetIndex` 读取声明顺序。
 
 ### 根据设置或控件选择效果
 
-- 需要根据动效设置跳过整次播放时，在窗口或 `Pair` 的对应方向使用 `Transitions.Select`。异步准备结果应用后，选择器只执行一次。返回 `Transitions.None` 与直接指定它一样，无需等待动画所需的可见行。
-- 需要查找物品图标时，在 `shared` 段使用 `Transitions.Select`，或在效果的 `Prepare` 中查找。此时绑定已刷新，布局和可见行已就绪。即使缺少一端，配置的 `shared` 仍会执行。若物品已移除，选择器可返回 `Transitions.None`，只跳过图标动画。
+- 需要根据动效设置跳过整次播放时，在窗口或 `Pair` 的对应方向使用 `UIFramework.Transitions.Select`。异步准备结果应用后，选择器只执行一次。返回 `Transitions.None` 与直接指定它一样，无需等待动画所需的可见行。
+- 需要查找物品图标时，在 `shared` 段使用 `UIFramework.Transitions.Select`，或在效果的 `Prepare` 中查找。此时绑定已刷新，布局和可见行已就绪。即使缺少一端，配置的 `shared` 仍会执行。若物品已移除，选择器可返回 `Transitions.None`，只跳过图标动画。
 
 第一次采样前，缓存重开的窗口也已排到正确层级。多个 Panel 按请求受理顺序排列。播放期间输入仍受保护，当前窗口和窗口外的参数绑定尚未切换。窗口操作取消或必要布局失败时，框架撤回入场显示并保留原页面顺序。项目负责清理自己创建的动画对象。
 
@@ -74,19 +74,23 @@ await pages.PopAsync();
 
 ## 用法
 
-优先级：节点 Transition → 直接容器 ChildTransition → Context.DefaultTransition。默认 Instant；容器配置不穿透后代容器。
+两种调用方式都会继承 `ui.DefaultTransition`。显式指定 `Transitions.None` 会停止继承。注册式节点还可以用 `playAnimation: false` 跳过本次动画。两个引擎使用 Core 的选择器，效果由各自的适配器提供。以下以 Unity 为例。
 
 ```csharp
-var fade = Transitions.Fade(.15);
-var slide = Transitions.SlideHorizontal(.20, targetPath: "Content");
+var fade = UIFramework.Unity.Transitions.Fade();
+var slide = UIFramework.Unity.Transitions.SlideHorizontal(targetPath: "Content");
 ui.DefaultTransition = fade;
-pages.ChildTransition = Transitions.Select(context =>
+pages.DefaultTransition = UIFramework.Transitions.Select(context =>
     context.Direction == TransitionDirection.Backward ? fade :
     context.Source is ShopView ? slide : fade);
 var inventory = await pages.PushAsync<InventoryView>();
-// The ordering/state properties are available on every node:
 inventory.TransitionOrder = 10;
 inventory.TransitionChanged += state => decoration.Update(state.Progress);
+var snapshot = inventory.TransitionState;
+float progress = snapshot?.Progress ?? 0;
+TransitionPhase? phase = snapshot != null && snapshot.IsRunning
+    ? snapshot.Context.Phase
+    : (TransitionPhase?)null;
 await pages.PopAsync(playAnimation: true);
 ```
 

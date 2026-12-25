@@ -6,16 +6,17 @@ internal class PresentationSession(ContainerNode container, UINode node)
 {
     internal readonly Guid ContainerId = container.Id;
     internal readonly UINode Node = node;
-    internal bool Ended;
-    internal int PendingExits;
-    internal object? ExitFocus;
-    internal Task? EndTask, CloseTask;
+    internal bool Ended => EndTask != null;
+    internal bool Destroyed, Exiting;
+    internal Task? EndTask;
     private readonly TaskCompletionSource<Task> _closed = new();
 
     internal void End(Task completion)
     {
         if (Ended) return;
-        Ended = true; EndTask = completion;
+        // Normal navigation ends the opening before disposal. A lifetime loss ends it during disposal.
+        Destroyed = Node.State == NodeState.Disposing;
+        EndTask = completion;
         _closed.SetResult(completion);
     }
 
@@ -40,11 +41,19 @@ internal class PresentationSession(ContainerNode container, UINode node)
     }
 }
 
-/// <summary>UI-thread FIFO, with request-local completion and active-call dependencies.</summary>
+/// <summary>A container's serial lane. Only UIKernel advances it.</summary>
 internal sealed class ContainerOperations(ContainerNode owner)
 {
-    internal abstract class Request
+    internal enum Intent { Other, Close, CloseTo, Back }
+
+    internal abstract class Request(string operation, CancellationToken token, PresentationSession? target, bool allowCached, Intent intent)
     {
+        internal long Order;
+        internal readonly Intent Kind = intent;
+        internal readonly string Operation = operation;
+        internal readonly CancellationToken Token = token;
+        internal readonly PresentationSession? Target = target;
+        internal readonly bool AllowCached = allowCached;
         internal UINode.OperationFrame? Caller = UINode.CurrentOperation;
         internal ExecutionContext? Context = ExecutionContext.Capture()
             ?? throw new InvalidOperationException("Container operations require execution context flow.");
@@ -52,57 +61,74 @@ internal sealed class ContainerOperations(ContainerNode owner)
         internal Request? Predecessor;
         internal UINode? Leaving;
         internal IReadOnlyList<PresentationSession>? Removed;
-        internal readonly CancellationTokenSource Cancellation;
-        internal readonly CancellationToken Token;
         internal CancellationTokenRegistration Registration;
-        internal volatile bool Started;
+        internal Exception? Failure;
+        internal bool Settled;
         internal abstract Task Completion { get; }
-        internal abstract Task InvokeAsync();
-        internal abstract void Fail(Exception error);
-        internal abstract void Complete(Exception? error);
-        protected Request(CancellationTokenSource cancellation) { Cancellation = cancellation; Token = cancellation.Token; }
+        internal abstract Task InvokeAsync(CancellationToken cancellation);
+        internal abstract void Deliver();
         internal void Release()
         {
-            Registration.Dispose(); Cancellation.Dispose();
-            for (var frame = Caller; frame != null; frame = frame.Previous) frame.Request?.Dependencies.Remove(this);
+            Registration.Dispose();
+            for (var frame = Caller; frame != null; frame = frame.Previous)
+                frame.Request?.Dependencies.Remove(this);
             Leaving = null;
             Removed = null;
-            Dependencies.Clear(); Predecessor = null; Caller = null; Context = null;
+            Dependencies.Clear();
+            Predecessor = null;
+            Caller = null;
+            Context = null;
         }
     }
-    private sealed class Result<T>(T value, Exception? error)
-    { internal readonly T Value = value; internal readonly Exception? Error = error; }
-    private sealed class Request<T> : Request
+
+    private sealed class Request<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken token,
+        PresentationSession? target, bool allowCached, Intent intent) : Request(operation, token, target, allowCached, intent)
     {
-        private readonly Func<CancellationToken, Task<T>> _action;
-        private readonly TaskCompletionSource<Result<T>> _result = new();
-        private readonly Task<T> _completion;
+        private readonly TaskCompletionSource<bool> _delivered = new();
+        private Task<T>? _completion;
         private T _value = default!;
-        internal Request(Func<CancellationToken, Task<T>> action, CancellationTokenSource cancellation) : base(cancellation)
-        { _action = action; _completion = WaitAsync(); }
-        internal override Task Completion => _completion;
-        internal Task<T> Task => _completion;
+        internal override Task Completion => Task;
+        internal Task<T> Task => _completion ??= WaitAsync();
+
         private async Task<T> WaitAsync()
         {
-            var result = await _result.Task;
-            if (result.Error != null) ExceptionDispatchInfo.Capture(result.Error).Throw();
-            return result.Value;
+            await _delivered.Task;
+            if (Failure != null) ExceptionDispatchInfo.Capture(Failure).Throw();
+            return _value;
         }
-        internal override async Task InvokeAsync() { Token.ThrowIfCancellationRequested(); _value = await _action(Token); }
-        internal override void Complete(Exception? error) => _result.TrySetResult(new Result<T>(_value, error));
-        internal override void Fail(Exception error) => _result.TrySetResult(new Result<T>(default!, error));
+
+        internal override async Task InvokeAsync(CancellationToken cancellation)
+        {
+            _value = await action(cancellation);
+        }
+
+        internal override void Deliver()
+        {
+            _delivered.TrySetResult(true);
+        }
     }
+
     private static readonly AsyncLocal<Request?> Executing = new();
     internal static Request? ExecutingRequest => Executing.Value;
-    private readonly Queue<Request> _pending = new();
+    private readonly List<Request> _incoming = new();
+    private readonly List<Request> _pending = new();
+    private readonly List<Request> _members = new();
+    private int _admitted;
     private Request? _active;
-    private bool _draining;
-    private Exception? _failure;
-    private TaskCompletionSource<bool>? _idle;
-    private Task? _drain;
-    internal bool IsBusy => _draining;
-    internal Task CurrentTask => _active!.Completion;
-    internal Task WhenIdle => _draining ? _idle!.Task : _drain ?? Task.CompletedTask;
+    private CancellationTokenSource? _execution;
+    private CancellationToken _commitLifetime;
+    private TaskCompletionSource<bool>? _resume, _commit, _notify, _idle;
+    private Exception? _failure, _error;
+    private bool _stopping, _restart, _validated, _published, _finished, _advancing, _pendingCancellation;
+    internal bool Scheduled;
+    internal long Order { get; private set; }
+    internal ContainerNode Owner => owner;
+    internal UINode? Entering { get; private set; }
+    internal bool CanEnable => _validated && _commit != null && owner.IsActive && owner.ButtonLocks == 0 &&
+        owner.Presentation is not { Exiting: true } && (owner is ModalContainerNode || owner.Parent?.CanRouteInput == true);
+    internal bool IsBusy => _idle != null;
+    internal Task CurrentTask => _members[0].Completion;
+    internal Task WhenIdle => _idle?.Task ?? Task.CompletedTask;
 
     // A retained page keeps its Lifetime across openings. Stop only the queues
     // below departing pages and reject new child work until this request releases.
@@ -133,24 +159,27 @@ internal sealed class ContainerOperations(ContainerNode owner)
         if (removed == null) Collect(page);
         else
             for (int i = 0; i < removed.Count; i++)
-                Collect(removed[i].Node);
+                if (!removed[i].Ended) Collect(removed[i].Node);
         if (queues == null) return;
 
         // A writer may be awaiting another queue. Release pending callers and
         // signal all writers before waiting for any one of them to finish.
         foreach (var queue in queues)
         {
-            while (queue._pending.Count != 0)
+            foreach (var pending in queue._pending)
+                queue.Settle(pending, new OperationCanceledException(pending.Token));
+            queue._pending.Clear();
+            queue._restart = false;
+            try
             {
-                var pending = queue._pending.Dequeue();
-                pending.Release();
-                pending.Fail(new OperationCanceledException(pending.Token));
+                if (!queue._validated) queue._execution?.Cancel();
             }
-            try { queue._active?.Cancellation.Cancel(); }
             catch (Exception error) { owner.Context.Report(error, "Stop child operation"); }
+            queue.RetireIfIdle();
         }
         foreach (var queue in queues)
             await queue.WhenIdle;
+        await ResumeOnFrame();
         foreach (var queue in queues)
             if (queue._failure != null) ExceptionDispatchInfo.Capture(queue._failure).Throw();
     }
@@ -165,121 +194,385 @@ internal sealed class ContainerOperations(ContainerNode owner)
         return false;
     }
 
-    internal void Block(Exception failure) => _failure ??= failure;
-    internal void Verify(bool allowCached = false)
+    internal void Block(Exception failure)
     {
-        owner.Context.Host.VerifyAccess(); owner.Context.VerifyMutation();
-        owner.Context.VerifyStructure();
-        if (_failure != null) ExceptionDispatchInfo.Capture(_failure).Throw();
-        for (UINode? node = owner; node != null; node = node.Parent)
-        {
-            if (node.State is NodeState.Disposing or NodeState.Disposed)
-                throw new ObjectDisposedException(node.Name);
-            if (Departing(node)) throw new OperationCanceledException();
-        }
-        if (owner.State != NodeState.Ready || owner.IsCached && !allowCached)
-            throw new InvalidOperationException($"Container {owner.Name} is not available.");
-        for (var frame = UINode.CurrentOperation; frame != null; frame = frame.Previous)
-            if (frame.Active)
-                for (var node = frame.Node; node != null; node = node.Parent)
-                    if (ReferenceEquals(node, owner))
-                        throw new InvalidOperationException($"Reentrant structural operation on {owner.Name} from an active lifecycle or operation.");
+        _failure ??= failure;
     }
-    internal Task<T> Enqueue<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken token, bool allowCached)
+
+    internal Task<T> Enqueue<T>(string operation, Func<CancellationToken, Task<T>> action,
+        CancellationToken token, bool allowCached, PresentationSession? target = null, Intent intent = Intent.Other)
     {
-        Request<T>? request = null;
-        try
+        var ui = owner.Context;
+        ui.Host.VerifyAccess();
+        if (ui.Host is not IUIFrameHost)
+            throw new InvalidOperationException("Container requests require a UI frame host.");
+        if (_stopping || ui.Root.State != NodeState.Ready)
+            throw new ObjectDisposedException(owner.Name);
+        var request = new Request<T>(operation, action, token, target, allowCached, intent) { Order = ui.Kernel.NextRegisteredOrder() };
+        _incoming.Add(request);
+        _idle ??= new TaskCompletionSource<bool>();
+        ui.Kernel.WakeRegistered(this);
+        return request.Task;
+    }
+
+    // No callbacks during collection. Anything enqueued after the swap waits for the next frame.
+    internal void Collect()
+    {
+        Scheduled = false;
+        _admitted = _pending.Count;
+        foreach (var request in _incoming)
         {
-            Verify(allowCached); token.ThrowIfCancellationRequested();
-            var tokens = new List<CancellationToken> { token };
-            for (UINode? node = owner; node != null; node = node.Parent) tokens.Add(node.Lifetime);
-            request = new Request<T>(action, CancellationTokenSource.CreateLinkedTokenSource(tokens.ToArray()));
             request.Predecessor = _pending.LastOrDefault() ?? _active;
-            var callers = new HashSet<Request>();
-            for (var frame = request.Caller; frame != null; frame = frame.Previous)
-                if (frame.Active && frame.Request is { } caller && !caller.Completion.IsCompleted) callers.Add(caller);
-            foreach (var caller in callers)
-            {
-                if (Reaches(request, caller, new HashSet<Request>()))
-                    throw new InvalidOperationException($"Circular container operation dependency while requesting {operation} on {owner.Name}.");
-                caller.Dependencies.Add(request);
-            }
-            var queued = request;
-            request.Registration = request.Token.Register(() =>
-            { if (!queued.Started) queued.Fail(new OperationCanceledException(queued.Token)); });
-            _pending.Enqueue(request);
-            if (!_draining)
-            { _draining = true; _idle = new TaskCompletionSource<bool>(); _drain = DrainAsync(); }
-            return request.Task;
+            _pending.Add(request);
         }
-        catch (Exception error)
+        _incoming.Clear();
+        Order = _active?.Order ?? _pending.FirstOrDefault()?.Order ?? 0;
+    }
+
+    private void Wake()
+    {
+        owner.Context.Kernel.WakeRegistered(this);
+    }
+
+    private void Cancel()
+    {
+        _pendingCancellation = true;
+        Wake();
+    }
+
+    private void Admit(Request request)
+    {
+        // Requests from a child's cancellation callbacks still enter through the
+        // next frame, but cannot restart work while the parent is draining it.
+        for (UINode? node = owner; node != null; node = node.Parent)
+            if (Departing(node)) throw new OperationCanceledException(request.Token);
+        if (request.Token.IsCancellationRequested) _pendingCancellation = true;
+        else if (request.Token.CanBeCanceled)
+            request.Registration = ((IUIFrameHost)owner.Context.Host).RegisterCancellation(request.Token, Cancel);
+        for (var frame = request.Caller; frame != null; frame = frame.Previous)
         {
-            owner.ReportFailure(error, $"Submit {operation} {owner.Name}");
-            if (request != null) { request.Fail(error); request.Release(); return request.Task; }
-            return ThrowAsync<T>(error);
+            if (!frame.Active || frame.Request is not { } caller || caller.Settled) continue;
+            for (var node = frame.Node; node != null; node = node.Parent)
+                if (ReferenceEquals(node, owner))
+                    throw new InvalidOperationException($"Reentrant structural operation on {owner.Name} from an active lifecycle or operation.");
+            if (Reaches(request, caller, new HashSet<Request>()))
+                throw new InvalidOperationException($"Circular container operation dependency while requesting {request.Operation} on {owner.Name}.");
+            caller.Dependencies.Add(request);
         }
     }
-    private static async Task<T> ThrowAsync<T>(Exception error)
-    { await Task.CompletedTask; ExceptionDispatchInfo.Capture(error).Throw(); return default!; }
+
     private static bool Reaches(Request request, Request target, HashSet<Request> visited)
     {
         if (!visited.Add(request)) return false;
-        if (request.Completion.IsCompleted)
-            return request.Predecessor != null && Reaches(request.Predecessor, target, visited);
         if (ReferenceEquals(request, target)) return true;
         if (request.Predecessor != null && Reaches(request.Predecessor, target, visited)) return true;
         return request.Dependencies.Any(next => Reaches(next, target, visited));
     }
-    // Requests observe their own outcome; disposal also observes an unexpected drain failure.
-    private async Task DrainAsync()
+
+    internal void Advance()
     {
-        var idle = _idle!;
+        if (_stopping) return;
+        _advancing = true;
         try
         {
-            while (_pending.Count != 0)
+            for (var i = _admitted; i < _pending.Count; i++)
             {
-                var request = _pending.Dequeue();
-                if (request.Completion.IsCompleted) { request.Release(); continue; }
-                _active = request; request.Started = true;
-                Exception? error = null;
+                var request = _pending[i];
+                try { Admit(request); }
+                catch (Exception error)
+                {
+                    Reject(request, error);
+                    _pending.RemoveAt(i);
+                    CancelReturns(i--);
+                }
+            }
+            if (_finished) Finish();
+            while (_active == null && _pending.Count > 0)
+            {
+                _active = _pending[0];
+                _pending.RemoveAt(0);
+                _members.Add(_active);
+                if (!_active.Token.IsCancellationRequested || _active.Kind == Intent.CloseTo)
+                    JoinCloses();
+                if (!Reconcile()) continue;
+                Start();
+                break;
+            }
+            if (_active != null && !_validated && !_finished)
+            {
+                JoinCloses();
+                Reconcile();
+            }
+            if (_pendingCancellation)
+            {
+                _pendingCancellation = false;
+                for (int i = _pending.Count - 1; i >= 0; i--)
+                {
+                    var request = _pending[i];
+                    if (!request.Token.IsCancellationRequested) continue;
+                    Settle(request, new OperationCanceledException(request.Token));
+                    _pending.RemoveAt(i);
+                    CancelReturns(i);
+                }
+            }
+            if (_finished) Finish();
+            RetireIfIdle();
+        }
+        finally { _advancing = false; }
+    }
+
+    // A targetless return depends on its predecessor's structural outcome.
+    // A targeted request or new open starts a separate chain.
+    private void CancelReturns(int index)
+    {
+        while (index < _pending.Count && _pending[index].Kind == Intent.Back)
+        {
+            var request = _pending[index];
+            _pending.RemoveAt(index);
+            Settle(request, new OperationCanceledException(request.Token));
+        }
+        if (index < _pending.Count)
+            _pending[index].Predecessor = index == 0 ? _active : _pending[index - 1];
+    }
+
+    private void JoinCloses()
+    {
+        var active = _active!;
+        if (active.Kind == Intent.Other || active.Target == null || _execution?.IsCancellationRequested == true) return;
+        while (_pending.Count > 0)
+        {
+            var next = _pending[0];
+            if (next.Kind != Intent.Close || next.Target == null) return;
+            if (active.Kind == Intent.Close)
+            {
+                if (!ReferenceEquals(active.Target, next.Target)) return;
+            }
+            else if (!((ModalContainerNode)owner).Above(active.Target, next.Target)) return;
+            _members.Add(next);
+            _pending.RemoveAt(0);
+        }
+    }
+
+    // Cancellation belongs to each caller. The execution token only stops playback
+    // when no request needs it or a different target must be prepared.
+    private bool Reconcile()
+    {
+        var active = _active!;
+        if (_restart || _execution?.IsCancellationRequested == true) return false;
+        if (_execution != null && !_members.Exists(member => !member.Token.IsCancellationRequested))
+        {
+            // The final waiters observe a fully restored presentation, including input.
+            _execution.Cancel();
+            return false;
+        }
+        for (int i = _members.Count - 1; i >= 0; i--)
+        {
+            var member = _members[i];
+            if (!member.Token.IsCancellationRequested) continue;
+            _members.RemoveAt(i);
+            Settle(member, new OperationCanceledException(member.Token));
+        }
+        if (_members.Count != 0 && (active.Kind != Intent.CloseTo || !active.Token.IsCancellationRequested ||
+            ((ModalContainerNode)owner).CoversRange(active.Target!, _members))) return true;
+        _restart = _members.Count != 0;
+        if (_execution != null) _execution.Cancel();
+        else Finish();
+        return false;
+    }
+
+    private void Start()
+    {
+        var request = _active!;
+        try
+        {
+            owner.Context.VerifyStructure();
+            if (_failure != null) ExceptionDispatchInfo.Capture(_failure).Throw();
+            if (owner.State != NodeState.Ready || owner.IsCached && !request.AllowCached)
+                throw new InvalidOperationException($"Container {owner.Name} is not available.");
+            var tokens = new List<CancellationToken>();
+            for (UINode? node = owner; node != null; node = node.Parent)
+                tokens.Add(node.Lifetime);
+            _execution = CancellationTokenSource.CreateLinkedTokenSource(tokens.ToArray());
+            // Mono also captures a copy of the synchronization context. Keep
+            // continuations on this exact frame pump across publication barriers.
+            var pump = SynchronizationContext.Current;
+            ExecutionContext.Run(request.Context!, state =>
+            {
+                var previous = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(pump);
                 try
                 {
-                    await InvokeWithContext(request);
+                    Executing.Value = request;
+                    _ = ExecuteAsync(request, _execution.Token);
                 }
-                catch (Exception failure) { error = failure; owner.ReportFailure(failure, $"Queued operation {owner.Name}"); }
-                finally { _active = null; request.Release(); }
-                // Release an empty queue before resuming callers, so a follow-up request
-                // can start immediately with its own input lock in the same frame.
-                var emptied = _pending.Count == 0;
-                if (emptied) { _draining = false; idle.TrySetResult(true); }
-                request.Complete(error);
-                if (emptied) return;
-            }
+                finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            }, null);
         }
         catch (Exception error)
         {
-            Block(error); owner.ReportFailure(error, $"Drain operations {owner.Name}");
-            _active?.Fail(error);
-            while (_pending.Count != 0) { var request = _pending.Dequeue(); request.Fail(error); request.Release(); }
-            idle.TrySetException(error);
-            throw;
+            owner.ReportFailure(error, request.Operation);
+            _error = error;
+            _finished = true;
         }
-        finally { if (ReferenceEquals(_idle, idle)) _draining = false; idle.TrySetResult(true); }
     }
-    private Task InvokeWithContext(Request request)
+
+    private async Task ExecuteAsync(Request request, CancellationToken token)
     {
-        Task invocation = null!;
-        ExecutionContext.Run(request.Context!, _ =>
-        { Executing.Value = request; invocation = InvokeAsync(request); }, null);
-        return invocation;
+        try { await request.InvokeAsync(token); }
+        catch (Exception error)
+        {
+            _error = error;
+            owner.ReportFailure(error, request.Operation);
+        }
+        _finished = true;
+        if (_stopping) Finish();
+        else if (!_advancing) Wake();
     }
-    private async Task InvokeAsync(Request request)
-    { VerifyForExecution(); await request.InvokeAsync(); }
-    private void VerifyForExecution()
+
+    internal void Prepare()
     {
-        if (_failure != null) ExceptionDispatchInfo.Capture(_failure).Throw();
-        for (UINode? node = owner; node != null; node = node.Parent)
-            if (node.State is NodeState.Disposing or NodeState.Disposed || Departing(node))
-                throw new OperationCanceledException();
+        _advancing = true;
+        try
+        {
+            Resume();
+            if (_finished) Finish();
+        }
+        finally { _advancing = false; }
+    }
+
+    internal Task ResumeOnFrame()
+    {
+        return _advancing ? Task.CompletedTask : AwaitPreparation(nextFrame: true);
+    }
+
+    internal Task AwaitPreparation(bool nextFrame)
+    {
+        if (_stopping) return Task.CompletedTask;
+        _resume = new TaskCompletionSource<bool>();
+        if (nextFrame) Wake();
+        return _resume.Task;
+    }
+
+    private void Resume()
+    {
+        var resume = _resume;
+        _resume = null;
+        resume?.TrySetResult(true);
+    }
+
+    internal Task ReadyToCommit(UINode? target = null, CancellationToken lifetime = default)
+    {
+        if (_stopping) throw new OperationCanceledException();
+        Entering = target;
+        _commitLifetime = lifetime;
+        _commit = new TaskCompletionSource<bool>();
+        if (!_advancing) Wake();
+        return _commit.Task;
+    }
+
+    internal Task ReadyToNotify()
+    {
+        _published = true;
+        if (_stopping) return Task.CompletedTask;
+        _notify = new TaskCompletionSource<bool>();
+        if (!_advancing) Wake();
+        return _notify.Task;
+    }
+
+    internal void Validate()
+    {
+        if (_commit == null || _stopping) return;
+        _validated = Reconcile() && !_commitLifetime.IsCancellationRequested;
+    }
+
+    internal void Publish(ExceptionDispatchInfo? failure = null)
+    {
+        if (_commit == null) return;
+        var commit = _commit;
+        _commit = null;
+        Entering = null;
+        _commitLifetime = default;
+        _advancing = true;
+        try
+        {
+            if (_validated && failure != null) commit.TrySetException(failure.SourceException);
+            else commit.TrySetResult(true);
+        }
+        finally { _advancing = false; }
+    }
+
+    internal void Notify()
+    {
+        var notify = _notify;
+        _notify = null;
+        _advancing = true;
+        try
+        {
+            notify?.TrySetResult(true);
+            if (_finished) Finish();
+        }
+        finally { _advancing = false; }
+    }
+
+    private void Reject(Request request, Exception error)
+    {
+        owner.ReportFailure(error, request.Operation);
+        Settle(request, error);
+    }
+
+    private void Settle(Request request, Exception? error)
+    {
+        if (request.Settled) return;
+        request.Settled = true;
+        request.Failure = error;
+        if (!ReferenceEquals(request, _active)) request.Release();
+        owner.Context.Kernel.CompleteRegistered(request);
+    }
+
+    private void Finish()
+    {
+        if (_active == null) return;
+        if (_active.Settled) _active.Release();
+        _active = null;
+        if (_restart && !_stopping && (_error == null || _error is OperationCanceledException))
+            _pending.InsertRange(0, _members);
+        else
+        {
+            if (!_published && (_error != null || _members.Count == 0)) CancelReturns(0);
+            foreach (var request in _members)
+                Settle(request, _error);
+        }
+        _members.Clear();
+        _execution?.Dispose();
+        _execution = null;
+        _error = null;
+        _finished = _restart = _validated = _published = false;
+        if (_pending.Count != 0) Wake();
+        RetireIfIdle();
+    }
+
+    private void RetireIfIdle()
+    {
+        if (_active != null || _pending.Count != 0 || _incoming.Count != 0 || _idle == null) return;
+        var idle = _idle;
+        _idle = null;
+        owner.Context.Kernel.RetireRegistered(this);
+        idle.TrySetResult(true);
+    }
+
+    internal void Shutdown()
+    {
+        if (_stopping) return;
+        _stopping = true;
+        var error = new OperationCanceledException();
+        foreach (var request in _incoming) Settle(request, error);
+        _incoming.Clear();
+        foreach (var request in _pending) Settle(request, error);
+        _pending.Clear();
+        if (!_validated) _execution?.Cancel();
+        Resume();
+        Publish();
+        Notify();
+        RetireIfIdle();
     }
 }

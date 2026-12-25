@@ -1,3 +1,4 @@
+using UIFramework.Tests;
 using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
@@ -177,56 +178,62 @@ public sealed partial class BindingPauseTests
     }
 
     [Fact]
-    public async Task CachedWindowsDisconnectUntilReopenedAndReadOnlyTheLatestValue()
+    public Task CachedWindowsDisconnectUntilReopenedAndReadOnlyTheLatestValue()
     {
-        await using var ui = Context();
-        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
-        var windows = new PanelContainerNode();
-        await windows.AttachAsync(ui.Root, "Windows");
-        var shop = await windows.OpenAsync<UINode>();
-        var cart = new PlayerVm();
-        shop.SetViewModel("Cart", cart);
-        var values = new List<int>();
-        shop.Bind<int>("Cart.Amount", values.Add);
-        cart.Amount = 2;
-        await windows.CloseAsync(shop);
-        ui.GetMvvm().FlushBindings();
-        Assert.Equal(new[] { 0 }, values);
-        cart.Amount = 3;
-        Assert.Same(shop, await windows.OpenAsync<UINode>());
-        ui.GetMvvm().FlushBindings();
-        Assert.Equal(new[] { 0, 3 }, values);
-        await windows.CloseAsync(shop);
-        cart.Amount = 4;
-        await windows.ClearCacheAsync();
-        ui.GetMvvm().FlushBindings();
-        Assert.Equal(new[] { 0, 3 }, values);
+        return FrameTest.Run(async () =>
+        {
+            await using var ui = Context();
+            ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+            var windows = new PanelContainerNode();
+            await windows.AttachAsync(ui.Root, "Windows");
+            var shop = await windows.OpenAsync<UINode>();
+            var cart = new PlayerVm();
+            shop.SetViewModel("Cart", cart);
+            var values = new List<int>();
+            shop.Bind<int>("Cart.Amount", values.Add);
+            cart.Amount = 2;
+            await windows.CloseAsync(shop);
+            ui.GetMvvm().FlushBindings();
+            Assert.Equal(new[] { 0 }, values);
+            cart.Amount = 3;
+            Assert.Same(shop, await windows.OpenAsync<UINode>());
+            ui.GetMvvm().FlushBindings();
+            Assert.Equal(new[] { 0, 3 }, values);
+            await windows.CloseAsync(shop);
+            cart.Amount = 4;
+            await windows.ClearCacheAsync();
+            ui.GetMvvm().FlushBindings();
+            Assert.Equal(new[] { 0, 3 }, values);
+        });
     }
 
     [Fact]
-    public async Task HiddenWindowKeepsSubscriptionsAndShowsOnlyChangedValues()
+    public Task HiddenWindowKeepsSubscriptionsAndShowsOnlyChangedValues()
     {
-        await using var ui = Context();
-        ui.Register(() => new UINode());
-        var windows = new PanelContainerNode();
-        await windows.AttachAsync(ui.Root, "Windows");
-        var shop = await windows.OpenAsync<UINode>();
-        var offer = new OfferSource();
-        shop.SetViewModel("Offer", offer);
-        var values = new List<int>();
-        shop.Bind<int>("Offer.Price", values.Add, BindingUpdateTiming.Immediate);
-        await windows.HideAsync(shop);
-        Assert.Equal(1, offer.Subscribers);
-        offer.Price = 2;
-        offer.NotifyChanged("Price");
-        offer.Price = 3;
-        offer.NotifyChanged("Price");
-        ui.GetMvvm().FlushBindings();
-        Assert.Equal(new[] { 7 }, values);
-        await windows.ShowAsync(shop);
-        Assert.Equal(new[] { 7, 3 }, values);
-        await windows.HideAsync(shop);
-        await windows.ShowAsync(shop);
-        Assert.Equal(new[] { 7, 3 }, values);
+        return FrameTest.Run(async () =>
+        {
+            await using var ui = Context();
+            ui.Register(() => new UINode());
+            var windows = new PanelContainerNode();
+            await windows.AttachAsync(ui.Root, "Windows");
+            var shop = await windows.OpenAsync<UINode>();
+            var offer = new OfferSource();
+            shop.SetViewModel("Offer", offer);
+            var values = new List<int>();
+            shop.Bind<int>("Offer.Price", values.Add, BindingUpdateTiming.Immediate);
+            await windows.HideAsync(shop);
+            Assert.Equal(1, offer.Subscribers);
+            offer.Price = 2;
+            offer.NotifyChanged("Price");
+            offer.Price = 3;
+            offer.NotifyChanged("Price");
+            ui.GetMvvm().FlushBindings();
+            Assert.Equal(new[] { 7 }, values);
+            await windows.ShowAsync(shop);
+            Assert.Equal(new[] { 7, 3 }, values);
+            await windows.HideAsync(shop);
+            await windows.ShowAsync(shop);
+            Assert.Equal(new[] { 7, 3 }, values);
+        });
     }
 }

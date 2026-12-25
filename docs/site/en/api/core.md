@@ -4,7 +4,7 @@ Namespace: UIFramework. Signatures and defaults are listed below; see the [Manua
 
 ## UIContext
 
-Root is structural. Register is synchronous and rejects duplicate types. Null resource means a resource-less node. The generator passes attribute paths; handwritten registration must supply them explicitly. DefaultTransition starts as Instant and rejects null. Repeated disposal shares its outcome.
+Root is structural. Register is synchronous and rejects duplicate types. Null resource means a resource-less node. The generator passes attribute paths; handwritten registration must supply them explicitly. `DefaultTransition` starts as `Transitions.None` and rejects null. Repeated disposal shares its outcome.
 
 ```csharp
 UIContext(IUIHost host, IUIResourceLoader loader, IUILog? log = null)
@@ -87,8 +87,6 @@ IUITransition? Transition { get; set; }
 int TransitionOrder { get; set; }
 TransitionState? TransitionState { get; }
 bool IsTransitioning { get; }
-TransitionPhase? CurrentTransitionPhase { get; }
-float TransitionProgress { get; }
 event Action<TransitionState>? TransitionChanged;
 Func<CancellationToken, Task>? DismissRequested { get; set; }
 void AddLifecycle(INodeLifecycle handler)
@@ -142,14 +140,16 @@ protected Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? ente
 
 ## Containers and result dialogs
 
-WindowInstanceMode applies to Panel, Stack and Modal, defaults to Single, and deduplicates by registered type within one container. Panel restores hidden items; an existing Stack or Modal item follows PopTo or CloseTo. A current item returns immediately without replaying entry. Open Single instances reject new creation arguments; Multiple creates independent entries. Close/Pop destroy by default or cache with KeepAlive. Tab retains bound controls. Modal allows top-layer input. PopTo/CloseTo take live instances in their container; the current target completes without changes. ShowDialog waits for answer and cleanup; unanswered external closure cancels. RequestDismiss returns false when no handler is configured.
+Navigation calls queue requests on the UI thread. The Unity and Godot adapters drive the frame loop. A custom host implements `IUIFrameHost` and calls `Clock.Advance(deltaSeconds)` once per frame on the UI thread. Input protection begins when the kernel starts the operation. See [when requests run](../manual/async-and-errors.md#when-requests-run).
+
+WindowInstanceMode applies to Panel, Stack and Modal, defaults to Single, and deduplicates by registered type within one container. Panel restores hidden items; an existing Stack or Modal item follows PopTo or CloseTo. If the item is current when scheduled, the kernel reuses it without replaying entry. Open Single instances reject new creation arguments; Multiple creates independent entries. Close/Pop destroy by default or cache with KeepAlive. Tab retains bound controls. Modal allows top-layer input. PopTo/CloseTo take live instances in their container; the current target completes without changes. ShowDialog waits for answer and cleanup; unanswered external closure cancels. RequestDismiss returns false when no handler is configured.
 
 ### `ContainerNode : UINode`
 
 Default child transition.
 
 ```csharp
-IUITransition? ChildTransition { get; set; }
+IUITransition? DefaultTransition { get; set; }
 Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
 Task ClearCacheAsync(CancellationToken cancellationToken = default)
 ```
@@ -177,12 +177,16 @@ One current window with history; covered windows are hidden and Back restores th
 ```csharp
 UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 IReadOnlyList<IUINode> History { get; }
 IUINode? Current { get; }
 Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
-Task PopAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
-Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
+Task PopAsync(bool playAnimation, CancellationToken cancellationToken = default)
+Task PopToAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
+
+Use one navigation style per stack. `PopAsync()` operates on typed openings. For registered nodes, pass `playAnimation` explicitly, as in `PopAsync(playAnimation: true)`.
 
 ### `EmbeddedTabs`
 
@@ -205,7 +209,6 @@ string? CurrentName { get; }
 IUINode? Current { get; }
 Task BindAsync(string name, IUINode node, IUIElement? embeddedElement = null, CancellationToken cancellationToken = default)
 Task SwitchAsync(string name, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task SwitchAsync<T>(bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
 
@@ -300,8 +303,9 @@ Selectors on a window or a direction of a pair run once after the window applies
 
 For both typed windows and registered nodes, the `play` callback of `Transitions.Async` receives the group’s playback cancellation signal through `context.CancellationToken`. A failed effect leaves that signal unchanged. The framework reports effect errors through `IUILog.Exception` and commits the window when its requirements are met.
 
+For typed windows and registered nodes, a request override wins over the View’s `Transition`, then the direct container’s `DefaultTransition`, then `ui.DefaultTransition`. An explicit `Transitions.None` stops inheritance. Use `Transitions.None.Create(context)` when a run is required. The public `InstantTransition` type supports type checks. Its constructor is internal. Read `node.TransitionState?.Progress ?? 0`. The current phase is available through `state.Context.Phase` while `state.IsRunning`.
+
 ```csharp
-IUITransition? ContainerNode.DefaultTransition { get; set; }
 IUITransition Transitions.None { get; }
 IUITransition Transitions.Pair(IUITransition open, IUITransition close)
 IUITransition Transitions.Group(IUITransition? exit = null, IUITransition? enter = null, IUITransition? shared = null)
@@ -325,9 +329,6 @@ TransitionContext(LifecycleContext lifecycle, bool entering, TransitionDirection
 // Properties: Lifecycle, Entering, Direction, Phase, Node, Element, Container, Source, Target, Reason.
 void TransitionContext.ReportProgress(float progress)
 // TransitionState properties: Context, Stage, Progress, IsRunning.
-IUITransitionRun InstantTransition.Create(TransitionContext context)
-Task InstantTransition.PlayAsync(CancellationToken cancellationToken)
-void InstantTransition.Restore()
 Task<IUIBackdrop> IUIBackdropFactory.CreateAsync(IUIElement? mount, Func<Task> requestDismiss, CancellationToken token)
 Task IUIBackdrop.ShowAsync(bool playAnimation, CancellationToken token)
 Task IUIBackdrop.HideAsync(bool playAnimation, CancellationToken token)

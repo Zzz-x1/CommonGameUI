@@ -29,12 +29,12 @@ public partial class DemoApp
         var left = OpenAsync("Inventory");
         await ToSignal(GetTree().CreateTimer(.1), SceneTreeTimer.SignalName.Timeout);
         var inventory = Shell.Pages.Children.OfType<InventoryView>().Last();
-        pass(inventory.CurrentTransitionPhase == TransitionPhase.PushEnter && SkipCinematic == null
+        pass(inventory.IsTransitioning && inventory.TransitionState?.Context.Phase == TransitionPhase.PushEnter && SkipCinematic == null
             && inventory.GetRoot().Position.X < 0, "shop to inventory chooses left-side slide");
         await left;
         var returning = Shell.Pages.PopAsync(playAnimation: true);
         await ToSignal(GetTree().CreateTimer(.1), SceneTreeTimer.SignalName.Timeout);
-        pass(shop.CurrentTransitionPhase == TransitionPhase.PopEnter && SkipCinematic == null,
+        pass(shop.IsTransitioning && shop.TransitionState?.Context.Phase == TransitionPhase.PopEnter && SkipCinematic == null,
             "pop returns to the original shop without replaying its timeline");
         await returning;
         await OpenAsync("Home");
@@ -68,9 +68,11 @@ public partial class DemoApp
             var node = new UINode { Transition = new GildedRevealTransition(style, .15) };
             await tabs.BindAsync("Page", node, page);
             var opening = tabs.SwitchAsync("Page");
+            Check(page.Material == null, "a queued tab switch cannot write transition materials");
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             var firstMaterial = (ShaderMaterial)page.Material;
             pass(firstMaterial != null && firstMaterial.GetShaderParameter("progress").AsSingle() == 0
-                && ReferenceEquals(child.Material, firstMaterial), $"reveal style {style} masks the layout frame synchronously");
+                && ReferenceEquals(child.Material, firstMaterial), $"reveal style {style} masks the first layout frame");
             await opening;
             pass(page.Material == null && ReferenceEquals(child.Material, originalMaterial) && tabs.Current == node,
                 $"reveal style {style} completes and restores original materials");

@@ -51,7 +51,9 @@ var answer = modals.EnqueueDialogAsync(confirm, invite.Message, cancellationToke
 bool accepted = await answer;
 ```
 
-Use `var page = await modals.OpenAsync(Views.Settings)` for a regular modal. To return to a lower Single opening use `await modals.CloseToAsync(page)`. Only the top can close itself. Once a targeted close is accepted, cancelling a caller stops only that wait. Route Escape through `modals.RequestDismiss(DismissSource.Escape)` and stop processing when it returns `true`. See [input protection](input-and-focus.md).
+Use `var page = await modals.OpenAsync(Views.Settings)` for a regular modal. To return to a lower Single opening use `await modals.CloseToAsync(page)`. Only the top can close itself. Each close request can be withdrawn independently before the final commit check. Route Escape through `modals.RequestDismiss(DismissSource.Escape)` and stop processing when it returns `true`. See [input protection](input-and-focus.md).
+
+Suppose A, B and C are open with C on top. You request `CloseToAsync(a)`, then `CloseAsync(b)` and `CloseAsync(c)`. Cancel only the return to A before the final check and both B and C still close. Cancel the close of B as well and only C closes, revealing the original B. The container must be active when a new modal is scheduled to open.
 
 ## Registered windows with transitions
 
@@ -201,7 +203,7 @@ var first = await modals.OpenAsync<BattlePassWindow>();
 var same = await modals.OpenAsync<BattlePassWindow>();
 ```
 
-Identity is per container and registered type. A top instance is returned immediately. A lower instance follows `CloseToAsync`: close upper modals and restore the original instance, input and focus. Its initialization and entry animation do not repeat. Open Single instances reject new creation arguments; use business methods to update content. Register `windowMode: WindowInstanceMode.Multiple` for independent modals.
+Identity is per container and registered type. When the request runs, it reuses an instance already on top. A lower instance follows `CloseToAsync`: close upper modals and restore the original instance, input and focus. Its initialization and entry animation do not repeat. Open Single instances reject new creation arguments; use business methods to update content. Register `windowMode: WindowInstanceMode.Multiple` for independent modals.
 
 Repeated ShowDialogAsync calls share an open Single dialog's result session, without starting another session. Cancellation cleanup by any caller closes that shared session. Use Multiple for independent confirmation flows. KeepAlive reuses closed instances; it does not deduplicate open ones.
 
@@ -218,4 +220,4 @@ Repeated ShowDialogAsync calls share an open Single dialog's result session, wit
 
 KeepAlive enables [closed-instance caching](resources.md#closed-instance-caching); backdrops still follow normal release rules, and a first opening or cache reopening starts a new Dialog result session; repeated Single opens share the current session.
 
-Duplicate `CloseAsync` calls for one opening share execution. The first request owns animation and execution cancellation; later cancellation stops only that caller’s wait. Closing an already successfully closed instance succeeds; failed closure preserves the original error. `ShowDialogAsync` does not hold the container queue while waiting for an answer. See [operation coordination](async-and-errors.md).
+Duplicate `CloseAsync` calls for one opening share execution. If all requests are canceled before the final commit check, the original window remains open. Closing an already successfully closed instance succeeds; failed closure preserves the original error. `ShowDialogAsync` does not hold the container queue while waiting for an answer. See [operation coordination](async-and-errors.md).

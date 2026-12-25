@@ -120,7 +120,7 @@ namespace StarCourt.UnityDemo.Tests
                 var node = new UINode(); await node.AttachAsync(ui.Root, "RulesNode");
                 Assert.Throws<InvalidOperationException>(() => node.CreateViewModel<NativePlayerVm>("Independent"));
                 Assert.Throws<InvalidOperationException>(() => node.CreateViewModel<NativePlayerVm>("IndependentTemplate", template));
-                ui.RegisterViewModelFactory<object>(() => external);
+                ui.GetMvvm().RegisterFactory<object>(() => external);
                 Assert.Throws<InvalidOperationException>(() => node.CreateViewModel<object>("Factory"));
                 Assert.Throws<InvalidOperationException>(() => node.SetViewModel("Template", template));
                 Assert.Throws<InvalidOperationException>(() => node.SetViewModel("External", external));

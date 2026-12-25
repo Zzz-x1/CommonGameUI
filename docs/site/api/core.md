@@ -4,7 +4,7 @@
 
 ## UIContext
 
-Root 为结构根；Register 同步且同类型重复注册报错。resource 为 null 表示无资源节点；属性资源由生成器传入，手写注册必须明确提供路径。DefaultTransition 初始 Instant，不能设 null。Dispose 重复调用共享结果。
+Root 为结构根；Register 同步且同类型重复注册报错。resource 为 null 表示无资源节点；属性资源由生成器传入，手写注册必须明确提供路径。`DefaultTransition` 初值是 `Transitions.None`，不能设 null。Dispose 重复调用共享结果。
 
 ```csharp
 UIContext(IUIHost host, IUIResourceLoader loader, IUILog? log = null)
@@ -87,8 +87,6 @@ IUITransition? Transition { get; set; }
 int TransitionOrder { get; set; }
 TransitionState? TransitionState { get; }
 bool IsTransitioning { get; }
-TransitionPhase? CurrentTransitionPhase { get; }
-float TransitionProgress { get; }
 event Action<TransitionState>? TransitionChanged;
 Func<CancellationToken, Task>? DismissRequested { get; set; }
 void AddLifecycle(INodeLifecycle handler)
@@ -142,14 +140,16 @@ protected Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? ente
 
 ## 容器与结果弹窗
 
-WindowInstanceMode 对 Panel、Stack、Modal 均生效，默认 Single，按同一容器中的注册类型去重。Panel 恢复隐藏项；Stack 已有项相当于 PopTo，Modal 已有项相当于 CloseTo；目标已在顶层直接返回，不重播入场。已打开 Single 不接受新的创建参数；Multiple 每次创建独立项。Close／Pop 默认销毁，KeepAlive 缓存。Tab 绑定保留控件；Modal 仅顶层输入。PopTo／CloseTo 接收同容器存活实例，当前目标正常完成。ShowDialog 等待结果和关闭清理；外部未回答关闭会取消。RequestDismiss 返回 false 表示未配置处理。
+容器导航调用在 UI 线程入队。Unity 与 Godot 适配器已接入帧循环。自定义宿主实现 `IUIFrameHost`，每帧在 UI 线程调用一次 `Clock.Advance(deltaSeconds)`。输入保护从内核启动操作时生效。参见[请求何时执行](../manual/async-and-errors.md#请求何时执行)。
+
+WindowInstanceMode 对 Panel、Stack、Modal 均生效，默认 Single，按同一容器中的注册类型去重。Panel 恢复隐藏项；Stack 已有项相当于 PopTo，Modal 已有项相当于 CloseTo；调度时目标已在顶层则沿用原实例，不重播入场。已打开 Single 不接受新的创建参数；Multiple 每次创建独立项。Close／Pop 默认销毁，KeepAlive 缓存。Tab 绑定保留控件；Modal 仅顶层输入。PopTo／CloseTo 接收同容器存活实例，当前目标正常完成。ShowDialog 等待结果和关闭清理；外部未回答关闭会取消。RequestDismiss 返回 false 表示未配置处理。
 
 ### `ContainerNode : UINode`
 
 子节点的默认转场。
 
 ```csharp
-IUITransition? ChildTransition { get; set; }
+IUITransition? DefaultTransition { get; set; }
 Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
 Task ClearCacheAsync(CancellationToken cancellationToken = default)
 ```
@@ -177,12 +177,16 @@ Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cance
 ```csharp
 UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 IReadOnlyList<IUINode> History { get; }
 IUINode? Current { get; }
 Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
-Task PopAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
-Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
+Task PopAsync(bool playAnimation, CancellationToken cancellationToken = default)
+Task PopToAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
+
+同一栈使用一套调用方式。`PopAsync()` 操作强类型窗口。注册式节点需要显式传入 `playAnimation`，例如 `PopAsync(playAnimation: true)`。
 
 ### `EmbeddedTabs`
 
@@ -205,7 +209,6 @@ string? CurrentName { get; }
 IUINode? Current { get; }
 Task BindAsync(string name, IUINode node, IUIElement? embeddedElement = null, CancellationToken cancellationToken = default)
 Task SwitchAsync(string name, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task SwitchAsync<T>(bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
 
@@ -300,8 +303,9 @@ Select 同步只读；每次 Create 产生执行对象，成功创建执行对�
 
 `Transitions.Async` 的 `play` 通过 `context.CancellationToken` 接收本组播放的取消信号，适用于强类型窗口和注册式节点。单个效果失败不会取消该信号。框架通过 `IUILog.Exception` 报告效果异常，窗口按正常条件提交。
 
+强类型和注册式按同一顺序选择转场。依次取本次请求、View 的 `Transition`、直接容器的 `DefaultTransition`、`ui.DefaultTransition`。显式 `Transitions.None` 停止继承。需要运行对象时使用 `Transitions.None.Create(context)`。`InstantTransition` 仍可用于类型判断，构造函数仅供框架内部使用。进度用 `node.TransitionState?.Progress ?? 0`。仅在 `state.IsRunning` 时从 `state.Context.Phase` 读取当前阶段。
+
 ```csharp
-IUITransition? ContainerNode.DefaultTransition { get; set; }
 IUITransition Transitions.None { get; }
 IUITransition Transitions.Pair(IUITransition open, IUITransition close)
 IUITransition Transitions.Group(IUITransition? exit = null, IUITransition? enter = null, IUITransition? shared = null)
@@ -325,9 +329,6 @@ TransitionContext(LifecycleContext lifecycle, bool entering, TransitionDirection
 // Properties: Lifecycle, Entering, Direction, Phase, Node, Element, Container, Source, Target, Reason.
 void TransitionContext.ReportProgress(float progress)
 // TransitionState properties: Context, Stage, Progress, IsRunning.
-IUITransitionRun InstantTransition.Create(TransitionContext context)
-Task InstantTransition.PlayAsync(CancellationToken cancellationToken)
-void InstantTransition.Restore()
 Task<IUIBackdrop> IUIBackdropFactory.CreateAsync(IUIElement? mount, Func<Task> requestDismiss, CancellationToken token)
 Task IUIBackdrop.ShowAsync(bool playAnimation, CancellationToken token)
 Task IUIBackdrop.HideAsync(bool playAnimation, CancellationToken token)

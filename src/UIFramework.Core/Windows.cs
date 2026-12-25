@@ -26,7 +26,8 @@ public abstract class WindowRef
     private readonly int _thread = Environment.CurrentManagedThreadId;
     internal WindowChannel? Channel;
     internal WindowViewBase? Instance;
-    internal UIOperation? Closing;
+    internal readonly Guid OwnerId;
+    internal bool Closed;
     internal DialogSession? Dialog;
     internal IUIBackdrop? Backdrop;
     internal bool Published;
@@ -36,6 +37,7 @@ public abstract class WindowRef
 
     internal WindowRef(WindowChannel channel, WindowViewBase view)
     {
+        OwnerId = channel.Owner.Id;
         Channel = channel;
         Instance = view;
     }
@@ -88,7 +90,20 @@ public abstract partial class ContainerNode
     public IUITransition? DefaultTransition
     {
         get { VerifyAccess(); return _defaultTransition; }
-        set { VerifyAccess(); _defaultTransition = value; }
+        set
+        {
+            try
+            {
+                VerifyAccess();
+                if (State != NodeState.Detached)
+                {
+                    Context.VerifyMutation();
+                    if (HasPendingOperations) throw new InvalidOperationException("Cannot configure a busy container.");
+                }
+                _defaultTransition = value;
+            }
+            catch (Exception error) { ReportFailure(error, "Configure default transition"); throw; }
+        }
     }
 
     // Singles reserve their channel even while loading. Each multiple gets its own FIFO.
@@ -101,7 +116,19 @@ public abstract partial class ContainerNode
     {
         Context.VerifyStructure();
         if (Context.Host is not IUIFrameHost) throw new InvalidOperationException("Window operations require a frame host.");
-        if (State != NodeState.Ready || IsCached) throw new InvalidOperationException("Unavailable window container.");
+    }
+
+    internal WindowChannel ResolveChannel(WindowChannel channel, WindowInstanceMode mode)
+    {
+        _definitions ??= new();
+        if (!_definitions.TryGetValue(channel.ViewType, out var definition))
+        {
+            _definitions.Add(channel.ViewType, (mode, mode == WindowInstanceMode.Single ? channel : null));
+            return channel;
+        }
+        if (definition.Mode != mode || definition.Single != null && definition.Single.Cache != channel.Cache)
+            throw new InvalidOperationException("Use consistent instance and cache options for the same view type.");
+        return definition.Single ?? channel;
     }
 
     internal UIOperation<WindowRef<T>> OpenWindow<T>(string resource, Func<T> create, Action<T>? setArgs,
@@ -110,17 +137,9 @@ public abstract partial class ContainerNode
     {
         VerifyWindowHost();
         if (string.IsNullOrWhiteSpace(resource)) throw new ArgumentException("A resource path is required.");
-        _definitions ??= new();
-        if (!_definitions.TryGetValue(typeof(T), out var definition))
-        {
-            definition = (mode, mode == WindowInstanceMode.Single ? new WindowChannel(this, typeof(T), cache) : null);
-            _definitions.Add(typeof(T), definition);
-        }
-        if (definition.Mode != mode || definition.Single != null && definition.Single.Cache != cache)
-            throw new InvalidOperationException("Use consistent instance and cache options for the same view type.");
-        var channel = definition.Single ?? new WindowChannel(this, typeof(T), cache);
+        var channel = new WindowChannel(this, typeof(T), cache);
         var result = new UIOperation<WindowRef<T>>();
-        var request = new WindowRequest(channel, resource, view => new WindowRef<T>(channel, (T?)view ?? create()),
+        var request = new WindowRequest(channel, mode, resource, (resolved, view) => new WindowRef<T>(resolved, (T?)view ?? create()),
             reference =>
             {
                 result.Result = (WindowRef<T>)reference;
@@ -130,21 +149,12 @@ public abstract partial class ContainerNode
         return result;
     }
 
-    internal void VerifyOpening(WindowRef window, bool closing = false)
+    internal UIOperation Target(WindowRef window, WindowAction action, CancellationToken token, IUITransition? transition)
     {
         VerifyWindowHost();
         if (window == null) throw new ArgumentNullException(nameof(window));
         window.VerifyAccess();
-        if (window.Channel?.Owner != this || !window.Published && !(closing && window.Closing != null))
-            throw new InvalidOperationException("Expected a live opening in this container.");
-    }
-
-    internal UIOperation Target(WindowRef window, WindowAction action, CancellationToken token, IUITransition? transition)
-    {
-        VerifyOpening(window);
-        var result = new UIOperation();
-        Context.Kernel.Enqueue(new WindowRequest(window, action) { Transition = transition }, result, token);
-        return result;
+        return Context.Kernel.Target(this, window, action, token, transition);
     }
 
     internal WindowViewBase? TakeWindow(WindowChannel channel)
@@ -204,8 +214,7 @@ public partial class PanelContainerNode
     public UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default,
         IUITransition? transition = null)
     {
-        VerifyOpening(window, closing: true);
-        return Context.Kernel.Close(window, cancellationToken, transition);
+        return Target(window, WindowAction.Close, cancellationToken, transition);
     }
 
     public UIOperation HideAsync(WindowRef window, CancellationToken cancellationToken = default,

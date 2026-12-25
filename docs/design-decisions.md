@@ -278,14 +278,7 @@ stack 不提供 SwitchAsync。历史和实例复用的精确规则待定。
 
 ### 3. Tab 切换
 
-项目提供强类型的 Tab 容器引用：
-
-```csharp
-await tabs.SwitchAsync<EquipmentView>();
-await tabs.SwitchAsync<MaterialsView>();
-```
-
-如果页面没有具体业务 View 类，可以直接按名称切换：
+所有 Tab 都按容器内已绑定的名字切换。同一个 View 类型可用于多个项。
 
 ```csharp
 await tabs.SwitchAsync("Graphics");
@@ -413,7 +406,7 @@ V1 范围建议、默认规则、开发阶段及验收标准统一维护在 [V1 
 | ContainerNode | 容器共享异步操作控制，不公开 Push / Switch / Open |
 | PanelContainerNode | OpenAsync<T>(args = null, playAnimation = true, cancellationToken = default)、TryGet<T>、HideAsync、ShowAsync、CloseAsync；注册模式决定容器内 Single/Multiple，隐藏保留，关闭销毁 |
 | StackContainerNode | PushAsync<T>(args = null, playAnimation = true, cancellationToken = default)、PopAsync、PopToAsync、Current、History；覆盖保留，返回恢复原实例，移除项销毁 |
-| TabContainerNode | BindAsync(name, node, embeddedElement, token)、SwitchAsync(name, playAnimation = true, cancellationToken = default)、SwitchAsync<T>、Items、CurrentName；仅绑定既有项 |
+| TabContainerNode | BindAsync(name, node, embeddedElement, token)、SwitchAsync(name, playAnimation = true, cancellationToken = default)、Items、CurrentName；仅绑定既有项 |
 | ModalContainerNode | OpenAsync<T>、CloseAsync(node)、CloseToAsync(target)、ShowDialogAsync<T,TResult>；单步关闭或一次返回下层实例，持有输入并恢复焦点；ConfigureBackdrop、RequestDismissAsync、CurrentBackdrop 管理遮罩 |
 | DialogNode<TResult> | 可选结果契约，Complete(result)；普通模态窗口仍可为一般 UINode，不要求继承此类 |
 | GodotUIElement | owned 动态场景与 borrowed 内嵌 Control 句柄；显隐、输入、排序及按所有权销毁 |
@@ -875,7 +868,7 @@ USN 还公开转场期间交互控制及动画进度等选项。本工程已有�
 
 建议重构 IUITransition，以不可变转场上下文传入节点、容器、源/目标、生命周期原因和进入/退出阶段；优先复用现有上下文信息，不建立第二套历史。配置使用同步 API，执行和取消仍可等待。Godot 适配层提供可直接使用的淡入淡出、滑动、缩放及引擎动画接入；核心只定义流程和契约，不实现 Tween、坐标或引擎动画资源。
 
-默认配置与节点覆盖应有明确优先级。默认 Instant 是主动配置，不是失败后的降级。V4 不做伙伴名称正则匹配、动画组合语言或通用 Timeline 编辑器。绘制先后按具体转场需要处理，不内置项目层级枚举；Godot Container 的布局约束需在滑动实现中考虑，不能直接移动受布局控制的根而宣称通用。
+未配置时使用 `Transitions.None`，转场失败时保留原始异常。V4 不做伙伴名称正则匹配、动画组合语言或通用 Timeline 编辑器。绘制先后按具体转场需要处理，不内置项目层级枚举；Godot Container 的布局约束需在滑动实现中考虑，不能直接移动受布局控制的根而宣称通用。
 
 实际采用 `node.Transition = ...` 直接配置；`IUITransition.Create(TransitionContext)` 创建独立执行对象，执行对象的 PlayAsync/Restore 替换旧契约。提交前失败/取消恢复动画实际修改的透明度、位置、缩放及临时排序；恢复失败保留原异常。V4 并行播放源/目标动画，不开放同容器操作并发或操作排队。
 
@@ -920,10 +913,10 @@ API 方向：容器同步配置遮罩提供方及共享/逐层方式；业务声
 实际 API（GodotTransitions 属于 Godot 适配器，非纯核心）：
 
 ```csharp
-ui.DefaultTransition = GodotTransitions.Fade(duration: 0.15);
-inventoryStack.ChildTransition = GodotTransitions.SlideHorizontal(duration: 0.20);
-settingsBody.ChildTransition = GodotTransitions.Fade(duration: 0.12);
-modals.ChildTransition = GodotTransitions.ScaleFade(duration: 0.16, fromScale: 0.94);
+ui.DefaultTransition = GodotTransitions.Fade();
+inventoryStack.DefaultTransition = GodotTransitions.SlideHorizontal();
+settingsBody.DefaultTransition = GodotTransitions.Fade();
+modals.DefaultTransition = GodotTransitions.ScaleFade();
 
 await inventoryStack.PushAsync<ItemDetailsView>(itemArgs);
 await inventoryStack.PopAsync();
@@ -931,7 +924,7 @@ await settingsBody.PushAsync<GraphicsView>();
 await tabs.SwitchAsync("Materials");
 ```
 
-优先级为节点显式 Transition → 直接管理容器的 ChildTransition → UIContext.DefaultTransition；Context 默认 Instant。Node/Container 未配置表示明确继承配置，不是异常后的兜底；显式 Instant 禁用本节点动画。ChildTransition 仅针对该容器直接管理项，不穿透到后代容器，不改变容器自身进入/退出；父窗口动画带动资源子树，但不重播所有子节点生命周期与动画。DefaultTransition 是项目级动画配置，不创建默认项目节点。
+强类型和注册式使用同一优先级。依次取请求显式配置、View 的 `Transition`、直接容器的 `DefaultTransition`、上下文的 `DefaultTransition`。上下文初值是 `Transitions.None`。显式指定 `Transitions.None` 即停止继承。注册式调用的 `playAnimation: false` 直接跳过动画。容器配置仅针对直接管理的子项，不影响自身和后代容器。
 
 单界面覆盖放在构造或初始化中，在首次进入前完成：
 
@@ -948,7 +941,7 @@ public ConfirmView()
 
 public StaticPanelView()
 {
-    Transition = new InstantTransition();
+    Transition = Transitions.None;
 }
 ```
 
@@ -1219,8 +1212,6 @@ Task PopToAsync(UINode target, bool playAnimation = true,
     CancellationToken cancellationToken = default);
 Task SwitchAsync(string name, bool playAnimation = true,
     CancellationToken cancellationToken = default);
-Task SwitchAsync<T>(bool playAnimation = true,
-    CancellationToken cancellationToken = default) where T : UINode;
 // Show/Hide/Close 同样采用 (node, playAnimation = true, cancellationToken = default)。
 ```
 
@@ -1230,7 +1221,7 @@ Panel Open 统一为一个核心签名，省略 args 或显式传 null 都表示
 
 资源等待、初始化、Entering/Exiting、提交、Entered/Exited、输入/焦点交接及清理完整执行，失败继续传播。调用仍可能需要等待，保留 Async；不能提供阻塞式同步 Open。业务自己在生命周期内执行的动画不受此开关自动控制，也不尝试暂停任意引擎动画。
 
-`true` 采用已配置的配方，其中明确配置的 InstantTransition 仍是即时表现；该参数不是强制所有项必有动画。Panel 已显示 Single 的重复 Open 仍返回现有实例，不因 true 重播。ShowDialog 的该参数覆盖它所管理的开场和最终关闭；Complete(result) 保持同步结果提交，不新增动画控制。等待取消后的必要关闭也沿用这次调用的开关并继续观察异常。
+`true` 采用已配置的配方，其中明确配置的 `Transitions.None` 仍是即时表现；该参数不是强制所有项必有动画。Panel 已显示 Single 的重复 Open 仍返回现有实例，不因 true 重播。ShowDialog 的该参数覆盖它所管理的开场和最终关闭；Complete(result) 保持同步结果提交，不新增动画控制。等待取消后的必要关闭也沿用这次调用的开关并继续观察异常。
 
 Source Generator 类型化入口同步增加并传递 `playAnimation`，包括自动对话框调用；业务参数仍保持生成的具体类型。旧签名调用点、Demo 和测试同步迁移，不留兼容转发重载。此次只有一个操作选项，不预建装满未来字段的 Options 类型，也不增加逐次传入源/目标配方的第二套配置。
 
@@ -1255,7 +1246,7 @@ var scale = GodotTransitions.ScaleFade();
 
 ui.DefaultTransition = fade;
 
-pages.ChildTransition = Transitions.Select(context => context.Phase switch
+pages.DefaultTransition = Transitions.Select(context => context.Phase switch
 {
     TransitionPhase.PushEnter => slide,
     TransitionPhase.PushExit => fade,
@@ -1278,7 +1269,7 @@ Transition = Transitions.Select(context => context.Phase switch
 });
 
 // 基础 Node 按名称选择，不要求具体 View 类型。
-tabs.ChildTransition = Transitions.Select(context =>
+tabs.DefaultTransition = Transitions.Select(context =>
     context.Phase == TransitionPhase.Enter &&
     context.Source?.Name == "General" && context.Target?.Name == "Graphics"
         ? scale
@@ -1321,9 +1312,9 @@ Source 是该操作切换的起点，Target 是将显示/恢复的项；两侧�
 
 #### 配置继承、解析和异常
 
-配置入口保持 `ui.DefaultTransition`、`container.ChildTransition`、`node.Transition`，值仍为 IUITransition。选择所用整套配方依次为：Node 非 null → 直接管理 Container.ChildTransition 非 null → Context.DefaultTransition。Node/Container 的 null 明确表达继承，未配置默认仍采用 Context 的既有 InstantTransition；与函数返回 null 完全不同。
+`UIFramework.Transitions.Select` 由 Core 提供。两端使用各自的效果工厂，选择器共用同一个入口。请求、节点和直接容器的 null 表示继承。显式指定 `Transitions.None` 跳过播放。实现 `IUITransition.Create` 需要返回即时运行对象时使用 `Transitions.None.Create(context)`。
 
-选中普通配方就直接执行；选中 Transitions.Select 包装配方，则用本动画项的上下文同步求值一次，冻结返回的具体配方。没有函数规则列表、阶段槽查找或跨层合并。项目在函数里明确写默认分支，如 `_ => fade`；包装函数没有自动默认配方参数。无动画场景返回明确的 InstantTransition。
+选中普通配方就直接执行；选中 Transitions.Select 包装配方，则用本动画项的上下文同步求值一次，冻结返回的具体配方。没有函数规则列表、阶段槽查找或跨层合并。项目在函数里明确写默认分支，如 `_ => fade`；包装函数没有自动默认配方参数。无动画场景返回明确的 `Transitions.None`。
 
 `Select` 的委托参数为 `null` 属于配置错误。执行选择函数时抛错、返回无效效果或创建执行对象失败，记录原始错误并略过相应效果，不再查找其他配方。`playAnimation: false` 直接跳过动画选择与播放。
 
@@ -1365,7 +1356,7 @@ Demo 使用已有设置内嵌页面验证名称选择与单次即时切换，背
 | RenderingOrder | 新增 Node.TransitionOrder，转场期间比较源/目标优先级并在结束恢复原显示顺序 |
 | 简单动画的 Delay/Duration/Ease、Before/After 位置/缩放/透明度 | GodotTransitionFrame + GodotTransitions.Simple；预设同样接受 delay/transition/ease |
 | Left/Top/Right/Bottom/Center 对齐 | RelativeOffset 使用目标原始 Size 的倍数，任意二维位置即可覆盖五种方向，无需再建立枚举；Godot 向下为正 Y |
-| IsTransitioning、动画类型、进度与通知 | Node 的 IsTransitioning、CurrentTransitionPhase、TransitionProgress、TransitionState 和 TransitionChanged |
+| IsTransitioning、动画类型、进度与通知 | Node 的 IsTransitioning、TransitionState 和 TransitionChanged |
 | 自定义伙伴动画与 Timeline | IUITransition/IUITransitionRun + Source/Target，自定义进度通过 context.ReportProgress；Godot AnimationPlayer 是当前后端的编辑器动画对应能力 |
 
 SimpleTransitionAnimationObject 当前源码 Duration 返回 _duration，而 Behaviour 返回 _delay + _duration，二者不一致；不照搬这个细节。本工程等待总时长严格为 delay + duration。Unity Inspector/Timeline 组件与完整 Unity 适配不在交付范围，不能宣称所有 USN 编辑器功能已覆盖。Godot 使用 [Tween.InterpolateValue](https://docs.godotengine.org/en/stable/classes/class_tween.html#class-tween-method-interpolate-value) 计算缓动，不为同一 Control 属性并行创建多个引擎 Tween。
@@ -1398,11 +1389,11 @@ AnimationPlayer 继续要求非循环、未被其他播放占用的动画，新�
 
 ### 11.4 运行状态与观察
 
-Node 提供 `bool IsTransitioning`、`TransitionPhase? CurrentTransitionPhase`、`float TransitionProgress`、`TransitionState? TransitionState` 和同步 `event Action<TransitionState> TransitionChanged`。快照包含 Context、Stage、Progress、IsRunning。Stage 为 Preparing、Playing、Completed、Canceled、Failed；阶段仍使用已有六种 TransitionPhase。没有进度条服务或诊断分析系统。
+Node 提供 `bool IsTransitioning`、`TransitionState? TransitionState` 和同步 `event Action<TransitionState> TransitionChanged`。快照包含 Context、Stage、Progress、IsRunning。Stage 为 Preparing、Playing、Completed、Canceled、Failed；阶段仍使用已有六种 TransitionPhase。没有进度条服务或诊断分析系统。
 
 进入和退出准备前发布 `Preparing(0)`。开始播放时发布 `Playing(0)`，后端按时间报告进度。正常结束发布 `Completed(1)`。效果失败时保留最后进度，发布 `Failed`。窗口操作取消时发布 `Canceled`。快照描述这一侧的动画，窗口操作的结果由调用方等待容器 API 取得。例如详情淡入失败，详情仍可成功打开。
 
-playAnimation:false 仍有 Preparing→Completed，以便外部观察切换准备；没有 Playing 或中间动画进度，必要生命周期仍可等待。没有显示变化的已显示 Single 重开不发布新转场。终态保留最后快照/进度供查询，IsTransitioning=false、CurrentTransitionPhase=null；新一轮重新从 0 开始。
+playAnimation:false 仍有 Preparing→Completed，以便外部观察切换准备；没有 Playing 或中间动画进度，必要生命周期仍可等待。没有显示变化的已显示 Single 重开不发布新转场。终态保留最后快照/进度供查询，`IsTransitioning` 为 false。仅在 `state.IsRunning` 时用 `state.Context.Phase` 读取进行中的阶段，进度用 `node.TransitionState?.Progress ?? 0`；新一轮重新从 0 开始。
 
 自定义 IUITransitionRun 使用 `context.ReportProgress(float)` 报告 0..1 的有限单调时间值，不得在选择/准备/终态后报告。未报告中间值的自定义配方只提供开始和最终完成，不伪造平滑进度；框架管理的上下文在结束后拒绝过期报告。手动构造 Context 用于独立执行配方时，没有框架状态观察者，但参数与宿主访问仍校验。
 
@@ -1683,7 +1674,7 @@ using UIFramework.Unity;
 var ui = UnityUI.Create(canvas, eventSystem);
 ui.Register<InventoryView>("UI/Inventory"); // Resources 相对路径，无扩展名。
 var pages = await ui.Root.CreateContainerAsync<StackContainerNode>("Pages", pageMount);
-pages.ChildTransition = UnityTransitions.SlideHorizontal();
+pages.DefaultTransition = UnityTransitions.SlideHorizontal();
 await pages.PushAsync<InventoryView>();
 
 var dialogs = await ui.Root.CreateContainerAsync<ModalContainerNode>("Dialogs", modalMount);
@@ -1842,7 +1833,7 @@ Godot 购买确认改为单个命令执行购买、CloseToAsync、奖励展示�
 
 安装模块后自动为 Context 创建 Runtime、配置节点扩展并接入引擎任务观察。普通 .NET 的项目启动入口由 Weaver 注入注册调用；Godot 源码插件通过模块入口注册宿主适配，Unity 通过原生运行时／编辑器加载入口注册。重复注册幂等，重复织入不重复添加启动调用。
 
-项目只使用节点绑定和 Context.RegisterViewModelFactory／GetSharedViewModel／WhenMvvmIdleAsync。跨 Context 共享使用 second.ShareMvvm(first)，需在创建节点前配置；引用计数由内部维护，最后一个 Context 自动释放 Runtime。ConfigureMvvm 保留给模块适配、隔离预览及低层测试，不作为入门初始化步骤。
+项目只使用节点绑定和 `ui.GetMvvm().RegisterFactory(...)`、`ui.GetSharedViewModel(...)` 和 `ui.WhenMvvmIdleAsync()`。跨 Context 共享使用 second.ShareMvvm(first)，需在创建节点前配置；引用计数由内部维护，最后一个 Context 自动释放 Runtime。ConfigureMvvm 保留给模块适配、隔离预览及低层测试，不作为入门初始化步骤。
 
 两端 Demo 移除 Runtime 构造、启用和释放；项目订阅节点仅负责自身模型事件，不再承担 MVVM 生命周期。验证：核心 157、MVVM 34（包括无 VM 声明时的启动织入、自动初始化／释放、共享 Context 最后释放）、Godot 客户端 139、原生 MVVM 14、Unity Play Mode 26、WebGL IL2CPP 高裁剪 17 项通过。Godot 编辑器来源／Undo／配置恢复，Unity 编辑器 Undo／Prefab Override／预览恢复通过。源码构建无警告无错误，中英文文档链接／代码一致性及站点构建通过。
 
@@ -2015,7 +2006,7 @@ Core 在进入准备完成后同步显示窗口，并在同一调用帧启动窗
 
 - 重复 Hide／Show、Switch 当前 Tab、PopTo／CloseTo 当前目标、未选中 Tab.Hide 和空栈 Pop 正常完成，无额外通知／动画。连续 Pop 保持逐步返回，不合并；Multiple Push 和多实例 Open 保持独立。已有 Panel Single 带新参数仍报错，防止丢弃业务数据。
 - 同一次打开的重复 Close 共享一次执行。首个请求决定动画和执行取消；后续 Token 只取消自己的等待。正常关闭后 Close 成功；准备失败可显式重试，提交／清理失败不转成成功。Modal 仍只允许关闭顶层。
-- 内部记录每次打开的身份；带实例目标的请求提交时捕获该身份。旧关闭请求不会关闭缓存重开的实例，旧 Hide／Show／PopTo／CloseTo 目标失效直接报错。不公开结果会话或导航对象；重开后才触发的旧业务回调由项目负责。
+- 内部记录每次打开的身份；带实例目标的请求提交时捕获该身份。旧关闭请求不会关闭缓存重开的实例，旧 Hide／Show／CloseTo 目标失效报错。PopTo 调用时已失效的目标报错，入队后被引擎销毁的原目标按[外部销毁规则](#跨层返回期间的外部销毁)取消返回。不公开结果会话或导航对象；重开后才触发的旧业务回调由项目负责。
 - 排队取消立即结束等待，不执行请求；进行中取消等待恢复／清理。请求关联容器及祖先 Lifetime；父级／Context 销毁取消并等待队列，再释放子树。ShowDialog 等待答案不占队列；MVVM 命令中关闭自身保持支持。
 - 普通操作失败只结束该请求，后续请求按执行时状态校验。恢复显示、输入锁或绘制顺序失败时保留原异常并停止队列后续操作，直到显式销毁；不自动恢复、重置或保底跳过。
 - 同步生命周期通知保持只读；活动生命周期不能请求自身操作容器或祖先，允许初始化并等待子容器。每个请求保存提交方 ExecutionContext，在原 UI 线程执行时恢复，保留 MVVM 命令自关闭身份等 AsyncLocal 状态；不从队列首项继承后续请求的上下文。操作上下文结束后失活，避免延后回调被误判。内部请求依赖检查发现跨容器循环等待时直接报错；不声称解决项目任意锁或任务的死锁。不用未观察任务绕开生命周期等待约定。
@@ -2222,7 +2213,7 @@ async Task SellAsync(int equipmentId)
 | 窗口准备失败或提交前取消 | 撤回临时视觉和顺序，释放本次新建或从缓存取出的实例。原窗口继续工作，调用者收到原失败或取消 |
 | 仅转场效果出错 | 记录原异常，其他效果继续。停写并完成必要恢复后，窗口正常提交 |
 | 下一页仍在加载，原栈顶先被销毁 | 销毁立即生效。加载后以当前幸存栈顶作为进入来源；转场已开始且参与条目消失时取消该次转场 |
-| PopTo 准备时目标或参与移除的条目失效 | 取消该请求，按幸存历史恢复。显式销毁中间页只删该条；父级整体销毁时直接清理 |
+| `PopToAsync` 执行中场景销毁页面 | 跳过已销毁的中间页。源页销毁时按剩余历史重新判断，目标销毁时取消。详见[跨层返回期间的外部销毁](#跨层返回期间的外部销毁) |
 | 场景销毁导致栈顶被移除 | 直接显示幸存上一页并通知真实显隐和激活变化。跳过正常返回动画和 Entering/Entered |
 | 已提交后通知或清理失败 | 保留已提交历史，完成剩余必要清理，传播首个原始异常；其余见 `UIFailure.GetSecondaryExceptions`。原生显示或输入无法恢复时停止该容器接单 |
 | 页面隐藏后又恢复，其间别的弹窗已取得输入 | 保留现有可见弹窗归属；待其关闭再解析可接手的可见弹窗。隐藏弹窗保留记录，停止遮罩拦截 |
@@ -2686,6 +2677,8 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 ### 47.2 内核架构与执行时序
 
+**已确认采用请求驱动的单线程内核。** 容器 API 只把结构请求入队，每次调用保留独立结果。宿主推进帧时，内核统一决定哪些请求可以执行、哪些请求可以共用一次操作。操作启动时才保护输入。每个 `UIContext` 每帧最多原子发布一次就绪且相容的结构变更，通知回调看到整批结果。
+
 **一个宿主 UI 线程拥有全部 UI 工作。** 从创建到销毁，`UIContext`、节点、容器、View、绑定和 `UIOperation` 都只在所属 UI 线程使用。请求、查询、推进、登记等待、读取结果、提交、通知、取消处理、清理及恢复等待者均遵循此规则。入口沿用宿主访问检查，错误线程在访问状态或调用用户代码前明确失败。已完成的操作也不例外。
 
 **框架在所属 UI 线程修改状态、调用每个生命周期回调。** 外部异步工作可以在工作线程成功、失败或取消。框架等待结束后，先经原宿主的现有机制回到 UI 线程，再读写状态、处理错误、执行清理或调用下一个回调。内外层等待都遵守此约定。没有 `SynchronizationContext` 时，原宿主仍须在所属 UI 线程处理回执，直到清理结束。沿用现有帧入口，不新增锁、并发集合或调度器。
@@ -2694,35 +2687,44 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 **取消能唤醒挂起操作。** `CancellationToken.Register` 可能在发出取消的线程同步执行。可跨线程触发的注册由宿主或适配器接收，回调只转交信号，不能从工作线程调用内核回执、访问操作记录或修改控件。只在 UI 线程取消的令牌可以直接在该线程登记。待处理取消须能独立唤醒挂起项，无需等待资源完成或逐帧扫描。复核时在 UI 线程最后检查一次普通取消，按第 47.7 节截止。
 
-**业务可见的时序。** 目标页在转场第一帧就显示准备好的内容。业务在 UI 线程直接 `await` 尚未完成的框架窗口操作时，结果交付当帧就会在普通绑定刷新前恢复执行。开发者无需安排 Tick、手动刷新绑定或额外等一帧。
+**业务可见的时序。** 内核受理结构请求只代表已入队。宿主推进时才开始执行和保护输入。目标页在转场第一帧就显示准备好的内容。业务在 UI 线程直接 `await` 尚未完成的框架窗口操作时，结果交付当帧就会在普通绑定刷新前恢复执行。开发者无需安排 Tick、手动刷新绑定或额外等一帧。
 
 **统一调度，分开管理结构和表现。** 引擎适配器接入宿主帧循环。Core 按 UIContext 立即受理请求，每帧最多统一提交一次结构变更。可选的 MVVM 在绘制前对共享运行时合并一次普通展示更新。内嵌 Tab 只准备初选或请求切换的页面。虚拟列表先处理可见行，再用宿主剩余预算补缓冲行。
 
 **控件焦点完全交给引擎和项目。** Core 统一提交可交互范围、模态隔离与输入保护。框架和引擎适配器都不选择、记忆或恢复具体控件。项目可以在已有页面生命周期回调中调用原生接口。
 
-1. 立即受理请求并保护关联输入。每帧结构处理开始时固定收集一次外部异步结果，核对所属操作、打开记录和对象寿命。
-2. 按操作之间的依赖推进本批就绪工作。等待资源、首批列表、生命周期准备或转场时，挂起依赖该结果的操作。背包等待子 Tab 初始化时，子 Tab 和其他容器仍可推进。拒绝循环等待。回到 UI 线程后只登记完成信息。
+1. 业务调用只在所属 UI 线程入队。每帧开始结构处理时，`UIKernel.Advance()` 一次取出本批请求和外部回执，核对取消、打开身份与对象寿命。
+2. 按入队顺序和依赖选择能启动的操作。内核在启动时保护相关输入，再开始准备。等待资源、首批列表、生命周期准备或转场时，挂起依赖该结果的操作。背包等待子 Tab 初始化时，子 Tab 和其他容器仍可推进。拒绝循环等待。回到 UI 线程后只登记完成信息。
 3. 同一个 UIContext 将本批就绪且相互兼容的结构变更一起提交。整批最终复核通过后、首次最终写入前，普通取消截止。在 UI 线程确定最终历史、显隐、激活、输入归属，解除本次操作的输入保护，立即恢复符合条件的交互。准备失败的操作单独恢复。
-4. 按最终状态通知，逐个记录同步用户通知异常，继续派发。通知结束后，容器即可推进下一次结构操作。原操作完成必要清理后交付结果，框架失败时保留首个原始异常及后续错误。UI 线程上直接等待的业务代码在交付当帧恢复，后续请求不能递归推进整轮调度。
+4. 按最终状态通知，逐个记录同步用户通知异常，继续派发。通知结束后让出队首，后继操作在下次调度时推进。原操作完成必要清理后交付结果，框架失败时保留首个原始异常及后续错误。UI 线程上直接等待的业务代码在交付当帧恢复，后续请求不能递归推进整轮调度。
 5. 在独立的绘制前更新点，合并本批待刷新的普通绑定、列表行与布局。已处理或正在处理的绑定再次变化留给下一批。首显、恢复和立即交互需要的更新按各自时机完成。
 
 **按实际访问组织数据。** 稳定对象保留节点和本次打开的身份。只处理受影响的节点和可推进的操作，复用提交缓冲。用普通函数固定每帧顺序。复用调度记录时防止旧回执写回，扩展池化前先衡量分配和维护成本。
 
 #### 已确定的调度边界
 
-**立即受理，统一提交。** 收到请求立即校验并保护受影响的输入，允许启动资源准备。页面历史、当前页、输入归属在宿主调度点统一提交。即使资源命中缓存且没有动画，发起调用时也不会同步切换当前页。若本帧仍有可用提交点，已就绪的操作可以赶上本帧。
+**调用只入队，输入保护也等内核调度。** 例如商店同时收到关闭按钮和快捷键的两次 `CloseAsync`。两次调用各自返回待完成的结果。容器未改变窗口的交互状态，没有设置关闭标志，也没有修改原生控件。内核在下一次调度时处理两条请求，若指向同一次打开，只执行一次退场。
 
-**业务观察方式。** 打开背包时，`PushAsync` 返回任务后、提交前的 `Current` 仍指向大厅。提交后通知看到一致的新状态。业务用 `await` 等待操作完成，无需自行等待一帧或判断缓存。
+| 时点 | 结构请求的处理 |
+| --- | --- |
+| 调用 API | 检查 UI 线程和不依赖页面状态的参数。记录容器、操作、显式打开身份或目标定义、参数、转场、令牌和入队顺序。`CloseSelfAsync()` 在此时取得 `Self` |
+| 尚未轮到 | 请求不改变输入、历史或子操作。无额外防重标志，不预留单实例或遮罩，不取缓存、不加载、不执行生命周期回调 |
+| 内核选中队首 | 按已提交状态解析目标、校验资格和依赖。已取消、被拒绝或已满足的请求直接进入结果处理。实际启动时才保护输入、撤销冲突的子工作并准备界面 |
+| 最终复核与提交 | 核对本批候选和取消，合并兼容变更。成功后统一发布，再通知、清理和分别交付结果。准备失败或取消须撤回临时表现并释放所属保护 |
+
+**适用入口。** 强类型和注册式容器的打开、显示、隐藏、关闭、入栈、返回、切换，以及直接和排队提问都遵守此边界。等待结果不会驱动内核。宿主销毁与停机须能独立收尾，即使没有下一帧也能清理。
+
+**业务观察方式。** 打开背包时，`PushAsync` 返回任务后、提交前的 `Current` 仍指向大厅。调用返回时大厅输入不变。即使资源已就绪且没有动画，也要等到调度点才能打开背包。提交后通知看到一致的新状态。业务用 `await` 等待操作完成，无需自行等待一帧或判断缓存。
 
 **内嵌 Tab 声明初选项，框架自动准备。** 父页提供初选项、数据和动作。框架等待初选子树与本次实际创建的首批内容就绪，父页、初选项和输入范围同批对外生效。嵌套多层时，业务无需逐层等待切换。
 
-**跨批次规则。** 普通外部异步结果每帧固定收集一次。收集结束后到达的结果下一帧处理。本批内部同步完成的步骤可以连续推进。提交和通知期间产生的新结构请求留给后续批次。
+**跨批次规则。** 当帧收集前入队的请求可以赶上本帧。收集后到达的新请求和普通外部回执留给下一帧，包括准备、原生写入、通知、清理及直接等待者恢复时发起的请求。本批内部同步完成的步骤可以连续推进。最终复核仍检查本批已知令牌，见第 47.7 节。
 
 **需要验证的成本。** Godot 设置弹窗有六个外层页面和三个内层分类。若每次绑定和初选都单独等一帧，串行等待可能占用 11 帧，未计创建容器、加载或动画。这是按现有调用顺序的推演。对照热缓存、延迟加载与多层内嵌页，分别测量首显、交互和任务完成所需的帧数。
 
 #### 单帧调度
 
-**每个 UIContext 每帧最多一次统一结构提交。** 已就绪且相互兼容的操作可同批提交。提交过程中和提交之后产生的新结构请求立即受理，可以提前准备，最早下一帧提交。没有就绪变更时不做空提交。
+**每个 UIContext 每帧最多一次统一结构提交。** 已就绪且相互兼容的操作可同批提交。资源命中缓存、初选子树同步就绪时可以在同一次调度完成准备和提交。没有就绪变更时不做空提交。
 
 **确认购买后打开奖励。** [Unity 购买流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L35)等待确认结果，再购买并打开奖励。[Godot 的购买流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L318)先等待关闭，再发起奖励请求。两个操作有业务先后关系，分别提交。假定无动画且资源已就绪，若关闭在本帧提交，奖励最早在下一帧提交。
 
@@ -2732,16 +2734,17 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 **以回执到达内核的时点划分批次。** [Unity 资源加载](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/UIResourceLoader.cs#L18)逐帧检查完成状态，[Godot 原生动画](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/Transitions.cs#L204)由结束信号设置标记，等待循环随后才读取。引擎已完成的工作可能稍后才交给内核。两端真实回调与新调度点的先后仍须实测。
 
-**每帧结构处理开始时固定收集一次。** 收集前收到的普通回执进入本批，收集结束后到达的留给下一帧。内核在本批同步获得的结果直接推进已有依赖，提交前不再补收外部回执。每个 UIContext 每帧仍最多统一提交一次。
+**每帧结构处理开始时固定收集一次。** 收集前收到的请求和普通回执进入本批，收集结束后到达的留给下一帧。内核在本批同步获得的结果直接推进已有依赖，提交前不再补收外部回执。每个 UIContext 每帧仍最多统一提交一次。
 
 | 第 N 帧发生的事 | 内核处理 | 最早可见的结果 |
 | --- | --- | --- |
 | 收集前收到最后一项加载成功回执 | 本帧核对归属并推进 | 其余条件满足时，第 N 帧可提交 |
 | 收集后收到最后一项外部加载回执 | 留在待收缓冲区 | 第 N+1 帧推进 |
 | 本轮预算内同步创建完最后一行 | 就绪队列依次推进列表、初选 Tab 与父页 | 其余条件满足时，第 N 帧可提交 |
-| 收集后、提交前已受理父页关闭 | 撤销未提交子操作的资格，复核已生成的候选 | 子页不会以过期状态提交，必要恢复和清理可跨帧 |
+| 收集前已入队的父页关闭获准启动 | 先撤销未提交子操作的资格，等待其停止写入 | 子页不再提交，必要恢复和清理可跨帧 |
+| 收集后才请求关闭父页 | 只入队，本批不改变子操作资格或输入 | 子页本帧仍可提交。下一帧从届时的已提交状态关闭父页 |
 
-**单线程缓冲。** UI 线程复用待收与本批两个缓冲区，每帧只交换一次。即使回调在同一线程同步重入，也只向待收区登记新的外部结果。旧操作、旧等待或失效绑定的结果不再写入 UI。销毁和取消分别标记，最终复核只检查本批候选。
+**单线程缓冲。** UI 线程复用待收与本批两个缓冲区，每帧只交换一次。即使回调在同一线程同步重入，也只向待收区登记新请求和外部结果。旧操作、旧等待或失效绑定的结果不再写入 UI。销毁和取消分别标记，最终复核只检查本批候选。
 
 ### 47.3 首显准备与工作预算
 
@@ -2841,11 +2844,15 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 **输入保护只阻止新操作。** 普通 View 和 MVVM 在回调入口读取同一属性。已开始的回调按原有寿命规则收尾，允许持有本页按钮保护的回调完成弹窗作答。隐藏节点不接受新命令或编辑。列表行另行检查当前绑定是否有效，避免复用前的输入写到新商品上。
 
-**容器操作默认自动保护关联区域，允许项目配置范围。** 框架按容器和页面关系确定作用范围。项目可以把层级外的返回按钮和快捷键入口关联到同一导航区域。容器受理操作时立即建立保护，无关区域保持交互。
+**容器操作默认自动保护关联区域，允许项目配置范围。** 框架按容器和页面关系确定作用范围。项目可以把层级外的返回按钮和快捷键入口关联到同一导航区域。内核启动操作时建立保护，入队或等待队首期间不额外占用输入，无关区域保持交互。
 
 例如，背包切换分类时保护分类按钮、内容、筛选和关联的返回入口。独立聊天窗口可继续使用。同一上下文的模态弹窗打开时，背景仍受模态规则约束。
 
+**区分业务按钮和容器操作。** 两次输入在收集前都可能发出请求。两次多实例打开应创建两个窗口，两次无目标返回应按顺序各退一层。`BindClick` 和 `InputGroup` 仍可按已有规则保护正在执行的业务回调。容器 API 不借用它们提前拦截输入。
+
 **独立窗口分别保护。** 隐藏背包期间，同一个 Panel 容器内的聊天窗口仍能发起关闭。结构请求按容器的既有规则排序。多个操作重叠时，各自只释放自己的保护，恢复时仍须满足可见性、模态归属和其他输入限制。
+
+**内核提案。** 输入保护归属于具体操作和区域。区域内的当前页被销毁时，接替页面继承仍然有效的保护。多个操作重叠时，各自只释放自己的保护，按当前业务可用性、可见性和模态归属重新计算交互。仅在有效状态变化时写入原生控件。程序提交的容器请求单独排序。
 
 **状态提交后立即恢复交互。** 从详情返回背包时，背包在提交后即可接受输入。若仍有其他保护或模态窗口，继续遵守对应限制。`PopAsync` 等待通知和旧页清理结束，向调用方交付本次操作的结果。
 
@@ -2863,7 +2870,7 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 **容器队列负责先后顺序，就绪队列负责本帧执行。** Stack、Modal、Tab 各有一条先进先出的结构操作队列，Panel 以窗口身份分别排队。只有可执行的队首进入就绪队列，同一操作在队中最多出现一次。挂起时保留对应的串行顺序，其他队列仍可推进。登记跨容器依赖时检查循环等待。
 
-**取消与失败提案。** 普通窗口操作在整批最终复核通过前被取消时，清理临时内容，恢复仍存活的原页。定向关闭只允许调用方取消自己的等待，见第 47.9 节。结果弹窗按结果弹窗一节的作答时点处理调用方取消。退出失败保留原始错误，释放本次输入保护，避免已作答的弹窗继续占用输入。场景销毁优先终止依赖原生对象的工作，迟到回执只参与清理。
+**统一取消。** 打开、显隐、切换、返回和定向关闭都按请求取消。整批最终复核通过前，撤回一条请求后根据其他有效请求决定继续、调整或停止操作，见第 47.9 节。没有剩余请求时清理临时内容，恢复仍存活的原页。结果弹窗按结果弹窗一节的作答时点处理调用方取消。退出失败保留原始错误，释放本次输入保护，避免已作答的弹窗继续占用输入。场景销毁优先终止依赖原生对象的工作，迟到回执只参与清理。
 
 #### 工作表与单帧执行提案
 
@@ -2871,13 +2878,14 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 | 阶段 | 读取与写入 | 执行边界 |
 | --- | --- | --- |
-| 受理 `Accept` | 校验目标，取得输入保护，将操作放入对应队列 | 调用时立即受理，空闲队首可启动资源准备。已提交的当前页保持原值 |
-| 收集 `CollectSignals` | 交换回执缓冲区，处理销毁、取消与已完成的依赖 | 失效操作撤销提交资格。只唤醒条件满足的操作，作答沿用首次有效受理顺序 |
+| 入队 `Enqueue` | 保存请求、顺序和独立结果 | 调用时只登记。新请求不得参与正在进行的提交或影响其输入恢复 |
+| 收集 `CollectSignals` | 在 `Advance` 开始时交换请求和回执缓冲，处理销毁、取消与已完成的依赖 | 只唤醒条件满足的操作，作答沿用首次有效受理顺序 |
+| 调度 | 将本批请求按序交给对应容器队列，核对已在执行的操作、队首资格和依赖 | 尚未启动的请求不占用输入。只有获准启动的操作才取得保护 |
 | 推进 `AdvanceReady` | 取出就绪项，准备页面、绑定和首批内容，登记依赖 | 同步完成的步骤可连续执行。需要等待时保存阶段并交还控制权。可分帧创建共用宿主预算 |
 | 转场 `TickTransitions` | 顺序访问需要内核驱动的活跃转场，写入临时表现 | 每段每帧最多推进一次。单段结束后停止更新，整组停写并完成必要清理后，所属操作才可进入本帧提交候选。原生自主动画由回执唤醒 |
 | 提交 `CommitOnce` | 合并受影响的子树，计算最终结构、显隐、激活与输入范围。整批最终复核通过后截止普通取消，写入差异并统一发布 | 一个上下文每帧至多提交一次。无候选则跳过。模态归属变化时将受影响的背景一并计算 |
-| 通知与清理 `NotifyAndRelease` | 按最终差异派发通知，随后让出容器队列，原操作保留清理责任 | 回调独立处理异常。新请求可受理，最早下一帧提交。清理完成后登记原结果 |
-| 交付与恢复 `ResumeWaiters` | 先固定本批结果，再在 UI 线程恢复直接等待的业务代码 | 恢复到下次真正挂起或返回。建议在本批直接等待者恢复后复核待显示的 Modal 队首。同一帧内不重复提交结构 |
+| 通知与清理 `NotifyAndRelease` | 按最终差异派发通知，随后让出容器队列，原操作保留清理责任 | 回调独立处理异常。新请求只入队，最早下一帧启动。清理完成后登记原结果 |
+| 交付与恢复 `ResumeWaiters` | 先固定本批结果，再在 UI 线程恢复直接等待的业务代码 | 恢复到下次真正挂起或返回。只标记待复核的 Modal 容器，下一次调度再选队首。同一帧内不重复提交结构 |
 | 绘制前 `FlushBindings` | 按共享运行时合并待刷新的普通绑定、行与布局 | 首显与恢复所需的同步已在准备阶段完成。普通表现更新不触发第二次结构提交 |
 
 **挂起与唤醒。** 操作保留当前阶段、未完成依赖数和各自的等待标识。UI 线程登记结果并核对操作与等待标识，再由所属模块核对当前绑定。完成和撤销都只能结算同一份等待一次。最后一项必要依赖结束且登记已完成时唤醒父级。失效结果仍需清理并观察异常。
@@ -2997,7 +3005,7 @@ public sealed class ConfirmView : Dialog<string, bool>
 | 已接受答案，关闭或必要清理失败 | 传播原始异常，保留后续清理错误 |
 | 弹窗已经重开，旧答案才送达 | 旧结果只交给上次的等待者，新弹窗继续等待自己的答案 |
 
-**答案归属。** 每次打开分别记录是否已作答、答案和关闭任务。内核以接受答案和受理取消的先后为准，避免由异步回调先后决定结果。首次接受后停止接收输入，只发起或加入一次关闭。既有[取消优先规则](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L1161)随重写替换。[等待答案](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L1010)和[启动关闭](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L916)两处都要遵循同一规则。
+**答案归属。** 每次打开分别记录是否已作答、答案和关闭任务。内核以接受答案和受理取消的先后为准，避免由异步回调先后决定结果。首次接受后停止接收新答案，关闭请求只入队，由内核调度退场和输入保护。既有[取消优先规则](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L1161)随重写替换。[等待答案](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L1010)和[启动关闭](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L916)两处都要遵循同一规则。
 
 **Modal 提供两种提问方式。** `ShowDialogAsync` 可直接发起嵌套确认，默认拒绝重复的单实例提问。`EnqueueDialogAsync` 等同一个 Modal 容器空闲后再显示。两者使用同一份强类型窗口定义，每次调用返回独立的 `UIOperation<TResult>`。
 
@@ -3026,7 +3034,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 
 **调度边界。** 等待显示的提问不占用 Modal 结构操作队首，不预占单实例，不创建 View 或 VM，不获取输入保护。排队期间取消只移除本条。容器中仍有窗口、正在打开窗口或仍有在先的结构操作时，队首继续等待。前一项完成关闭及必要清理并交付结果后，才可显示下一项。当前弹窗需要玩家作答才能关闭时，使用 `ShowDialogAsync` 发起嵌套确认，避免等待排在自己关闭之后的请求。
 
-**待显示队列。** 按需创建待显示队列。容器状态变化、操作交付和排队取消只标记需复核的容器，避免每帧遍历等待中的请求。轮到队首时复核容器、目标和取消令牌，实际启动打开时才预留单实例。每次最多启动一个有效请求。前项失败时向原调用方交付原始异常，只有窗口安全退出且容器可用时才能继续。
+**待显示队列。** 按需创建待显示队列。容器状态变化、操作交付和排队取消只标记需复核的容器，避免每帧遍历等待中的请求。直接打开与排队提问都在轮到执行时检查容器、目标和取消令牌。未激活的 Modal 在加载前以 `InvalidOperationException` 拒绝新弹窗，已有弹窗仍可关闭或清理。启动打开时才预留单实例，发布前再复核容器是否激活。每次最多启动一个有效请求。前项失败时向原调用方交付原始异常，只有窗口安全退出且容器可用时才能继续。
 
 **被独立弹窗覆盖的结果弹窗在作答前取消，下一次安全提交只移除该弹窗。** 例如甲的组队邀请被重连提示覆盖时过期。受理取消后甲不再接受作答。内核按甲的打开身份移除它，保留上层弹窗及其输入、遮罩和结果。甲完成关闭通知和必要清理后交付取消，无需等待重连结束。此规则限于内核处理结果请求取消，业务调用 `CloseAsync(self)` 仍需通过栈顶校验。
 
@@ -3050,7 +3058,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 | 容器空闲，队首请求仍有效 | 只启动队首，其余按顺序等待 |
 | 轮到之前邀请过期 | 只取消这条邀请，不生成玩家答复 |
 
-**空闲检查时点。** [Unity 购买页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L133)本身是弹窗，[购买确认结束](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L38)时它仍在栈内。[Godot 任务领奖](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L331)则先关任务详情，再在[同一个 Modal 容器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L283)打开奖励。若任务详情是最后一层，两个操作之间栈会短暂为空。强类型路径先交付关闭结果，让本批直接等待者恢复到下一次挂起或返回，再复核排队请求。直接发起的奖励请求优先准备，已完成结构提交的帧不再提交第二次。若业务另行等待网络，框架不为尚未发起的奖励请求预留容器。
+**空闲检查时点。** [Unity 购买页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L133)本身是弹窗，[购买确认结束](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L38)时它仍在栈内。[Godot 任务领奖](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L331)则先关任务详情，再在[同一个 Modal 容器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L283)打开奖励。若任务详情是最后一层，两个操作之间栈会短暂为空。交付关闭结果后，本批直接等待者可将奖励请求入队。下一次调度先处理已收到的直接请求，再复核待显示队首。奖励优先，邀请继续等待。若业务另行等待网络，框架不为尚未发起的奖励请求预留容器。
 
 [Godot 任务与成就](../Demo/Godot/Scripts/ClientModals.cs)的 `GoalDetails.ClaimAsync` 直接等待 `CloseSelfAsync()` 后打开奖励。同一容器中的退出确认使用 `ShowDialogAsync`，测试模拟到达的邀请使用 `EnqueueDialogAsync`。这两个问题共用 `ClientQuestion` 定义。页面在 `OnActivated` 中选择原生按钮。
 
@@ -3069,7 +3077,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 
 **Panel 不同窗口独立调度，同一窗口串行执行。** 两张装备对比卡使用相同的 View 类型，仍是两个窗口。先请求关闭 A、再请求关闭 B 时，B 可以先完成退出并提交。针对 A 的隐藏、显示与关闭按受理顺序执行。
 
-**调度提案。** Panel 按打开身份排队，单实例创建期间按目标预留。Stack、Tab、Modal 各自在容器内依次改变历史、选中项或模态层级。弹窗等待玩家作答期间让出结构操作队列，排队的提问在所属 Modal 容器空闲后才参与结构调度。
+**调度提案。** 内核按入队顺序分配请求。Panel 按打开身份排队，单实例按定义串行，轮到创建才预留。Stack、Tab、Modal 各自在容器内依次改变历史、选中项或模态层级。弹窗等待玩家作答期间让出结构操作队列，排队的提问在所属 Modal 容器空闲后才参与结构调度。
 
 **层级顺序提案。** 按受理顺序安排新开窗口的层级，转场结束时依据仍存活的窗口及其相对顺序恢复层级。若 A、B 是仅有的两个子窗口，B 记录的原索引为 1，A 先移除后，按 [Unity 现有逻辑](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/UIElement.cs#L71)恢复索引 1 会越界。这是独立调度沿用旧算法时的风险推演，应纳入并发关闭验证。
 
@@ -3077,7 +3085,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 
 **父级关闭优先，立即取消仍在准备的子操作。** 父页开始关闭时，撤销子树中尚在准备的切换，保留最后一次已提交的页面状态。玩家从装备页请求切换到材料页，如果材料页还在准备，商店直接从装备页退出。关闭失败或取消时，装备页恢复交互，已取消的切换不会自动重启。
 
-**取消与清理提案。** 子操作立即失去提交资格，停止启动后续工作，向调用方报告取消。无法中断的加载结果只参与清理。父页可以推进退出，各任务仍观察自己的清理和异常。已取消的材料页不会触发进入或激活通知。任务取消不代表资源已全部释放。
+**取消与清理提案。** 仅入队、排队等待或启动前取消的父页关闭都不影响子操作。内核启动父页关闭后，未提交的子操作立即失去提交资格，停止启动后续工作，向调用方报告取消。无法中断的加载结果只参与清理。父页可以推进退出，各任务仍观察自己的清理和异常。已取消的材料页不会触发进入或激活通知。任务取消不代表资源已全部释放。
 
 **适用范围。** 此处讨论的是已通过输入保护或由业务代码发起的正常关闭。[Godot 输入测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.TabInputTests.cs#L104)覆盖切换期间拦截关闭按钮和 Esc，[销毁测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests/DemoApp.TabInputTests.cs#L173)覆盖强制销毁时取消切换。
 
@@ -3162,7 +3170,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 | 整批通过最终复核，首笔写入前或写入途中 | 继续本批。若写入成功，统一发布材料页。迟到取消不改变本次结果 |
 | 已发布，仍在通知或清理 | 保留材料页。同步通知错误只记日志，必要清理失败仍由本次操作传播 |
 
-**与其他事件的关系。** 外部结果仍每帧固定收集一次。父页关闭优先取消仍处于准备或转场中的子操作。最终校验报告其他页面的错误时，日志回调也可能取消被覆盖的弹窗。等这些回调返回后再检查过期弹窗。用同一次过期判断决定是否撤销子操作和移除弹窗。此后到达的取消信号留给下一次宿主处理。子页仍在写入时暂缓这次弹窗提交，待其结束后重新核对连带取消，不重播上层退场。子页停写前不得移除、缓存弹窗或交付问答结果。若等待期间上层返回被取消，下层邀请仍由自己的过期请求负责移除和交付。独立移除时若原生写入失败，销毁已过期的实例，清理后向等待方传播原始异常。最终写入期间收到关闭请求，立即受理并登记输入保护，等本批通知结束再推进，不递归提交。原生对象失效和写入失败仍走故障处理路径。已接受的弹窗答案沿用作答时点规则。
+**与其他事件的关系。** 外部结果仍每帧固定收集一次。父页关闭优先取消仍处于准备或转场中的子操作。最终校验报告其他页面的错误时，日志回调也可能取消被覆盖的弹窗。等这些回调返回后再检查过期弹窗。用同一次过期判断决定是否撤销子操作和移除弹窗。此后到达的取消信号留给下一次宿主处理。子页仍在写入时暂缓这次弹窗提交，待其结束后重新核对连带取消，不重播上层退场。子页停写前不得移除、缓存弹窗或交付问答结果。若等待期间上层返回被取消，下层邀请仍由自己的过期请求负责移除和交付。独立移除时若原生写入失败，销毁已过期的实例，清理后向等待方传播原始异常。最终写入期间收到的关闭请求只入队，下一帧再调度。本批照常恢复交互，不递归提交。原生对象失效和写入失败仍走故障处理路径。已接受的弹窗答案沿用作答时点规则。
 
 #### 结构提交与异步清理
 
@@ -3207,7 +3215,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 | --- | --- |
 | 入场动画开始前 | 目标子树已同步首显内容和必要布局，不依赖 `await` 后的代码 |
 | 第 N 帧提交并完成通知 | `Current` 切到材料。若必要清理也结束，本帧交付结果 |
-| 交付当帧 | `await Tabs.SwitchAsync("材料")` 后同步写入选中物品。若再次请求打开详情，立即受理并保护输入 |
+| 交付当帧 | `await Tabs.SwitchAsync("材料")` 后同步写入选中物品。若再次请求打开详情，只入队，下一帧调度时才保护输入 |
 | 当帧绘制前 | 处理选中状态引起的可见绑定变化。详情最早下一帧提交 |
 | 若必要清理到第 N+2 帧才被内核确认 | 等待者在第 N+2 帧恢复。交付属于原操作，业务读取的是此时已提交的状态 |
 
@@ -3250,18 +3258,58 @@ private async Task ShowRewardAsync()
 
 #### 同一窗口的定向关闭与取消等待
 
-**同一次打开共用一次关闭。** 卡片按钮和批量关闭入口都可以指定同一张对比卡。受理前已取消的请求不启动关闭。第一次有效请求被受理后，容器负责完成关闭，后续针对同一次打开的请求加入正在进行的关闭。退场、关闭通知和必要清理各执行一次。
+**每次调用有自己的结果，同一次打开只关闭一次。** 卡片按钮和批量关闭入口都能指定同一张卡。各次 `CloseAsync` 调用独立入队，分别保留令牌和结果。内核按打开身份识别重复关闭，退场、关闭通知和必要清理各执行一次。重复等待同一个返回值只读取该次请求的结果。
 
-**受理后只能取消自己的等待。** 关闭归容器所有，最后一位等待者退出也不撤销已受理的关闭。未取消的调用方在必要清理后取得真实结果。无人等待时，框架仍负责观察失败并报告原始异常。此规则只适用于指定本次打开的关闭，普通 Tab 切换、无目标返回、已作答弹窗及宿主销毁沿用各自规则。
+**令牌撤回对应请求。** 关闭启动后仍遵守第 47.7 节的取消截止点。每次调用有自己的取消资格。最后一条有效请求撤回时，内核要求转场停止，确认停止写入后撤回临时表现并恢复交互。保留原打开身份及 `OpenLifetime`，不触发 `OnClose()`。截止后继续完成提交与清理，向未撤回的请求交付真实结果。
 
 | A、B 请求关闭同一次打开 | 结果 |
 | --- | --- |
-| A 停止等待 | 只结束 A 的等待。B 继续等待原关闭 |
-| A、B 都停止等待 | 窗口继续关闭，输入保护随实际操作结束而释放 |
-| A、B 都停止等待后，C 在退场中加入 | C 等待原关闭的实际结果，不重新退场。A、B 的等待保持取消 |
-| 关闭结束后同一实例重新打开 | 新打开使用新身份，旧等待和回执不能作用于新窗口 |
+| 启动前 A、B 都取消 | 两条请求分别取消。无退场、输入变化或关闭通知 |
+| 退场中只有 A 取消 | A 收到取消，B 继续等待同一次退场。先后次序不影响结果 |
+| 退场中 A、B 都在截止前取消 | 撤回退场，保留窗口。只有一条请求且被撤回时也如此 |
+| A、B 取消时，同一批还有有效的 C 请求关闭原窗口 | C 仍要求关闭，沿用原退场。A、B 各自收到取消 |
+| 提交后仍在必要清理时，内核调度到同一目标的新关闭 | 等待该次清理，保留成功或原始错误 |
+| 原关闭已成功结束，又请求关闭原引用 | 目标已满足，内核交付成功。即使同一实例已经重开，也不影响新窗口 |
 
-**释放与依赖。** 等待结束及时移除对应注册和临时引用，无需维护可撤销关闭的请求计数。无目标返回依赖实际结构结果。复用已有关闭也要检查框架可见的循环等待，拒绝形成环的等待。外部任务内部的依赖由项目负责。
+**等待与请求分开。** 省略 `await` 或停止观察结果不会撤回请求。`WaitForCloseAsync(token)` 只观察打开会话，取消它只结束这次等待。对已接受答案的弹窗，框架仍须完成第 47.5 节规定的关闭和清理。
+
+**释放与依赖。** 及时移除已结束的等待、令牌注册和临时引用。无目标返回依赖实际结构结果。复用已有关闭也要检查框架可见的循环等待。外部任务内部的依赖由项目负责。
+
+#### 返回和定向关闭重叠
+
+同一 Modal 从底到顶为 A → B → C。三条请求可以一起入队，也可以在返回动画期间追加后两条。下面假设三条请求都已进入内核调度范围。
+
+```csharp
+var returning = modals.CloseToAsync(a, returnToken);
+var closeB = modals.CloseAsync(b, bToken);
+var closeC = modals.CloseAsync(c, cToken);
+```
+
+**提交前按仍有效的请求重算范围。** 返回负责移除 A 上方的 B 和 C。后两条请求各自只要求移除指定的窗口。每条请求都可以独立撤回。撤回返回请求后，内核保留仍有效的定向关闭。
+
+| 最终复核前撤回的请求 | 最终历史 | 结果 |
+| --- | --- | --- |
+| 无 | A | 三条请求成功。B、C 各关闭一次 |
+| 仅关闭 B | A | 返回仍要求移除 B、C。关闭 B 的请求报告取消 |
+| 仅返回 | A | 关闭 B 和 C 的请求都有效，共同覆盖从栈顶开始的两层 |
+| 返回和关闭 B | A → B | 前两条请求取消，只有 C 关闭。B 保留原打开身份并恢复到顶层，不发 `OnClose()` |
+| 全部 | A → B → C | 三条请求都取消，撤回临时表现，C 保持在顶层 |
+
+**执行范围。** 内核按入队顺序检查同一容器内正在执行的返回和本批连续的定向关闭。遇到打开或其他导航即停止合并。先按打开身份核对移除范围能否从栈顶连续覆盖，再复核存活目标和子操作。若只剩关闭 B 而 C 仍在顶层，沿用 Modal 的顶层约束，拒绝关闭 B，保留 C。已作答的弹窗和独立过期清理仍按第 47.5 节处理。
+
+**转场与恢复。** 处理取消时，只复核受影响的操作。范围不变时继续原退场。若从返回 A 改为仅关闭 C，先请求停止旧播放并等待其停止写入，撤回旧的临时表现，按 B 为恢复目标重新准备。旧播放回执不能发布旧范围。必要时延后这次提交，其他容器照常推进。最终复核通过后遵循第 47.7 节的截止点。
+
+#### 跨层返回期间的外部销毁
+
+**已确认。** 栈为 A → B → C 时，注册式和强类型 `PopToAsync(A)` 都以 A 的原打开记录为目标。调用时目标已失效或属于其他栈，请求报错。调用时有效的 A 在入队后被引擎销毁，即使尚未到第一次 Tick 或仍在排队，也取消这次返回。`CloseAsync` 等业务请求仍由内核排队调度。
+
+| 返回执行中发生的事件 | 处理 |
+| --- | --- |
+| 中间页 B 销毁 | 移除 B 的记录，继续原来的 C → A 转场。最终复核和提交只处理仍存活的页面，不重复通知或释放 B。成功后栈中只剩 A，恢复交互 |
+| 源页 C 销毁 | 按剩余历史重新判断如何返回原 A。若 A 已是栈顶，返回成功 |
+| 目标 A 或容器销毁，或调用方在取消截止前撤回请求 | 取消返回，不改选同类型的其他页面 |
+
+返回仍按第 47.7 节整批提交。回滚只恢复幸存的页面。
 
 #### 打开引用与实例复用
 
@@ -3277,7 +3325,7 @@ private async Task ShowRewardAsync()
 | 空闲缓存重开为 B | 创建记录 B | 可以复用实例 V。A 的旧请求和之后发起的旧引用操作都不能影响 B |
 | 再次等待 A 的打开操作 | 仍得到记录 A 的引用 | 保持已结束，不重新打开或取得 B 的实例 |
 
-**存储与校验提案。** `WindowRef<TView>` 设计为引用稳定 `OpenEntry` 的只读结构体，按打开记录判断相等。受理和执行时核对所属容器及打开身份。已结束的引用不能再取得 `.View`，以它发起隐藏、显示或返回直接报错。关闭提交时撤销访问权，待原操作取得必要的清理资源后，解除旧记录对实例、容器和参数的强引用。业务另存裸 View 后直接调用其方法，框架无法拦截。
+**存储与校验提案。** `WindowRef<TView>` 设计为引用稳定 `OpenEntry` 的只读结构体，按打开记录判断相等。入队时保留打开身份，调度时核对所属容器及身份，提交前复核。跨容器或无效引用报错。已结束的引用不能再取得 `.View`，以它发起隐藏、显示或指定返回时操作失败。同一容器重复关闭已成功关闭的原引用时按目标已满足处理。打开记录可保留容器身份标记用于核对归属，避免长期持有容器。关闭提交时撤销访问权，待原操作取得必要的清理资源后，解除旧记录对实例、容器和参数的强引用。业务另存裸 View 后直接调用其方法，框架无法拦截。
 
 **原实现对照。** [当前关闭逻辑](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L35)在受理时读取实例的打开记录，可以保护[重开前已排队的请求](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/OperationQueueTests.cs#L95)。旧引用在重开后才发起的请求此前依赖[业务自行校验](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L2208)。新版在取得打开结果时就确定目标，覆盖两种时序。
 
@@ -3291,7 +3339,7 @@ private async Task ShowRewardAsync()
 
 **已确认的调用顺序。** 沿用 [Core](../src/UIFramework.Core/IUINode.cs#L39)、[Unity](../src/UIFramework.Unity/Runtime/UINode.cs#L112) 和 [Godot](../src/UIFramework.Godot/UINode.cs#L109) 已有的只读属性 `TArgs Parameters`。框架先写入本次参数，再调用 `OnSetArgs`。新打开时紧接着调用 `OnOpen()`。它可以直接读取 `Parameters` 和 `OnSetArgs` 已同步设置的状态。
 
-| 玩家操作 | UI 线程上的调用顺序 |
+| 玩家操作 | 内核调度后的执行顺序 |
 | --- | --- |
 | 首次调用 `windows.OpenAsync(Views.Item, 1001)` | 新实例执行 `OnCreate()`。建立打开身份，写入 `Parameters = 1001`，依次调用 `OnSetArgs(1001)`、`OnOpen()`。准备好首显内容和布局，有入场转场时等整组播放和清理结束再提交。 |
 | 详情仍显示时调用 `windows.OpenAsync(Views.Item, 1002)` | 轮到请求执行时，在原实例上写入 `Parameters = 1002`，只调用 `OnSetArgs(1002)`。完成这次准备和结果应用后交付原打开引用。 |
@@ -3307,16 +3355,17 @@ private async Task ShowRewardAsync()
 
 **其他单实例规则提案。** 按所在容器和注册类型查找。无参定义重复打开当前单实例时返回原打开引用，不重复初始化或播放转场。Panel 内隐藏窗口按显示流程恢复。Stack 和 Modal 对仍打开的单实例重新传创建参数时，沿用[已有约定](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerSingleTests.cs#L48)拒绝请求。多实例每次新建独立记录。结果弹窗按提问 API 区分拒绝重复和显式排队。
 
-**返回流程提案。** 轮到请求执行时读取已提交历史，解析为新建、沿用当前项、恢复已有项、返回指定位置或拒绝请求。Stack 自动返回与显式 `PopToAsync` 共用同一段准备和提交逻辑。直接记录目标打开身份与待移除范围，避免在同一队列内再次排入并等待 `PopToAsync`。提交前复核目标和参与项的有效性。
+**返回流程提案。** 轮到请求执行时读取已提交历史，解析为新建、沿用当前项、恢复已有项、返回指定位置或拒绝请求。Stack 自动返回与显式 `PopToAsync` 共用同一段准备和提交逻辑。直接记录目标打开身份与待移除范围，避免在同一队列内再次排入并等待 `PopToAsync`。提交前复核原目标和剩余历史，跳过[已被场景销毁的中间页](#跨层返回期间的外部销毁)。
 
 #### 排队期间如何确定操作目标
 
-| 请求类型 | 受理时保留 | 轮到执行时的处理提案 |
+| 请求类型 | 入队时保留 | 轮到执行时的处理提案 |
 | --- | --- | --- |
 | 请求打开 `PushAsync`、`OpenAsync` | 注册类型、参数与受理顺序 | 根据此时已提交的历史选择创建、复用、更新参数、返回或报错 |
-| `CloseAsync(self)` 关闭自己 | 保存调用方显式传入的打开身份 | 只处理这个窗口。Modal 在执行时复核顶层，不能转而关闭覆盖它的弹窗 |
-| 指定 `WindowRef` 的 `PopToAsync`、`CloseToAsync` | 本次打开的身份 | 重新定位原目标，失效时明确报错，不能改用同类型的新实例 |
-| 无目标的 `PopAsync`、`CloseCurrentAsync` | 退一层的请求，以及对前一项未决操作的依赖 | 依赖成立后按当时的顶层退一步。前一项在提交前失败或取消时，这次返回也取消 |
+| `CloseAsync(self)` 关闭自己 | 调用方显式传入的打开身份 | 仅处理原目标。先核对已有关闭及返回范围，单独关闭 Modal 时复核顶层，不能误关覆盖它的弹窗 |
+| Stack 的 `PopToAsync` | 原目标的打开身份 | 调用时已失效或属于其他栈的引用报错。入队后原目标被引擎销毁则取消返回，不改选新实例 |
+| Modal 的 `CloseToAsync` | 原目标的打开身份 | 重新定位原目标，失效时明确报错，不能改用同类型的新实例 |
+| 无目标的 `PopAsync`、`CloseCurrentAsync` | 退一层的请求和入队顺序 | 内核确定前序依赖。依赖成立后按当时的顶层退一步。前一项在提交前失败或取消时，这次返回也取消 |
 
 **前一项在提交前失败或取消时，取消依赖它的无目标返回。** 假设大厅上方是背包，业务在打开详情期间排入 `PopAsync()`。按[原来的顶层解析](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L432)和[出队逻辑](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/ContainerOperations.cs#L168)推演，详情加载失败后可能误关背包。新规则也适用于 [Modal 的 `CloseCurrentAsync()`](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L786)。受保护的玩家点击不会排成程序请求。
 
@@ -3325,11 +3374,11 @@ private async Task ShowRewardAsync()
 | 打开详情 → 返回 → 返回 | 详情加载失败或提交前取消 | 两次返回依次取消，仍在背包。打开请求报告原错误或取消 |
 | 打开详情 → 返回 → 返回 | 详情成功提交 | 两次返回分别退到背包、大厅，每次单独提交 |
 | 打开详情 → 返回 | 详情已提交，通知或清理抛错 | 返回仍退出详情。同步通知错误只记日志，清理错误由原操作传播 |
-| 打开详情 → `PopToAsync(背包引用)` → 返回 | 详情加载失败 | 单独校验背包引用。若已在目标位置则视为成功，随后返回大厅。若该引用失效，指定请求报错，依赖它的返回取消 |
+| 打开详情 → `PopToAsync(背包引用)` → 返回 | 详情加载失败 | 单独校验背包引用。若已在目标位置则视为成功，随后返回大厅。若背包在排队期间被引擎销毁，指定返回和依赖它的无目标返回都取消 |
 
-**执行提案。** 在同一串行队列内，受理无目标返回时记录直接前序尚未确定的结构结果。多个关闭请求共用一次执行时，返回依赖这次结构执行。等待者退出不改变前序结构结果。前序已提交或成功确认无需变更即可解除依赖，通知完成后按队列顺序继续。若前序在提交前失败或取消，沿连续依赖标记取消，逐项释放输入保护，再交付结果。只处理已登记的依赖，遇到独立请求即停止。后续新受理的请求不继承已取消的队尾。结构结果与 `UIOperation` 的最终结果分开保存，避免清理异常触发误取消。
+**执行提案。** 在同一串行队列内，内核调度时按入队顺序为无目标返回关联尚未确定结构结果的直接前序。多个关闭请求共用一次执行时，返回依赖这次结构执行。若仍有有效请求维持这次关闭，单条请求的取消不影响后续返回。最后一条请求撤回且关闭未提交时，取消依赖它的无目标返回。前序已提交或成功确认无需变更即可解除依赖，通知完成后按队列顺序继续。若前序在提交前失败或取消，沿连续依赖标记取消，逐项释放输入保护，再交付结果。只处理已登记的依赖，遇到独立请求即停止。后续新受理的请求不继承已取消的队尾。结构结果与 `UIOperation` 的最终结果分开保存，避免清理异常触发误取消。
 
-**View 用 `CloseSelfAsync()` 关闭自己。** 在 `OnCreate` 中绑定一次按钮。每次点击时，方法在 UI 线程取得当前 `Self`，立即将这次打开的定向关闭请求转交给所属容器。外部调用方仍使用 `windows.CloseAsync(window)`。两个入口共用同一份关闭操作、身份校验和清理，遵循容器原有规则。
+**View 用 `CloseSelfAsync()` 关闭自己。** 在 `OnCreate` 中绑定一次按钮。每次点击时，方法在 UI 线程取得当前 `Self`，将这次打开的定向关闭请求入队。外部调用方仍使用 `windows.CloseAsync(window)`。两个入口各自取得结果，由内核统一校验身份、调度关闭和清理。
 
 ```csharp
 protected override void OnCreate()
@@ -4245,14 +4294,15 @@ await pages.PushAsync(Views.ItemDetails, itemId, transition: fade);
 ```csharp
 var group = request.Transition
     ?? target.Transition
-    ?? container.DefaultTransition;
+    ?? container.DefaultTransition
+    ?? ui.DefaultTransition; // 初值为 Transitions.None
 ```
 
 **奖励弹窗示例。** 普通弹窗共用容器的缩放效果。奖励窗固定的演出可以随页面声明。若仅购买成功时使用特殊演出，可在购买成功的调用点传入 `transition: purchaseReward`，其他入口仍使用奖励窗本身的配置。
 
 #### 显式覆盖本次打开及其直接返回
 
-**直接返回原页面时使用本次打开所选转场组的返回效果。** 从背包以 `transition: fade` 打开盾牌详情，`PopAsync()` 直接回到这个背包时详情淡出。返回请求另行指定转场时以该请求为准。下一次正常打开详情重新解析配置。
+**直接返回原页面时使用本次打开所选转场组的返回效果。** 从背包以 `transition: fade` 打开盾牌详情，`PopAsync()` 直接回到这个背包时详情淡出。返回请求另行指定转场时以该请求为准。显式的 `Transitions.None` 同样保留到直接返回。打开时没有配置任何效果，则返回时可以使用新设置的默认效果。下一次正常打开详情重新解析配置。
 
 | 已用 `transition: fade` 打开盾牌详情 | 选择依据 | 动画结果 |
 | --- | --- | --- |

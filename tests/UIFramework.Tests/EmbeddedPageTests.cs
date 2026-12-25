@@ -300,7 +300,7 @@ public sealed class EmbeddedPageTests
         Assert.True(equipment.Visible && !equipment.Interactive);
         Assert.False(materials.Visible);
         var close = stack.PopAsync();
-        Assert.True(second.Token.IsCancellationRequested);
+        Assert.False(second.Token.IsCancellationRequested);
         host.Tick();
         close.GetResult();
         Assert.Throws<OperationCanceledException>(change.GetResult);
@@ -464,6 +464,28 @@ public sealed class EmbeddedPageTests
         Assert.Single(view.Tabs.Children);
     }
 
+    [Fact]
+    public async Task TabSwitchInheritsTheContextUnlessExplicitlyDisabled()
+    {
+        await using var ui = await Create();
+        var opening = stack.PushAsync(bag);
+        host.Tick();
+        opening.GetResult();
+        var targets = new List<int?>();
+        ui.DefaultTransition = Transitions.Async(context =>
+        {
+            targets.Add(context.TargetIndex);
+            return Task.CompletedTask;
+        });
+        var first = view.Tabs.SwitchAsync("Materials");
+        host.Tick();
+        first.GetResult();
+        var second = view.Tabs.SwitchAsync("Other", transition: Transitions.None);
+        host.Tick();
+        second.GetResult();
+        Assert.Equal(new int?[] { 1 }, targets);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -546,7 +568,7 @@ public sealed class EmbeddedPageTests
         var close = stack.PopAsync(exit.Token, transition: Transitions.Async(_ =>
         {
             Assert.Equal(1, childCleanups);
-            Assert.Throws<InvalidOperationException>(() => view.Tabs.SwitchAsync("Other"));
+            Assert.False(view.IsInteractive);
             Assert.True(equipment.Visible && head.Visible);
             Assert.False(materials.Visible);
             Assert.Equal("Equipment", view.Tabs.CurrentName);
@@ -557,8 +579,9 @@ public sealed class EmbeddedPageTests
         try
         {
             Assert.True(preview);
-            Assert.True(child.IsCancellationRequested);
+            Assert.False(child.IsCancellationRequested);
             host.Tick();
+            Assert.True(child.IsCancellationRequested);
             Assert.Equal(0, childCleanups + exits);
             Assert.False(close.IsCompleted || change.IsCompleted || view.IsInteractive);
         }
@@ -587,21 +610,22 @@ public sealed class EmbeddedPageTests
         }
     }
 
-    // Public switches are blocked during exit. Inject a real child operation
-    // at the queue boundary to exercise final validation independently.
-    private static UIOperation QueueChildExit(UIContext ui, EmbeddedTabs tabs, Task writer,
-        Action<CancellationToken>? started = null, Action? cleanup = null)
+    // The public API rejects new switches during exit. Hide the existing groups
+    // from the early cancellation pass only, so final validation encounters real writers.
+    private void StartExitWithoutEarlyCancellation(params PageView[] pages)
     {
-        var child = new UIOperation();
-        ui.Kernel.Enqueue(new WindowRequest(tabs, null)
+        var groups = pages.Select(page => page.Groups).ToArray();
+        try
         {
-            Transition = Transitions.Async(context =>
-            {
-                started?.Invoke(context.CancellationToken);
-                return writer;
-            }, _ => cleanup?.Invoke())
-        }, child, default);
-        return child;
+            foreach (var page in pages)
+                page.Groups = null;
+            host.Tick();
+        }
+        finally
+        {
+            for (int i = 0; i < pages.Length; i++)
+                pages[i].Groups = groups[i];
+        }
     }
 
     [Theory]
@@ -648,6 +672,15 @@ public sealed class EmbeddedPageTests
         host.Tick();
         var current = open.GetResult();
         var page = (Category)view.Tabs.GetChild("Equipment");
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        int cleanups = 0;
+        var child = view.Tabs.HideAsync(transition: Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            return writer.Task;
+        }, _ => cleanups++));
+        host.Tick();
         UIOperation close = action switch
         {
             "panel" => panel.CloseAsync(current, transition: transition),
@@ -657,12 +690,7 @@ public sealed class EmbeddedPageTests
             "reuse" => stack.PushAsync(home, transition: transition),
             _ => stack.PopAsync(transition: transition)
         };
-        host.Tick();
-        var writer = new TaskCompletionSource<bool>();
-        CancellationToken stop = default;
-        int cleanups = 0;
-        var child = QueueChildExit(ui, view.Tabs, writer.Task, token => stop = token, () => cleanups++);
-        host.Tick();
+        StartExitWithoutEarlyCancellation(view);
         exit.SetResult(true);
         var notice = panel.OpenAsync(new Window<WindowViewForClock>("Notice"));
         host.Tick();
@@ -717,18 +745,26 @@ public sealed class EmbeddedPageTests
         host.Tick();
         int plays = 0;
         var exit = new TaskCompletionSource<bool>();
+        var first = new TaskCompletionSource<bool>();
+        var second = new TaskCompletionSource<bool>();
+        CancellationToken upperStop = default, lowerStop = default;
+        var upper = top.Tabs.HideAsync(transition: Transitions.Async(context =>
+        {
+            upperStop = context.CancellationToken;
+            return topFirst ? first.Task : second.Task;
+        }));
+        var lower = middle.Tabs.HideAsync(transition: Transitions.Async(context =>
+        {
+            lowerStop = context.CancellationToken;
+            return topFirst ? second.Task : first.Task;
+        }));
+        host.Tick();
         var close = dialogs.CloseToAsync(target, transition: Transitions.Async(_ =>
         {
             plays++;
             return exit.Task;
         }));
-        host.Tick();
-        var first = new TaskCompletionSource<bool>();
-        var second = new TaskCompletionSource<bool>();
-        CancellationToken upperStop = default, lowerStop = default;
-        var upper = QueueChildExit(ui, top.Tabs, topFirst ? first.Task : second.Task, token => upperStop = token);
-        var lower = QueueChildExit(ui, middle.Tabs, topFirst ? second.Task : first.Task, token => lowerStop = token);
-        host.Tick();
+        StartExitWithoutEarlyCancellation(top, middle);
         exit.SetResult(true);
         host.Tick();
         bool bothCancelled = upperStop.IsCancellationRequested && lowerStop.IsCancellationRequested;
@@ -796,13 +832,14 @@ public sealed class EmbeddedPageTests
         writer.SetResult(true);
         host.Tick();
         host.Tick();
-        var denied = Record.Exception(() => { nested.SwitchAsync("Head"); });
+        var denied = nested.SwitchAsync("Head");
         exit.SetResult(true);
         host.Tick();
         parent.GetResult();
         Assert.False(premature);
         Assert.Throws<OperationCanceledException>(child.GetResult);
-        Assert.IsType<InvalidOperationException>(denied);
+        Assert.True(denied.IsCompleted);
+        Assert.Throws<InvalidOperationException>(denied.GetResult);
         Assert.Equal("Head", nested.CurrentName);
     }
 
@@ -1060,13 +1097,14 @@ public sealed class EmbeddedPageTests
             premature |= question.IsCached || answer.IsCompleted || question.Closes != 0;
             Assert.Throws<OperationCanceledException>(close!.GetResult);
         }
-        var denied = Record.Exception(() => { question.Tabs.SwitchAsync("Other"); });
+        var denied = question.Tabs.SwitchAsync("Other");
         writer.SetResult(true);
         host.Tick();
         host.Tick();
         Assert.True(cancelled);
         Assert.False(premature);
-        Assert.IsType<InvalidOperationException>(denied);
+        Assert.True(denied.IsCompleted);
+        Assert.Throws<InvalidOperationException>(denied.GetResult);
         Assert.Throws<OperationCanceledException>(change.GetResult);
         Assert.Throws<OperationCanceledException>(() => answer.GetResult());
         Assert.True(question.IsCached);
@@ -1095,11 +1133,12 @@ public sealed class EmbeddedPageTests
         var exit = new TaskCompletionSource<bool>();
         var close = modal.CloseToAsync(first.GetResult(), transition: Transitions.Async(_ => exit.Task));
         host.Tick();
-        var denied = Record.Exception(() => { view.Tabs.SwitchAsync("Materials"); });
+        var denied = view.Tabs.SwitchAsync("Materials");
         exit.SetResult(true);
         host.Tick();
         close.GetResult();
-        Assert.IsType<InvalidOperationException>(denied);
+        Assert.True(denied.IsCompleted);
+        Assert.Throws<InvalidOperationException>(denied.GetResult);
     }
 
     [Theory]
@@ -1113,7 +1152,9 @@ public sealed class EmbeddedPageTests
         await tabs.AttachAsync(ui.Root, "Audio");
         await tabs.BindAsync("Audio", new UINode(), new Display());
         await tabs.BindAsync("Graphics", invalid, new Display());
-        await tabs.SwitchAsync("Audio", false);
+        var initial = tabs.SwitchAsync("Audio", false);
+        host.Tick();
+        await initial;
 
         var dialogs = new ModalContainerNode();
         await dialogs.AttachAsync(ui.Root, "Dialogs");

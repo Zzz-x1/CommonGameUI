@@ -120,7 +120,11 @@ public partial class DemoApp
                 : EngineUI.Transitions.Fade(.5) };
             await tabs.BindAsync("Page", node, page);
             lifetime = tabs.BindLifetime(scene);
-            var pending = tabs.SwitchAsync("Page"); scene.Free();
+            var pending = tabs.SwitchAsync("Page");
+            while (!pending.IsCompleted && node.TransitionState?.Stage != TransitionStage.Playing)
+                await ((EngineUI.UIHost)context.Host).NextFrameAsync();
+            Check(node.IsTransitioning, "the scene must be destroyed during playback");
+            scene.Free();
             await ExpectCancellationAsync(pending); await lifetime.Completion;
             pass(!restored && tabs.State == NodeState.Disposed && node.State == NodeState.Disposed,
                 timeline ? "timeline destruction cancels playback and releases subtree" : "fade destruction cancels playback and releases subtree");

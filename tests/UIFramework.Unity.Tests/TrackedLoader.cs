@@ -30,10 +30,11 @@ namespace UIFramework.Tests
         }
 
         public IUIResourceLoader Backend = null!;
-        public int Releases;
+        public int Loads, Releases;
 
         public async Task<IUIResource> LoadAsync(string resource, CancellationToken token)
         {
+            Loads++;
             return new Resource(this, await Backend.LoadAsync(resource, token));
         }
     }

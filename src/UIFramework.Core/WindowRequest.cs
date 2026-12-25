@@ -13,13 +13,14 @@ internal sealed partial class WindowRequest
     internal readonly ContainerNode Owner;
     internal readonly WindowAction Action;
     internal IUITransition? Transition;
-    private readonly WindowChannel? _channel;
+    private WindowChannel? _channel;
+    private readonly WindowInstanceMode _mode;
     private readonly bool _withArgs;
     private List<WindowRef>? _removed;
     internal IReadOnlyList<WindowRef>? Removed => _removed;
-    internal bool MayRemove => _removed != null || Owner is ModalContainerNode;
+    internal bool MayRemove => StackReturn || _removed != null || Owner is ModalContainerNode;
     internal bool WaitingForRemoval;
-    internal object Key => Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : _channel!;
+    internal object Key => Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : (object?)_channel ?? Owner;
     internal UINode? Current => Owner switch
     {
         EmbeddedTabs group => group.Selected?.View,
@@ -29,11 +30,19 @@ internal sealed partial class WindowRequest
     internal PageView? Next;
     internal LifecycleReason Reason;
     internal bool Returning => Action == WindowAction.Pop;
+    private bool StackReturn => Action == WindowAction.PopTo && Owner is StackContainerNode;
+    internal bool Revoked
+    {
+        // A preceding close retires the opening normally. Only external loss cancels a live target.
+        get => field || StackReturn && (Owner.State != NodeState.Ready ||
+            Opening is { Closed: false } && View is { State: not NodeState.Ready });
+        set;
+    }
     internal WindowRef? Opening;
     internal WindowViewBase? View;
     internal bool NewOpening;
     private readonly string? _path;
-    private readonly Func<WindowViewBase?, WindowRef>? _factory;
+    private readonly Func<WindowChannel, WindowViewBase?, WindowRef>? _factory;
     private readonly Action<WindowRef>? _configure;
     private CancellationTokenSource? _preparation;
     private List<Action>? _apply;
@@ -43,9 +52,10 @@ internal sealed partial class WindowRequest
     private UIKernel.Receipt _wake;
     private Exception? _failure;
 
-    internal WindowRequest(WindowChannel channel, string resource, Func<WindowViewBase?, WindowRef> factory, Action<WindowRef> configure, bool withArgs)
+    internal WindowRequest(WindowChannel channel, WindowInstanceMode mode, string resource, Func<WindowChannel, WindowViewBase?, WindowRef> factory, Action<WindowRef> configure, bool withArgs)
     {
         _channel = channel;
+        _mode = mode;
         Owner = channel.Owner;
         _withArgs = withArgs;
         _path = resource;
@@ -53,13 +63,31 @@ internal sealed partial class WindowRequest
         _configure = configure;
     }
 
-    internal WindowRequest(WindowRef window, WindowAction action = WindowAction.Close)
+    internal void ResolveChannel()
     {
-        _channel = window.Channel!;
-        Owner = _channel.Owner;
+        if (_factory == null) return;
+        _channel = Owner.ResolveChannel(_channel!, _mode);
+        if (Dialog != null && _mode == WindowInstanceMode.Single)
+            Dialog.Owner.ReserveQuestion(Dialog, _channel.ViewType);
+    }
+
+    internal bool SameChannel(WindowRequest other)
+    {
+        if (Owner != other.Owner) return false;
+        if (Owner is not PanelContainerNode || _channel == other._channel) return true;
+        return _channel != null && _channel.ViewType == other._channel?.ViewType &&
+            (_factory == null || _mode == WindowInstanceMode.Single) &&
+            (other._factory == null || other._mode == WindowInstanceMode.Single) &&
+            (_factory != null || other._factory != null);
+    }
+
+    internal WindowRequest(ContainerNode owner, WindowRef window, WindowAction action)
+    {
+        _channel = window.Channel;
+        Owner = owner;
         Action = action;
         Opening = window;
-        View = window.Instance;
+        View = StackReturn && window.Instance?.State != NodeState.Ready ? null : window.Instance;
     }
 
     internal WindowRequest(ContainerNode stack, WindowAction action = WindowAction.Pop)
@@ -162,7 +190,8 @@ internal sealed partial class WindowRequest
                 foreach (var page in _pages)
                     if (page.View?.State is NodeState.Disposing or NodeState.Disposed) return false;
             }
-            if (_source != null && _source.State != NodeState.Ready || Next != null && Next.State != NodeState.Ready) return false;
+            if (!StackReturn && _source != null && _source.State != NodeState.Ready) return false;
+            if (Next != null && Next.State != NodeState.Ready) return false;
             if (Owner is EmbeddedTabs tabs)
                 return !Revoked && _parent is { Published: true } && tabs.ParentView.Window == _parent.Instance &&
                     (_page?.View == null || _page.View.State is NodeState.Ready or NodeState.Initializing);
@@ -195,6 +224,9 @@ internal sealed partial class WindowRequest
     // entries across waits, but resolve expiry again after cancellation callbacks.
     internal UIOperation? CheckRemovals()
     {
+        // The return keeps its original destination. Check live children now,
+        // but leave the surviving removal list to publication after all writes.
+        if (StackReturn) return RevokeChildren();
         bool modal = Owner is ModalContainerNode;
         int returning = _removed?.Count ?? 0;
         UIOperation? pending = null;
@@ -255,6 +287,13 @@ internal sealed partial class WindowRequest
         if (Action != WindowAction.Open)
         {
             if (Action == WindowAction.Expire) return true;
+            if (StackReturn)
+            {
+                // Keep the exact destination. Covered pages can disappear during playback.
+                Next = View;
+                Reason = View!.IsVisible ? LifecycleReason.Show : LifecycleReason.Return;
+                return true;
+            }
             if (Owner is StackContainerNode or ModalContainerNode)
             {
                 if (Action == WindowAction.Close && Opening != Owner.Top)
@@ -296,7 +335,7 @@ internal sealed partial class WindowRequest
                     Check(token);
                     if (_pending != 0) return false;
                 }
-                Opening = _factory!(cached);
+                Opening = _factory!(_channel, cached);
                 var view = Opening.Instance ?? throw new InvalidOperationException("Factory returned no view.");
                 if (cached == null && view.State != NodeState.Detached) throw new InvalidOperationException("Expected a fresh view.");
                 View = view;
@@ -361,6 +400,23 @@ internal sealed partial class WindowRequest
             }
         }
         if (Owner is EmbeddedTabs group) group.Selected = _page;
+        if (StackReturn)
+        {
+            // Snapshot surviving entries only after the whole batch's native writes succeeded.
+            var history = Owner.Openings;
+            for (int i = history.Count - 1; i >= 0 && history[i] != Opening; i--)
+            {
+                var entry = history[i];
+                if (entry.Instance!.State == NodeState.Ready)
+                    (_removed ??= new()).Add(entry);
+                else
+                {
+                    // Unpublish the singleton now. Its ongoing disposal owns OnClose and release.
+                    entry.Closed = true;
+                    Owner.RemoveOpening(entry);
+                }
+            }
+        }
         RemoveOpenings();
         if (NewOpening)
         {
@@ -383,6 +439,7 @@ internal sealed partial class WindowRequest
         {
             if (Owner is ModalContainerNode { BackdropMode: ModalBackdropMode.Shared } &&
                 (Destination != null || entry != Owner.Openings[0])) entry.Backdrop = null;
+            entry.Closed = true;
             Owner.RemoveOpening(entry);
         }
     }
@@ -435,7 +492,7 @@ internal sealed partial class WindowRequest
                 try { await ReleaseBackdrop(entry); }
                 catch (Exception error) { Record(error); }
             }
-            if (entry != Opening || Action != WindowAction.Close) entry.Detach();
+            entry.Detach();
         }
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
@@ -454,13 +511,18 @@ internal sealed partial class WindowRequest
         _configured = false;
     }
 
-    internal ValueTask Cleanup(bool published)
+    internal void EndPreparation(bool published)
     {
         _ended = true;
         Dependencies = null;
         _wake = default;
         _apply = null;
         if (!published) FinishPresentation(false);
+    }
+
+    internal ValueTask Cleanup(bool published)
+    {
+        EndPreparation(published);
         if (!published) RollbackArguments();
         if (!published && NewOpening) View!.End(false);
         if (!published && NewOpening) Opening!.Detach();

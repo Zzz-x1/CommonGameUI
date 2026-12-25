@@ -95,7 +95,8 @@ namespace StarCourt.UnityDemo.Tests
             var close = _app.Windows.CloseAsync(left);
             var duplicate = _app.Windows.CloseAsync(left);
             var closeOther = _app.Windows.CloseAsync(right);
-            Assert.That(duplicate, Is.SameAs(close));
+            Assert.That(duplicate, Is.Not.SameAs(close));
+            Assert.That(a.IsInteractive && b.IsInteractive, Is.True);
             await close;
             await duplicate;
             await closeOther;

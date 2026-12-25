@@ -53,8 +53,8 @@ internal sealed partial class WindowRequest
             // covering view was lost, promote the pending expiry to a close.
             if (Action == WindowAction.Expire && entry == Owner.Top)
             {
-                if (entry.Dialog.Cancelled && entry.Closing == null)
-                    _ = Context.Kernel.Close(entry, default);
+                if (entry.Dialog.Cancelled)
+                    Context.Kernel.AdmitDialogClose(entry.Dialog.Owner, entry);
                 destination = entry;
                 continue;
             }

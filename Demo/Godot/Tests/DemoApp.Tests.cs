@@ -611,6 +611,9 @@ public partial class DemoApp
         var windows = await fixture.Root.CreateContainerAsync<PanelContainerNode>("AnimationTests", mount);
         using var preload = await fixture.PreloadAsync<RewardView>();
         var complete = windows.OpenAsync<RewardView>(new PresentationArgs("多阶段奖励"));
+        Check(!complete.IsCompleted && windows.Children.Count == 0 && mount.GetChildCount() == 0,
+            "opening cannot change the scene before the first kernel tick");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         var preparing = windows.Children.Single().GetRoot();
         pass(preparing.IsVisibleInTree() && preparing.Modulate.A == 0 && SkipCinematic == null,
             "timeline layout frame cannot draw authored end state");

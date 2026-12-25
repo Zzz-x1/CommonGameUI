@@ -11,7 +11,7 @@ public sealed class PageFocusTests
     }
 
     [Fact]
-    public async Task NewPageTakesFocusWhenItsPredecessorsModalIsHidden()
+    public Task NewPageTakesFocusWhenItsPredecessorsModalIsHidden() => FrameTest.Run(async () =>
     {
         var host = new TestHost();
         await using var ui = new UIContext(host, host, host);
@@ -29,10 +29,10 @@ public sealed class PageFocusTests
         await pages.PopAsync(playAnimation: true);
         Assert.Same(confirmation, ui.InputOwner);
         Assert.Same(confirmation.Element, host.Focus);
-    }
+    });
 
     [Fact]
-    public async Task TabHeaderKeepsFocusAndContentRemembersItsButton()
+    public Task TabHeaderKeepsFocusAndContentRemembersItsButton() => FrameTest.Run(async () =>
     {
         var host = new TestHost();
         await using var ui = new UIContext(host, host, host);
@@ -52,10 +52,10 @@ public sealed class PageFocusTests
         Assert.Same(materials.PreferredFocus, host.Focus);
         await tabs.SwitchAsync("Equipment");
         Assert.Same(row, host.Focus);
-    }
+    });
 
     [Fact]
-    public async Task OpeningHudPreservesPageFocusAndCachedReopenUsesPreferredControl()
+    public Task OpeningHudPreservesPageFocusAndCachedReopenUsesPreferredControl() => FrameTest.Run(async () =>
     {
         var host = new TestHost();
         await using var ui = new UIContext(host, host, host);
@@ -74,5 +74,5 @@ public sealed class PageFocusTests
         Assert.Null(host.Focus);
         Assert.Same(page, await pages.PushAsync<Page>());
         Assert.Same(page.PreferredFocus, host.Focus);
-    }
+    });
 }

@@ -55,7 +55,10 @@ namespace UIFramework.Tests.Unity
         [UnityTest] public IEnumerator PrefabScriptAndSerializedControlBelongToTheSameInstance()
         {
             _ui.Register<NativeWindow>("Tests/Window", view => view.Configured = true);
-            var opening = _windows.OpenAsync<NativeWindow>(); yield return Await(opening);
+            var opening = _windows.OpenAsync<NativeWindow>();
+            Assert.AreEqual(0, _loader.Loads);
+            Assert.IsFalse(opening.IsCompleted);
+            yield return Await(opening);
             var view = opening.Result;
             Assert.AreSame(view, view.GetComponent<NativeWindow>());
             Assert.IsTrue(view.CloseControl.transform.IsChildOf(view.transform));
@@ -113,7 +116,7 @@ namespace UIFramework.Tests.Unity
         {
             NativeWindow view = null;
             _ui.Register<NativeWindow>("Tests/Window", node => { view = node; node.Configured = true; });
-            _windows.ChildTransition = EngineUI.Transitions.Fade(1);
+            _windows.DefaultTransition = EngineUI.Transitions.Fade(1);
             var opening = _windows.OpenAsync<NativeWindow>();
             while (view == null || !view.IsTransitioning) yield return null;
             UnityObject.Destroy(view.gameObject);

@@ -16,18 +16,16 @@ namespace UIFramework.Unity
     }
     public static partial class Transitions
     {
-    public static IUITransition Select(Func<TransitionContext, IUITransition> select) => global::UIFramework.Transitions.Select(select);
-
         private static bool Destroyed(TransitionContext context, UnityEngine.Object target) =>
             context.Node.Element is UIElement display && display.IsLifetimeEnding && !target;
         public static IUITransition Fade(double duration = .18, string targetPath = null) =>
-            Transitions.Select(c => Simple(c.Entering ? new TransitionFrame(alpha: 0) : new TransitionFrame(),
+            global::UIFramework.Transitions.Select(c => Simple(c.Entering ? new TransitionFrame(alpha: 0) : new TransitionFrame(),
                 c.Entering ? new TransitionFrame() : new TransitionFrame(alpha: 0), duration, targetPath));
         public static IUITransition ScaleFade(double duration = .22, string targetPath = null) =>
-            Transitions.Select(c => Simple(c.Entering ? new TransitionFrame(scale: .85f, alpha: 0) : new TransitionFrame(),
+            global::UIFramework.Transitions.Select(c => Simple(c.Entering ? new TransitionFrame(scale: .85f, alpha: 0) : new TransitionFrame(),
                 c.Entering ? new TransitionFrame() : new TransitionFrame(scale: .85f, alpha: 0), duration, targetPath));
         public static IUITransition SlideHorizontal(double duration = .28, string targetPath = null) =>
-            Transitions.Select(c =>
+            global::UIFramework.Transitions.Select(c =>
             {
                 var sign = c.Direction == TransitionDirection.Backward ? -1 : 1;
                 var away = new TransitionFrame(relativeOffset: new Vector2(sign * (c.Entering ? 1 : -1), 0));

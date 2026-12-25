@@ -43,7 +43,7 @@ await windows.CloseAsync(item);
 
 A new instance runs `OnCreate()`. The framework writes `Parameters`, calls `OnSetArgs`, then calls `OnOpen()`. A parameterless View skips argument delivery. Results registered with `Prepare(load, apply)` apply only after both callbacks return. For animated entry, the framework refreshes the entering page’s bindings with this delivery, prepares layout and plays the animation. Successful playback commits the window and enables interaction subject to input protection. Use `OnEntered` for work that requires successful entry.
 
-Within one Panel, opening the same View type again with arguments calls only `OnSetArgs`. It preserves `Self` and `OpenLifetime`. Failure or cancellation restores `Parameters`. The framework cannot undo business code that already changed controls. Access the live instance through `item.View`. Closing invalidates the reference, cancels the token and calls `OnClose()` once. Bind an `IWindowButton` with `BindClick(button, CloseSelfAsync)` in `OnCreate`. Callers share one accepted close and can cancel their own waits independently.
+Within one Panel, opening the same View type again with arguments calls only `OnSetArgs`. It preserves `Self` and `OpenLifetime`. Failure or cancellation restores `Parameters`. The framework cannot undo business code that already changed controls. Access the live instance through `item.View`. Closing invalidates the reference, cancels the token and calls `OnClose()` once. Bind an `IWindowButton` with `BindClick(button, CloseSelfAsync)` in `OnCreate`. Each close request has its own result. If all callers cancel before the final commit check, the window and `Self` remain valid.
 
 ## Compare two items
 
@@ -108,7 +108,7 @@ CompareView inherits `UINode<ItemArgs>`; each card receives its own item ID.
 - Hide/Show retain the instance. Close destroys by default; KeepAlive removes the window from the open list and caches it.
 - TryGet includes hidden instances and fails on multiple matches.
 - Hide on a hidden window and Show on a shown window complete without replaying lifecycle or animation. Foreign-container targets still fail; the project sets count limits.
-- Duplicate Close requests for one opening share execution; Close after successful closure succeeds. The first request owns animation and execution cancellation; later cancellation stops only that caller’s wait. A failed close remains a failure.
+- Repeated closes of the same opening share one exit. Each request can be canceled independently. Cancel all requests before the final commit check to keep the window open. Closing a successfully closed opening again succeeds. Close failures propagate the original error.
 - Use [Stack](stacks.md) for automatic hiding and stepwise menu history, and [Modal](modals-and-dialogs.md) for confirmation that blocks background input. Panel does not automatically restore input or focus to a previous window.
 
 [Container selection](concepts.md#choose-by-the-flow) · [Resources](resources.md) · [Recipes](../samples/game-ui-recipes.md)

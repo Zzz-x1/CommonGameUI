@@ -49,15 +49,15 @@ public sealed class CacheTests
     private static async Task<T> Attach<T>(UINode parent) where T : UINode, new()
     { var node = new T(); await node.AttachAsync(parent, typeof(T).Name); return node; }
 
-    [Fact] public async Task DefaultCloseStillDestroys()
+    [Fact] public Task DefaultCloseStillDestroys() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), "page");
         var panels = await Attach<PanelContainerNode>(ui.Root);
         var page = await panels.OpenAsync<Page>("first"); await panels.CloseAsync(page);
         Assert.Equal(NodeState.Disposed, page.State); Assert.NotSame(page, await panels.OpenAsync<Page>("second"));
-    }
+    });
 
-    [Fact] public async Task ReopenedWindowStaysCommittedWhenItsEnteredNotificationFails()
+    [Fact] public Task ReopenedWindowStaysCommittedWhenItsEnteredNotificationFails() => FrameTest.Run(async () =>
     {
         await using var ui = Context();
         ui.Register(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
@@ -75,9 +75,9 @@ public sealed class CacheTests
         Assert.False(closed.IsCompleted);
         await panels.CloseAsync(page);
         await closed;
-    }
+    });
 
-    [Fact] public async Task PanelCachePreservesSubtreeAndReappliesParameters()
+    [Fact] public Task PanelCachePreservesSubtreeAndReappliesParameters() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); int configured = 0;
         ui.Register<Page>(() => new Page(), "page", configure: _ => configured++, cacheMode: NodeCacheMode.KeepAlive);
@@ -95,9 +95,9 @@ public sealed class CacheTests
         Assert.Equal(1, configured); Assert.Equal(1, page.Initializations);
         Assert.False(page.Enters[0].IsCacheReuse); Assert.True(page.Enters[1].IsCacheReuse);
         Assert.False(page.Enters[1].IsFirstEnter); Assert.Single(((TestHost)ui.Host).Loaded);
-    }
+    });
 
-    [Fact] public async Task HiddenPanelIsNotACacheEntry()
+    [Fact] public Task HiddenPanelIsNotACacheEntry() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var page = await panels.OpenAsync<Page>("A");
@@ -106,9 +106,9 @@ public sealed class CacheTests
         Assert.Same(page, await panels.OpenAsync<Page>());
         await panels.HideAsync(page); await panels.CloseAsync(page);
         Assert.True(page.IsCached); Assert.Same(page, await panels.OpenAsync<Page>("B"));
-    }
+    });
 
-    [Fact] public async Task LastClosedMultipleInstanceReplacesOldCache()
+    [Fact] public Task LastClosedMultipleInstanceReplacesOldCache() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), "page", WindowInstanceMode.Multiple, cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -116,18 +116,18 @@ public sealed class CacheTests
         await panels.CloseAsync(a); await panels.CloseAsync(b);
         Assert.Equal(NodeState.Disposed, a.State); Assert.True(b.IsCached); Assert.Equal(1, a.Disposals);
         Assert.Same(b, await panels.OpenAsync<Page>("C"));
-    }
+    });
 
-    [Fact] public async Task CacheIsContainerLocalAndExplicitDisposalRemovesSlot()
+    [Fact] public Task CacheIsContainerLocalAndExplicitDisposalRemovesSlot() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
         var first = await Attach<PanelContainerNode>(ui.Root); var second = await Attach<PanelContainerNode>(ui.Root);
         var a = await first.OpenAsync<Page>("A"); await first.CloseAsync(a);
         var b = await second.OpenAsync<Page>("B"); Assert.NotSame(a, b);
         await a.DisposeAsync(); Assert.NotSame(a, await first.OpenAsync<Page>("C"));
-    }
+    });
 
-    [Fact] public async Task PopToRetainsOnlyLastClosedTypeAndHistoryExcludesCache()
+    [Fact] public Task PopToRetainsOnlyLastClosedTypeAndHistoryExcludesCache() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive, windowMode: WindowInstanceMode.Multiple);
         var stack = await Attach<StackContainerNode>(ui.Root);
@@ -137,10 +137,10 @@ public sealed class CacheTests
         Assert.Same(b, await stack.PushAsync<Page>("D")); Assert.Equal("D", b.Parameters);
         await stack.PopAsync(playAnimation: true); await stack.PopAsync(playAnimation: true); Assert.Empty(stack.History);
         Assert.True(a.IsCached); Assert.Equal(NodeState.Disposed, b.State);
-    }
+    });
 
     [Theory] [InlineData(ModalBackdropMode.Shared)] [InlineData(ModalBackdropMode.PerModal)]
-    public async Task ModalCacheReleasesBackdropsAndRestoresFocus(ModalBackdropMode mode)
+    public Task ModalCacheReleasesBackdropsAndRestoresFocus(ModalBackdropMode mode) => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive, windowMode: WindowInstanceMode.Multiple);
         var host = (TestHost)ui.Host; var focus = new object(); host.Focus = focus;
@@ -152,22 +152,27 @@ public sealed class CacheTests
         Assert.All(backdrops.Instances, d => Assert.Equal(1, d.Disposals));
         Assert.Same(a, await modals.OpenAsync<Page>("C")); Assert.False(a.IsCached);
         Assert.Equal(mode == ModalBackdropMode.Shared ? 2 : 3, backdrops.Instances.Count);
-    }
+    });
 
-    [Fact] public async Task DialogCloseCancelsOnlyItsOwnSessionAndCanBeReused()
+    [Fact] public Task DialogCloseCancelsOnlyItsOwnSessionAndCanBeReused() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Dialog>(() => new Dialog(), cacheMode: NodeCacheMode.KeepAlive);
         var modals = await Attach<ModalContainerNode>(ui.Root);
-        var first = modals.ShowDialogAsync<Dialog, bool>(); var dialog = (Dialog)modals.Current!;
+        var first = modals.ShowDialogAsync<Dialog, bool>();
+        FrameTest.Tick();
+        var dialog = (Dialog)modals.Current!;
         await modals.CloseAsync(dialog); var second = modals.ShowDialogAsync<Dialog, bool>();
+        FrameTest.Tick();
         Assert.Same(dialog, modals.Current); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
         Assert.False(second.IsCompleted); Assert.True(dialog.IsInteractive);
         dialog.Complete(false); Assert.False(await second);
-        var third = modals.ShowDialogAsync<Dialog, bool>(); Assert.Same(dialog, modals.Current);
+        var third = modals.ShowDialogAsync<Dialog, bool>();
+        FrameTest.Tick();
+        Assert.Same(dialog, modals.Current);
         Assert.False(third.IsCompleted); dialog.Complete(true); Assert.True(await third); Assert.True(dialog.IsCached);
-    }
+    });
 
-    [Fact] public async Task DelayedPostedResultAndOldShowDialogCannotAffectNewSession()
+    [Fact] public Task DelayedPostedResultAndOldShowDialogCannotAffectNewSession() => FrameTest.Run(async () =>
     {
         var posts = new DeferredPosts(); var previous = SynchronizationContext.Current;
         UIContext ui;
@@ -176,24 +181,28 @@ public sealed class CacheTests
         await using var lifetime = ui;
         ui.Register<Dialog>(() => new Dialog(), cacheMode: NodeCacheMode.KeepAlive);
         var modals = await Attach<ModalContainerNode>(ui.Root);
-        var first = modals.ShowDialogAsync<Dialog, bool>(); var dialog = (Dialog)modals.Current!;
+        var first = modals.ShowDialogAsync<Dialog, bool>();
+        FrameTest.Tick();
+        var dialog = (Dialog)modals.Current!;
         dialog.Complete(true); await modals.CloseAsync(dialog);
-        var second = modals.ShowDialogAsync<Dialog, bool>(); Assert.Same(dialog, modals.Current);
+        var second = modals.ShowDialogAsync<Dialog, bool>();
+        FrameTest.Tick();
+        Assert.Same(dialog, modals.Current);
         posts.Flush(); Assert.True(await first); Assert.False(second.IsCompleted); Assert.True(dialog.IsInteractive);
         dialog.Complete(false); posts.Flush(); Assert.False(await second);
-    }
+    });
 
-    [Fact] public async Task OldAnsweredWaiterCannotCloseTheReopenedDialog()
+    [Fact] public Task OldAnsweredWaiterCannotCloseTheReopenedDialog() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Dialog>(() => new Dialog(), cacheMode: NodeCacheMode.KeepAlive, windowMode: WindowInstanceMode.Multiple);
         var modals = await Attach<ModalContainerNode>(ui.Root); var first = await modals.OpenAsync<Dialog>();
         var result = first.WaitForResultAsync(default); first.Complete(true);
         await modals.CloseAsync(first); var next = await modals.OpenAsync<Dialog>(); var pending = next.WaitForResultAsync(default);
         Assert.True(await result); Assert.False(pending.IsCompleted); next.Complete(false); Assert.False(await pending);
-    }
+    });
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task FailedOrCanceledReuseDestroysInstance(bool cancel)
+    public Task FailedOrCanceledReuseDestroysInstance(bool cancel) => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var page = await panels.OpenAsync<Page>("A"); await panels.CloseAsync(page);
@@ -202,16 +211,16 @@ public sealed class CacheTests
         else Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<Page>("B")));
         Assert.Equal(NodeState.Disposed, page.State); Assert.Empty(panels.Children);
         Assert.NotSame(page, await panels.OpenAsync<Page>("C"));
-    }
+    });
 
-    [Fact] public async Task InvalidReuseParametersDestroyCacheRatherThanKeepDirtyInstance()
+    [Fact] public Task InvalidReuseParametersDestroyCacheRatherThanKeepDirtyInstance() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var page = await panels.OpenAsync<Page>("A"); await panels.CloseAsync(page);
         await Assert.ThrowsAsync<ArgumentException>(() => panels.OpenAsync<Page>(123)); Assert.Equal(NodeState.Disposed, page.State);
-    }
+    });
 
-    [Fact] public async Task ClearCachesReleasesResourcesIncludingNestedCachedContainers()
+    [Fact] public Task ClearCachesReleasesResourcesIncludingNestedCachedContainers() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), "page", cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var shell = await panels.OpenAsync<Page>("shell");
@@ -223,9 +232,9 @@ public sealed class CacheTests
         var live = await panels.OpenAsync<Page>("live"); var hiddenInner = await Attach<PanelContainerNode>(live);
         var hidden = await hiddenInner.OpenAsync<Page>("hidden"); await hiddenInner.HideAsync(hidden);
         await ui.ClearCacheAsync(); Assert.Equal(NodeState.Ready, live.State); Assert.Equal(NodeState.Ready, hidden.State);
-    }
+    });
 
-    [Fact] public async Task RetainedNestedModalStopsOwningInputUntilItsShellReopens()
+    [Fact] public Task RetainedNestedModalStopsOwningInputUntilItsShellReopens() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var shell = await panels.OpenAsync<Page>("shell");
@@ -233,9 +242,9 @@ public sealed class CacheTests
         await panels.CloseAsync(shell); Assert.Null(ui.InputOwner); Assert.True(dialog.IsCached);
         Assert.Same(shell, await panels.OpenAsync<Page>("again")); Assert.Same(dialog, ui.InputOwner);
         Assert.Same(dialog, nested.Current); Assert.True(dialog.IsInteractive);
-    }
+    });
 
-    [Fact] public async Task FailedCloseNotificationsDisposeRatherThanCache()
+    [Fact] public Task FailedCloseNotificationsDisposeRatherThanCache() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); var error = new IOException("close notification");
         var lifecycle = new RecordingLifecycle { OnExited = _ => throw error };
@@ -243,9 +252,9 @@ public sealed class CacheTests
         var panels = await Attach<PanelContainerNode>(ui.Root); var page = await panels.OpenAsync<Page>("A");
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(page)));
         Assert.Equal(NodeState.Disposed, page.State); Assert.Empty(panels.Children);
-    }
+    });
 
-    [Fact] public async Task HiddenCachedShellReleasesNestedModalInput()
+    [Fact] public Task HiddenCachedShellReleasesNestedModalInput() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var shell = await panels.OpenAsync<Page>("shell");
@@ -253,21 +262,21 @@ public sealed class CacheTests
         await panels.HideAsync(shell); await panels.CloseAsync(shell);
         Assert.Null(ui.InputOwner); Assert.True(dialog.IsCached);
         await panels.OpenAsync<Page>("again"); Assert.Same(dialog, ui.InputOwner); Assert.True(dialog.IsInteractive);
-    }
+    });
 
-    [Fact] public async Task CacheReplacementFailureDisposesBothInstancesAndKeepsOriginalError()
+    [Fact] public Task CacheReplacementFailureDisposesBothInstancesAndKeepsOriginalError() => FrameTest.Run(async () =>
     {
         await using var ui = Context(); ui.Register<Page>(() => new Page(), "page", WindowInstanceMode.Multiple, cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var a = await panels.OpenAsync<Page>("A"); var b = await panels.OpenAsync<Page>("B");
         await panels.CloseAsync(a); var error = new IOException("release old cache"); ((MemoryElement)a.Element!).DisposeFailure = error;
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(b)));
         Assert.Equal(NodeState.Disposed, a.State); Assert.Equal(NodeState.Disposed, b.State); Assert.Empty(panels.Children);
-    }
+    });
 
-    [Fact] public async Task ParentDisposalDoesNotRecacheChildren()
+    [Fact] public Task ParentDisposalDoesNotRecacheChildren() => FrameTest.Run(async () =>
     {
         var ui = Context(); ui.Register<Page>(() => new Page(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var page = await panels.OpenAsync<Page>("A"); await panels.CloseAsync(page);
         var lifetime = page.Lifetime; await ui.DisposeAsync(); Assert.Equal(NodeState.Disposed, page.State); Assert.Equal(1, page.Disposals); Assert.True(lifetime.IsCancellationRequested);
-    }
+    });
 }

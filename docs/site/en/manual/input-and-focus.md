@@ -4,7 +4,7 @@ Esc handles the top modal, then comparison windows, page history and finally qui
 
 ## Check whether a control can accept new input
 
-For custom key handlers, check `IsInteractive` on the node that owns the control. `BindClick`, MVVM commands and two-way writes check it automatically. A hidden, entering or closing node rejects new actions, as does a node with an input lock on itself or an ancestor. Hiding one comparison card leaves the other clickable. If the second card also requests a close, it stops accepting input as soon as the request is queued. Canceling one request leaves any other input locks in place.
+For custom key handlers, check `IsInteractive` on the node that owns the control. `BindClick`, MVVM commands and two-way writes check it automatically. A hidden, entering or closing node rejects new actions, as does a node with an input lock on itself or an ancestor. Hiding one comparison card leaves the other clickable. If the second card also requests a close, it stops accepting input when the kernel starts closing it. Canceling one request leaves any other input locks in place.
 
 When a shop opens a purchase dialog, the shop can remain active while its `IsInteractive` is `false`. Only the dialog identified by `UIContext.InputOwner` and its descendants can accept new actions. Escape and backdrop clicks reach only that dialog while it is interactive. Other containers can still [close their dialogs programmatically](modals-and-dialogs.md#closing-a-dialog-after-it-loses-input).
 

@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace UIFramework;
 
 internal static class TransitionFlow
@@ -33,7 +35,7 @@ internal static class TransitionFlow
             try
             {
                 _recipe = ui.Query(
-                    () => Transitions.Resolve(context.Node.Transition ?? container.ChildTransition ?? ui.DefaultTransition, context),
+                    () => Transitions.Resolve(ui.DefaultEffect(container, context.Node), context),
                     $"Select transition {context.Node.GetType().Name}/{context.Node.Name} ({context.Node.Id}) {context.Phase}");
             }
             catch (Exception error) { Fail(error, "Select transition"); }
@@ -59,11 +61,11 @@ internal static class TransitionFlow
 
         private void Progress(float value)
         {
-            if (Node.TransitionState?.Stage != TransitionStage.Playing)
+            if (Node.TransitionState is not { Stage: TransitionStage.Playing } state)
                 throw new InvalidOperationException("Progress can only be reported during playback.");
-            if (value < Node.TransitionProgress)
+            if (value < state.Progress)
                 throw new InvalidOperationException("Transition progress cannot move backwards.");
-            if (value != Node.TransitionProgress) Publish(TransitionStage.Playing, value);
+            if (value != state.Progress) Publish(TransitionStage.Playing, value);
         }
 
         internal async Task PlayAsync(CancellationToken token)
@@ -90,7 +92,7 @@ internal static class TransitionFlow
         {
             context.SetProgressReporter(null);
             if (_failed && stage == TransitionStage.Completed) stage = TransitionStage.Failed;
-            Publish(stage, stage == TransitionStage.Completed ? 1 : Node.TransitionProgress);
+            Publish(stage, stage == TransitionStage.Completed ? 1 : Node.TransitionState?.Progress ?? 0);
         }
     }
 
@@ -103,24 +105,40 @@ internal static class TransitionFlow
         var incoming = enter == null ? null : new Segment(new TransitionContext(enter, true, direction));
         var sourceOrder = exit?.Node.TransitionOrder ?? 0;
         var targetOrder = enter?.Node.TransitionOrder ?? 0;
-        IUIElement? raised = null;
+        bool raiseSource = exit != null && enter != null && sourceOrder != targetOrder
+            ? sourceOrder > targetOrder
+            : direction == TransitionDirection.Backward;
+        var raised = (raiseSource ? exit : enter)?.Node;
+        bool stackReturn = container is StackContainerNode && direction == TransitionDirection.Backward;
         object? order = null;
+        int? front = null;
         void Restore(Exception? primary)
         {
+            Exception? failure = primary;
+            void Attempt(Action action)
+            {
+                try { action(); }
+                catch (Exception error)
+                {
+                    container.BlockOperations(error);
+                    container.Context.Report(error, "Restore transition order");
+                    if (failure == null) failure = error;
+                    else if (!ReferenceEquals(error, failure)) UIFailure.AddSecondary(failure, error);
+                }
+            }
+
+            // A lost intermediate page may shift the raised source before
+            // logical disposal finishes. Measure it before project cleanup.
+            var original = order;
+            order = null;
+            if (original is int position && front is int before && raised?.State == NodeState.Ready)
+                Attempt(() => original = position + (int)raised.Element!.CaptureOrder() - before);
             outgoing?.Cleanup();
             incoming?.Cleanup();
-            // Restoring an unmoved sibling by its old index could reorder an overlay.
-            var element = raised;
-            if (element == null) return;
-            raised = null;
-            try { element.RestoreOrder(order!); }
-            catch (Exception error)
-            {
-                container.BlockOperations(error);
-                container.Context.Report(error, "Restore transition order");
-                if (primary == null) throw;
-                if (!ReferenceEquals(error, primary)) UIFailure.AddSecondary(primary, error);
-            }
+            // Only restore the element we moved. Other siblings may have gone away.
+            if (original != null && (!stackReturn || raised?.State == NodeState.Ready))
+                Attempt(() => raised!.Element!.RestoreOrder(original));
+            if (primary == null && failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
         var stage = TransitionStage.Completed;
@@ -139,14 +157,27 @@ internal static class TransitionFlow
                 incoming?.Select(container);
             }
             token.ThrowIfCancellationRequested();
-            if (exit != null) await exit.Node.Node.PrepareExitAsync(exit, token);
-            if (enter != null) await enter.Node.Node.PrepareEnterAsync(enter, token);
-            token.ThrowIfCancellationRequested();
+            if (exit != null)
+            {
+                await exit.Node.Node.PrepareExitAsync(exit, token);
+                await container.ResumeOnFrame();
+                token.ThrowIfCancellationRequested();
+            }
+            if (enter != null)
+            {
+                await enter.Node.Node.PrepareEnterAsync(enter, token);
+                await container.ResumeOnFrame();
+                token.ThrowIfCancellationRequested();
+            }
             if (!playAnimation)
             {
                 enter?.Node.Node.StageVisibility(true);
                 exit?.Node.Node.StageVisibility(false);
-                if (accompanyingAnimation != null) await accompanyingAnimation(token);
+                if (accompanyingAnimation != null)
+                {
+                    await accompanyingAnimation(token);
+                    await container.ResumeOnFrame();
+                }
                 token.ThrowIfCancellationRequested();
                 return;
             }
@@ -156,14 +187,12 @@ internal static class TransitionFlow
             incoming?.Create();
             token.ThrowIfCancellationRequested();
             incoming?.Node.StageVisibility(true);
-            bool raiseSource = exit != null && enter != null && sourceOrder != targetOrder
-                ? sourceOrder > targetOrder
-                : direction == TransitionDirection.Backward;
-            if ((raiseSource ? exit : enter)?.Node.Element is { } element)
+            if (raised?.Element is { } element)
             {
                 order = element.CaptureOrder();
-                raised = element;
                 element.BringToFront();
+                if (stackReturn && raiseSource && raised.State == NodeState.Ready && order is int)
+                    front = (int)element.CaptureOrder();
             }
 
             token.ThrowIfCancellationRequested();
@@ -175,6 +204,7 @@ internal static class TransitionFlow
             var leaving = outgoing?.PlayAsync(token) ?? Task.CompletedTask;
             var arriving = incoming?.PlayAsync(token) ?? Task.CompletedTask;
             await Task.WhenAll(leaving, arriving, AccompanyAsync());
+            await container.ResumeOnFrame();
             token.ThrowIfCancellationRequested();
             outgoing?.Node.StageVisibility(false);
             Restore(null);

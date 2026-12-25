@@ -47,7 +47,6 @@ Unity and Godot advance bindings automatically. [Custom hosts](../integrations/c
 ## Context and Node
 
 ```csharp
-void RegisterViewModelFactory<T>(this UIContext ui, Func<T> factory) where T : class;
 void ShareMvvm(this UIContext ui, UIContext owner);
 T GetGlobalViewModel<T>(this UIContext ui, string name) where T : class;
 Task WhenMvvmIdleAsync(this UIContext ui);

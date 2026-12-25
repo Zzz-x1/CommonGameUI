@@ -33,7 +33,7 @@ public partial class DemoApp
         await duplicateClose;
         await closeSecond;
         pass(Floating.Children.Count == 0 && left.State == NodeState.Disposed && right.State == NodeState.Disposed &&
-            closeFirst == duplicateClose, "native comparison closes drain and duplicate close shares execution");
+            closeFirst != duplicateClose, "native comparison closes drain and each request has its own result");
         await OpenAsync("Inventory");
         var inventory = (InventoryView)Shell.Pages.Current!;
         pass(ReferenceEquals(inventory, await Shell.Pages.PushAsync<InventoryView>()), "single inventory push reuses the current page");

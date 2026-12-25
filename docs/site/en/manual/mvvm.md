@@ -203,7 +203,7 @@ The framework rejects independent SO creation, SO factory results, and direct sh
 | Shared Asset | Currency or settings shared across windows | Last sharing Context closes |
 
 ```csharp
-ui.RegisterViewModelFactory(() => new InventoryVm(inventoryService));
+ui.GetMvvm().RegisterFactory(() => new InventoryVm(inventoryService));
 var inventory = this.CreateViewModel<InventoryVm>("Inventory");
 var player = ui.GetGlobalViewModel<PlayerVm>("Player");
 this.SetViewModel("Player", player);

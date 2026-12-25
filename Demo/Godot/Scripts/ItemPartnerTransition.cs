@@ -125,7 +125,7 @@ public sealed class ItemPartnerTransition : IUITransition
         if (context.Entering)
             inventory.ValidatePartnerGeneration();
         if (details.PartnerDurationSeconds <= 0 || inventory.PartnerBounds(details.Parameters) is not { } bounds)
-            return new InstantTransition();
+            return global::UIFramework.Transitions.None.Create(context);
         return new Run(context, details, inventory, bounds);
     }
 }

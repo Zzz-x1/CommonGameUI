@@ -35,14 +35,14 @@ await pages.PushAsync(itemDetails, itemId, transition: pair);
 await pages.PopAsync();
 ```
 
-The call overrides the target View’s `Transition`, which overrides the container’s `DefaultTransition`. A direct return to the same opening reuses the pair unless the return call supplies an override. Returning across multiple entries selects again for the actual destination.
+The kernel uses the first configured effect in this order — request, View, direct container, UI context. The context starts with `Transitions.None`. A direct return reuses the selected effect, including an explicit `Transitions.None`. A return request can override that choice. If the original opening had no configured effect, the return can pick up a newly configured default. Returning across multiple entries selects again for the actual destination.
 
 Each direction in a `Pair` takes one effect or a `Group`. A single closing effect plays on the departing page. Each group segment (`exit`, `enter`, `shared`) takes one effect. Either `context.Source` or `context.Target` can be null. Use `context.Entering` for direction. Tab effects can read declaration order through `SourceIndex` and `TargetIndex`.
 
 ### Choose an effect based on settings or controls
 
-- To skip playback based on motion settings, use `Transitions.Select` on the window or the relevant direction of a `Pair`. The selector runs once after the window applies its asynchronous results. Returning `Transitions.None` has the same effect as passing it directly. The window can commit without waiting for visible rows needed by an animation.
-- To find an item icon, use `Transitions.Select` in the `shared` segment or look it up in the effect’s `Prepare`. Bindings, layout and visible rows are ready by then. A configured `shared` segment runs even if an endpoint is missing. If the item is gone, the selector can return `Transitions.None` to skip just the icon animation.
+- To skip playback based on motion settings, use `UIFramework.Transitions.Select` on the window or the relevant direction of a `Pair`. The selector runs once after the window applies its asynchronous results. Returning `Transitions.None` has the same effect as passing it directly. The window can commit without waiting for visible rows needed by an animation.
+- To find an item icon, use `UIFramework.Transitions.Select` in the `shared` segment or look it up in the effect’s `Prepare`. Bindings, layout and visible rows are ready by then. A configured `shared` segment runs even if an endpoint is missing. If the item is gone, the selector can return `Transitions.None` to skip just the icon animation.
 
 The window has its correct draw order before the first sample, even on a cache hit. Panels use request order. Input is still protected during playback. The current window and external argument bindings have yet to switch. If the window operation is cancelled or required layout fails, the framework discards the incoming display and preserves the order of the existing pages. Clean up any animation objects your project created.
 
@@ -74,19 +74,23 @@ If the flying icon fails while opening item details, the page can still fade in.
 
 ## Usage
 
-Priority: node Transition → direct container ChildTransition → Context.DefaultTransition. The default is Instant; configuration does not cross descendant containers.
+Both APIs inherit `ui.DefaultTransition`. Set `Transitions.None` at any level to stop inheritance. For registered nodes, `playAnimation: false` skips playback for that call. Use the Core selector with effects from either engine. This example uses Unity.
 
 ```csharp
-var fade = Transitions.Fade(.15);
-var slide = Transitions.SlideHorizontal(.20, targetPath: "Content");
+var fade = UIFramework.Unity.Transitions.Fade();
+var slide = UIFramework.Unity.Transitions.SlideHorizontal(targetPath: "Content");
 ui.DefaultTransition = fade;
-pages.ChildTransition = Transitions.Select(context =>
+pages.DefaultTransition = UIFramework.Transitions.Select(context =>
     context.Direction == TransitionDirection.Backward ? fade :
     context.Source is ShopView ? slide : fade);
 var inventory = await pages.PushAsync<InventoryView>();
-// The ordering/state properties are available on every node:
 inventory.TransitionOrder = 10;
 inventory.TransitionChanged += state => decoration.Update(state.Progress);
+var snapshot = inventory.TransitionState;
+float progress = snapshot?.Progress ?? 0;
+TransitionPhase? phase = snapshot != null && snapshot.IsRunning
+    ? snapshot.Context.Phase
+    : (TransitionPhase?)null;
 await pages.PopAsync(playAnimation: true);
 ```
 

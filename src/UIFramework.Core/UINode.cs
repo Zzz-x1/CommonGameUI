@@ -68,7 +68,7 @@ public class UINode : IUINode
     internal int ButtonLocks;
     internal bool LocallyActive => _interactive && _committedVisible;
     internal bool CanActivate => _interactive && CommittedVisible;
-    internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked && Presentation is not { PendingExits: > 0 };
+    internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked && Presentation is not { Exiting: true };
     internal bool CanAnswer => IsActive && Context.InputOwnerNode == this && !_inputLocked && Parent?.CanRouteInput == true;
     internal bool CanRouteInput => IsVisible && IsActive && InputUnlocked && Context.PendingModal == null && (Parent?.CanRouteInput ?? true);
     /// <summary>Whether this node's own controls can start a new action.</summary>
@@ -84,8 +84,6 @@ public class UINode : IUINode
     }
     public TransitionState? TransitionState { get { VerifyAccess(); return field; } private set; }
     public bool IsTransitioning => TransitionState?.IsRunning == true;
-    public TransitionPhase? CurrentTransitionPhase => IsTransitioning ? TransitionState!.Context.Phase : null;
-    public float TransitionProgress => TransitionState?.Progress ?? 0;
     private Action<TransitionState>? _transitionChanged;
     public event Action<TransitionState>? TransitionChanged
     {

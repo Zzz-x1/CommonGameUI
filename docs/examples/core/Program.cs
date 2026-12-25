@@ -1,15 +1,33 @@
+using System.Collections.Concurrent;
 using UIFramework;
 
 // Engine-free checks for the Manual's container/resource scenarios.
 int checks = 0;
 void Check(bool condition)
-{ if (!condition) throw new InvalidOperationException("Documentation scenario failed."); checks++; }
-await using var ui = new UIContext(new MemoryHost(), new MemoryLoader());
+{
+    if (!condition) throw new InvalidOperationException("Documentation scenario failed.");
+    checks++;
+}
+
+var host = new MemoryHost();
+SynchronizationContext.SetSynchronizationContext(host);
+await using var ui = new UIContext(host, new MemoryLoader());
+
+// Resources are ready and animations are off, so each request takes one frame.
+// In a game the engine advances the clock once per frame while callers await.
+T OnFrame<T>(T request) where T : Task
+{
+    host.Tick();
+    if (!request.IsCompleted) throw new InvalidOperationException("Expected an in-memory request to finish in one frame.");
+    return request;
+}
+
 ui.Register(() => new LobbyView(), "lobby");
 ui.Register(() => new InventoryView(), "inventory");
 ui.Register(() => new ItemDetailsView(), "details");
 ui.Register(() => new CompareView(), "compare", windowMode: WindowInstanceMode.Multiple);
 ui.Register(() => new ConfirmView(), "confirm");
+
 var pages = new StackContainerNode();
 var windows = new PanelContainerNode();
 var tabs = new TabContainerNode();
@@ -19,55 +37,68 @@ await windows.AttachAsync(ui.Root, "Windows", new MemoryElement());
 await tabs.AttachAsync(ui.Root, "Tabs", new MemoryElement());
 await modals.AttachAsync(ui.Root, "Dialogs", new MemoryElement());
 Check(ui.Root.GetChild("Pages") == pages);
+
 var prepared = await ui.PreloadAsync<InventoryView>();
-var inventory = await windows.OpenAsync<InventoryView>();
+var opening = windows.OpenAsync<InventoryView>();
+Check(!opening.IsCompleted);
+var inventory = await OnFrame(opening);
 prepared.Dispose();
-await windows.HideAsync(inventory);
+await OnFrame(windows.HideAsync(inventory));
 Check(!inventory.IsVisible && inventory.State == NodeState.Ready);
-Check(await windows.OpenAsync<InventoryView>() == inventory);
-await windows.HideAsync(inventory);
-await windows.ShowAsync(inventory);
+Check(await OnFrame(windows.OpenAsync<InventoryView>()) == inventory);
+await OnFrame(windows.HideAsync(inventory));
+await OnFrame(windows.ShowAsync(inventory));
 Check(windows.TryGet<InventoryView>(out var existing) && existing == inventory);
-await windows.CloseAsync(inventory);
+await OnFrame(windows.CloseAsync(inventory));
 Check(inventory.State == NodeState.Disposed);
-var left = await windows.OpenAsync<CompareView>(new ItemArgs("sword"));
-var right = await windows.OpenAsync<CompareView>(new ItemArgs("shield"));
+
+var left = await OnFrame(windows.OpenAsync<CompareView>(new ItemArgs("sword")));
+var right = await OnFrame(windows.OpenAsync<CompareView>(new ItemArgs("shield")));
 Check(left != right && left.Parameters.ItemId == "sword");
-await windows.CloseAsync(left);
-await windows.CloseAsync(right);
-var lobby = await pages.PushAsync<LobbyView>();
-var backpack = await pages.PushAsync<InventoryView>();
-var details = await pages.PushAsync<ItemDetailsView>(new ItemArgs("sword"));
+await OnFrame(windows.CloseAsync(left));
+await OnFrame(windows.CloseAsync(right));
+
+var lobby = await OnFrame(pages.PushAsync<LobbyView>());
+var backpack = await OnFrame(pages.PushAsync<InventoryView>());
+var details = await OnFrame(pages.PushAsync<ItemDetailsView>(new ItemArgs("sword")));
 Check(!backpack.IsVisible && details.Parameters.ItemId == "sword");
-await pages.PopAsync(playAnimation: true);
+await OnFrame(pages.PopAsync(playAnimation: true));
 Check(pages.Current == backpack && details.State == NodeState.Disposed);
-await pages.PushAsync<ItemDetailsView>(new ItemArgs("shield"));
-await pages.PopToAsync(lobby);
+await OnFrame(pages.PushAsync<ItemDetailsView>(new ItemArgs("shield")));
+await OnFrame(pages.PopToAsync(lobby));
 Check(pages.Current == lobby && pages.History.Count == 1 && backpack.State == NodeState.Disposed);
+
 await tabs.BindAsync("Audio", new UINode(), new MemoryElement());
 await tabs.BindAsync("Graphics", new UINode(), new MemoryElement());
-await tabs.SwitchAsync("Audio", playAnimation: false);
+await OnFrame(tabs.SwitchAsync("Audio", playAnimation: false));
 var audio = tabs.Current;
-await tabs.SwitchAsync("Graphics");
-await tabs.HideAsync();
+await OnFrame(tabs.SwitchAsync("Graphics"));
+await OnFrame(tabs.HideAsync());
 Check(tabs.Current == null && tabs.Items.Count == 2);
-await tabs.SwitchAsync("Audio");
+await OnFrame(tabs.SwitchAsync("Audio"));
 Check(tabs.Current == audio);
-var settings = await modals.OpenAsync<InventoryView>();
-var graphics = await modals.OpenAsync<ItemDetailsView>(new ItemArgs("quality"));
-await modals.CloseAsync(graphics);
+
+var settings = await OnFrame(modals.OpenAsync<InventoryView>());
+var graphics = await OnFrame(modals.OpenAsync<ItemDetailsView>(new ItemArgs("quality")));
+await OnFrame(modals.CloseAsync(graphics));
 Check(modals.Current == settings && settings.IsInteractive);
+
 var answer = modals.ShowDialogAsync<ConfirmView, bool>();
+Check(!answer.IsCompleted && modals.Current == settings);
+host.Tick();
 var confirm = (ConfirmView)modals.Current!;
 confirm.Complete(false);
-Check(!await answer && confirm.State == NodeState.Disposed && modals.Current == settings);
-await modals.OpenAsync<ItemDetailsView>(new ItemArgs("purchase"));
-await modals.OpenAsync<InventoryView>();
-await modals.CloseToAsync(settings);
+Check(!answer.IsCompleted);
+Check(!await OnFrame(answer) && confirm.State == NodeState.Disposed && modals.Current == settings);
+await OnFrame(modals.OpenAsync<ItemDetailsView>(new ItemArgs("purchase")));
+await OnFrame(modals.OpenAsync<CompareView>(new ItemArgs("ring")));
+await OnFrame(modals.CloseToAsync(settings));
 Check(modals.Current == settings);
-pages.ChildTransition = Transitions.Select(context => context.Entering ? new InstantTransition() : new InstantTransition());
-await pages.PushAsync<InventoryView>();
-await pages.PopAsync(playAnimation: false);
+
+pages.DefaultTransition = Transitions.None;
+await OnFrame(pages.PushAsync<InventoryView>());
+await OnFrame(pages.PopAsync(playAnimation: false));
+
 await ui.DisposeAsync();
 Check(ui.Root.State == NodeState.Disposed);
 Console.WriteLine($"CORE DOCUMENTATION CHECKS PASSED: {checks}");
@@ -78,9 +109,41 @@ public sealed record ItemArgs(string ItemId);
 public sealed class ItemDetailsView : UINode<ItemArgs> { }
 public sealed class CompareView : UINode<ItemArgs> { }
 public sealed class ConfirmView : DialogNode<bool> { }
-sealed class MemoryHost : IUIHost
+sealed class MemoryHost : SynchronizationContext, IUIHost, IUIFrameHost
 {
-    public void VerifyAccess() { }
+    private readonly int _thread = Environment.CurrentManagedThreadId;
+    private readonly ConcurrentQueue<Action> _signals = new();
+    public UIFrameClock Clock { get; } = new();
+
+    public void VerifyAccess()
+    {
+        if (_thread != Environment.CurrentManagedThreadId)
+            throw new InvalidOperationException("UI access requires the host thread.");
+    }
+
+    public override void Post(SendOrPostCallback callback, object? state)
+    {
+        _signals.Enqueue(() => callback(state));
+    }
+
+    public void Observe(Task task, Action completed)
+    {
+        task.GetAwaiter().OnCompleted(completed);
+    }
+
+    public CancellationTokenRegistration RegisterCancellation(CancellationToken token, Action wake)
+    {
+        return token.Register(() => _signals.Enqueue(wake));
+    }
+
+    public void Tick()
+    {
+        VerifyAccess();
+        while (_signals.TryDequeue(out var signal))
+            signal();
+        Clock.Advance(0);
+    }
+
     public object? CaptureFocus() => null;
     public bool ContainsFocus(IUIElement scope, object target) => false;
     public bool TryFocus(IUIElement? scope, object? target) => false;

@@ -27,7 +27,7 @@ public class ContainerSingleTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task QueuedSingleOpenWaitsForFirstCreationAndReusesIt(bool modal)
+    public Task QueuedSingleOpenWaitsForFirstCreationAndReusesIt(bool modal) => FrameTest.Run(async () =>
     {
         var host = new TestHost(); await using var ui = new UIContext(host, host, host);
         ui.Register<CounterView>(() => new CounterView(), "window");
@@ -40,12 +40,12 @@ public class ContainerSingleTests
         Assert.Same(await first, await second);
         Assert.Single(host.Loaded);
         Assert.Single(container.Children);
-    }
+    });
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SingleReusesRegisteredIdentityAndReturnsFromLowerHistory(bool modal)
+    public Task SingleReusesRegisteredIdentityAndReturnsFromLowerHistory(bool modal) => FrameTest.Run(async () =>
     {
         await using var ui = Create();
         var container = await Attach(ui, modal);
@@ -63,10 +63,10 @@ public class ContainerSingleTests
         Assert.Equal(1, first.Initialized);
         await Assert.ThrowsAsync<InvalidOperationException>(() => Open<CounterView>(container, "new"));
         Assert.Same(first, await Open<CounterView>(container));
-    }
+    });
 
     [Fact]
-    public async Task StackSingleIdentityIsLocalToEachContainer()
+    public Task StackSingleIdentityIsLocalToEachContainer() => FrameTest.Run(async () =>
     {
         await using var ui = Create();
         var first = await Attach(ui, false);
@@ -76,31 +76,32 @@ public class ContainerSingleTests
         Assert.NotSame(a, b);
         Assert.Same(a, await Open<CounterView>(first));
         Assert.Same(b, await Open<CounterView>(second));
-    }
+    });
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MultipleStillCreatesIndependentHistoryItems(bool modal)
+    public Task MultipleStillCreatesIndependentHistoryItems(bool modal) => FrameTest.Run(async () =>
     {
         var host = new TestHost(); await using var ui = new UIContext(host, host, host);
         ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var container = await Attach(ui, modal);
         Assert.NotSame(await Open<CounterView>(container), await Open<CounterView>(container));
         Assert.Equal(2, container.Children.Count);
-    }
+    });
 
     [Fact]
-    public async Task ConcurrentSingleDialogsShareTheExistingResultSession()
+    public Task ConcurrentSingleDialogsShareTheExistingResultSession() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<BoolDialog>(() => new BoolDialog());
         var modals = (ModalContainerNode)await Attach(ui, true);
         var first = modals.ShowDialogAsync<BoolDialog, bool>(playAnimation: false);
         var second = modals.ShowDialogAsync<BoolDialog, bool>(playAnimation: false);
+        FrameTest.Tick();
         var dialog = Assert.IsType<BoolDialog>(modals.Current);
         Assert.Single(modals.Children);
         dialog.Complete(true);
         Assert.True(await first); Assert.True(await second);
         Assert.Null(modals.Current);
-    }
+    });
 }

@@ -58,7 +58,8 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
     internal readonly CancellationToken Token = token;
     internal CancellationTokenRegistration Registration;
     internal LinkedListNode<DialogSession>? Pending;
-    internal Action? Start;
+    internal WindowRequest? Queued;
+    internal bool WaitForIdle;
     internal Type? Reservation;
     internal WindowRef? Opening;
     internal bool Answered, Cancelled;
@@ -70,7 +71,7 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
         if (Result.IsCompleted) return;
         Registration.Dispose();
         Owner.ReleaseQuestion(this);
-        Start = null;
+        Queued = null;
         if (Opening != null) Opening.Dialog = null;
         Opening = null;
         if (failure == null && !Answered)
@@ -87,6 +88,7 @@ public partial class ModalContainerNode
     private HashSet<Type>? _questions;
     internal int Outstanding;
     internal bool Recheck;
+    internal bool MustQueue => Outstanding != 0 || Top != null || _pending?.Count > 0;
     internal IUIBackdropFactory? Factory => _backdropDisabled ? null : _backdropFactory ?? Context.DefaultBackdropFactory;
 
     internal void VerifyModal(bool opening)
@@ -125,8 +127,7 @@ public partial class ModalContainerNode
     public UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default,
         IUITransition? transition = null)
     {
-        VerifyOpening(window, closing: true);
-        return Context.Kernel.Close(window, cancellationToken, transition);
+        return Target(window, WindowAction.Close, cancellationToken, transition);
     }
 
     public UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default,
@@ -183,45 +184,25 @@ public partial class ModalContainerNode
         VerifyWindowHost();
         if (window == null) throw new ArgumentNullException(nameof(window));
         var result = new UIOperation<TResult>();
-        var session = new DialogSession(this, result, token);
-        if (token.IsCancellationRequested)
-        {
-            session.Finish(null, null);
-            return result;
-        }
-        void Open()
-        {
-            if (window.WindowMode == WindowInstanceMode.Single)
-            {
-                if (!(_questions ??= new()).Add(typeof(TView)))
-                {
-                    var error = new InvalidOperationException("This single dialog already has a question.");
-                    Context.Report(error, "Duplicate question");
-                    session.Finish(ExceptionDispatchInfo.Capture(error), null);
-                    return;
-                }
-                session.Reservation = typeof(TView);
-            }
-            try
-            {
-                OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode,
-                    window.CacheMode, token, transition, session);
-            }
-            catch
-            {
-                ReleaseQuestion(session);
-                throw;
-            }
-        }
-        if (enqueue && (Outstanding != 0 || Top != null || _pending?.Count > 0 || Context.Kernel.Delivering))
-        {
-            session.Start = Open;
-            session.Pending = (_pending ??= new()).AddLast(session);
-            Context.Kernel.Watch(session);
-            CheckQueue();
-        }
-        else Open();
+        var session = new DialogSession(this, result, token) { WaitForIdle = enqueue };
+        OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode,
+            window.CacheMode, token, transition, session);
         return result;
+    }
+
+    internal void QueueQuestion(DialogSession session, WindowRequest request)
+    {
+        session.Queued = request;
+        session.Pending = (_pending ??= new()).AddLast(session);
+        Context.Kernel.Watch(session);
+        CheckQueue();
+    }
+
+    internal void ReserveQuestion(DialogSession session, Type type)
+    {
+        if (!(_questions ??= new()).Add(type))
+            throw new InvalidOperationException("This single dialog already has a question.");
+        session.Reservation = type;
     }
 
     internal void ReleaseQuestion(DialogSession session)
@@ -258,15 +239,10 @@ public partial class ModalContainerNode
                 session.Finish(null, delivery);
                 continue;
             }
-            var start = session.Start!;
-            session.Start = null;
-            try { start(); }
-            catch (Exception error)
-            {
-                Context.Report(error, "Start queued dialog");
-                session.Finish(ExceptionDispatchInfo.Capture(error), delivery);
-                continue;
-            }
+            var request = session.Queued!;
+            session.Queued = null;
+            session.WaitForIdle = false;
+            Context.Kernel.AdmitWindow(request, new UIOperation(), session.Token);
             break;
         }
     }
@@ -284,12 +260,12 @@ public partial class ModalContainerNode
         else if (session.Opening is { Published: true } opening && State == NodeState.Ready)
         {
             session.Cancelled = true;
-            if (opening == Top) _ = Context.Kernel.Close(opening, default);
+            if (opening == Top) Context.Kernel.AdmitDialogClose(this, opening);
             else
             {
                 // The modal queue may still be playing the upper window's transition.
                 Context.Kernel.CancelPages(opening.Instance!);
-                Context.Kernel.Enqueue(new WindowRequest(this, WindowAction.Expire), new UIOperation(), default);
+                Context.Kernel.AdmitWindow(new WindowRequest(this, WindowAction.Expire), new UIOperation(), default);
             }
         }
     }

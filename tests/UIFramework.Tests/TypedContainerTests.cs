@@ -443,7 +443,7 @@ public sealed class TypedContainerTests
         Assert.Equal(new[] { left.View.Element, right.View.Element }, loader.Order);
         var token = left.View.OpenLifetime;
         var hide = cards.HideAsync(left);
-        Assert.False(left.View.IsInteractive);
+        Assert.True(left.View.IsInteractive);
         Assert.True(right.View.IsInteractive);
         var show = cards.ShowAsync(left);
         host.Tick();
@@ -458,16 +458,21 @@ public sealed class TypedContainerTests
         var b = cards.CloseAsync(right);
         host.Tick();
         Assert.False(a.IsCompleted);
-        Assert.Same(a, cards.CloseAsync(left));
+        var joined = cards.CloseAsync(left);
+        Assert.NotSame(a, joined);
         Assert.True(b.IsCompleted);
         b.GetResult();
         Assert.True(token.IsCancellationRequested);
         display.Cleanup.SetResult(true);
         host.Tick();
         a.GetResult();
+        joined.GetResult();
         Assert.Equal(1, display.Released);
         Assert.Empty(loader.Order);
-        Assert.Throws<InvalidOperationException>(() => { cards.ShowAsync(left); });
+        var stale = cards.ShowAsync(left);
+        host.Tick();
+        Assert.True(stale.IsCompleted);
+        Assert.Throws<InvalidOperationException>(stale.GetResult);
     }
 
     [Fact]
@@ -506,11 +511,16 @@ public sealed class TypedContainerTests
         Assert.Equal(1, view.Creates);
         Assert.Equal(2, view.Opens);
         Assert.NotEqual(token, view.OpenLifetime);
-        Assert.Throws<InvalidOperationException>(() => { pages.PopToAsync(bag); });
+        var stale = pages.PopToAsync(bag);
+        host.Tick();
+        Assert.True(stale.IsCompleted);
+        Assert.Throws<InvalidOperationException>(stale.GetResult);
         close = pages.PopAsync();
         host.Tick();
         close.GetResult();
-        await pages.ClearCacheAsync<Inventory>();
+        var clear = pages.ClearCacheAsync<Inventory>();
+        host.Tick();
+        await clear;
         Assert.Equal(NodeState.Disposed, view.State);
         Assert.Empty(loader.Order);
     }
@@ -572,7 +582,7 @@ public sealed class TypedContainerTests
         Assert.Throws<OperationCanceledException>(b.GetResult);
         Assert.Same(first.View, pages.Current);
         Assert.Equal(1, first.View.Parameters);
-        Assert.False(first.View.IsInteractive);
+        Assert.True(first.View.IsInteractive);
         host.Tick();
         target.GetResult();
         Assert.Same(bag.View, pages.Current);
@@ -646,6 +656,90 @@ public sealed class TypedContainerTests
         Assert.Equal(2, fly.Cleanups);
         if (present) Assert.Equal((7, false), fly.Drawn[1]);
         else Assert.Single(fly.Drawn);
+    }
+
+    [Theory]
+    [InlineData("context", "context")]
+    [InlineData("container", "container")]
+    [InlineData("view", "view")]
+    [InlineData("request", "request")]
+    [InlineData("none", null)]
+    public async Task TypedOpeningUsesTheMostSpecificTransition(string level, string? expected)
+    {
+        await using var ui = await Create();
+        string? played = null;
+        IUITransition Mark(string name)
+        {
+            return Transitions.Async(_ =>
+            {
+                played = name;
+                return Task.CompletedTask;
+            });
+        }
+
+        ui.DefaultTransition = Mark("context");
+        if (level != "context") cards.DefaultTransition = Mark("container");
+        var view = new Inventory();
+        if (level is "view" or "request" or "none") view.Transition = Mark("view");
+        var effect = level switch
+        {
+            "request" => Mark("request"),
+            "none" => Transitions.None,
+            _ => null
+        };
+        Tick(cards.OpenAsync(new Window<Inventory>("Card", () => view), transition: effect));
+        Assert.Equal(expected, played);
+    }
+
+    [Theory]
+    [InlineData("request")]
+    [InlineData("view")]
+    [InlineData("container")]
+    public async Task ExplicitNoneSuppressesTheContextOnOpeningAndDirectReturn(string level)
+    {
+        await using var ui = await Create();
+        var home = Tick(pages.PushAsync(inventory));
+        int runs = 0;
+        ui.DefaultTransition = Transitions.Async(_ =>
+        {
+            runs++;
+            return Task.CompletedTask;
+        });
+        var detail = new Item();
+        if (level == "container") pages.DefaultTransition = Transitions.None;
+        if (level == "view") detail.Transition = Transitions.None;
+        var effect = level == "request" ? Transitions.None : null;
+        Tick(pages.PushAsync(new Window<Item, int>("Item", () => detail), 7, transition: effect));
+        pages.DefaultTransition = null;
+        var back = pages.PopAsync();
+        host.Tick();
+        back.GetResult();
+        Assert.Equal(0, runs);
+        Assert.True(home.View.IsInteractive);
+    }
+
+    [Theory]
+    [InlineData("view")]
+    [InlineData("container")]
+    [InlineData("context")]
+    public async Task UnconfiguredOpeningDoesNotFreezeTheImplicitNoAnimationDefault(string level)
+    {
+        await using var ui = await Create();
+        Assert.Same(Transitions.None, ui.DefaultTransition);
+        var opening = Tick(cards.OpenAsync(inventory));
+        int runs = 0;
+        var effect = Transitions.Async(_ =>
+        {
+            runs++;
+            return Task.CompletedTask;
+        });
+        if (level == "view") opening.View.Transition = effect;
+        else if (level == "container") cards.DefaultTransition = effect;
+        else ui.DefaultTransition = effect;
+        var close = cards.CloseAsync(opening);
+        host.Tick();
+        close.GetResult();
+        Assert.Equal(1, runs);
     }
 
     [Theory]

@@ -557,7 +557,7 @@ public sealed class ModalKernelTests
         modal.ConfigureBackdrop(masks);
         await modal.AttachAsync(panel, "Dialogs", new MemoryElement());
         var answer = modal.ShowDialogAsync(question, "Leave?");
-        Assert.False(panel.IsInteractive);
+        Assert.True(panel.IsInteractive);
         host.Tick();
 
         Assert.Same(Current, ui.InputOwner);
@@ -620,7 +620,8 @@ public sealed class ModalKernelTests
         host.Tick();
         Current.Yes.Click();
         host.Tick();
-        Assert.False(view.IsInteractive);
+        Assert.True(view.IsInteractive);
+        Assert.True(view.Close.Blocked);
         host.Tick();
         Assert.Equal(2, view.Leaves);
         Assert.Equal(1, view.Closes);
@@ -695,9 +696,10 @@ public sealed class ModalKernelTests
         var view = new Question();
         view.AddLifecycle(delay);
         var answer = modal.ShowDialogAsync(new Window<Question, string, bool>("Q", () => view), "Buy?", token.Token);
-        Assert.False(background.IsInteractive);
-        Assert.True(modal.RequestDismiss(DismissSource.Escape));
+        Assert.True(background.IsInteractive);
+        Assert.False(modal.RequestDismiss(DismissSource.Escape));
         host.Tick();
+        Assert.False(background.IsInteractive);
         var queued = modal.EnqueueDialogAsync(question, "Invite");
         int resumes = 0;
         answer.OnCompleted(() => resumes++);
@@ -999,11 +1001,13 @@ public sealed class ModalKernelTests
         host.Tick();
         Assert.Same(view, Current);
         Assert.NotSame(reference, Current.Self);
-        Assert.Throws<InvalidOperationException>(() => modal.CloseAsync(reference));
+        var stale = modal.CloseAsync(reference);
+        Assert.False(stale.IsCompleted);
         Assert.False(another.IsCompleted);
         Current.Yes.Click();
         host.Tick();
         Assert.True(another.GetResult());
+        stale.GetResult();
     }
 
     [Fact]
@@ -1060,7 +1064,7 @@ public sealed class ModalKernelTests
     }
 
     [Fact]
-    public async Task SingleQuestionIsReservedImmediatelyButWaitingInvitationsAreNot()
+    public async Task SingleQuestionIsReservedOnTickButWaitingInvitationsAreNot()
     {
         await using var ui = await Create();
         var view = Open();
@@ -1068,7 +1072,9 @@ public sealed class ModalKernelTests
         var later = modal.EnqueueDialogAsync(logout);
         var nested = modal.ShowDialogAsync(logout);
         var duplicate = modal.ShowDialogAsync(logout);
+        Assert.False(duplicate.IsCompleted);
         host.Tick();
+        Assert.True(duplicate.IsCompleted);
         Assert.Throws<InvalidOperationException>(() => duplicate.GetResult());
         Assert.True(modal.Current!.IsInteractive);
         Assert.True(modal.RequestDismiss(DismissSource.Escape));

@@ -480,7 +480,6 @@ public static partial class MvvmExtensions
         Func<UINode, IViewBindingConfiguration?>? configuration = null, IViewModelAssets? assets = null) => MvvmModule.Contexts.GetValue(ui, _ => throw new InvalidOperationException("MVVM module is not installed.")).Configure(runtime, configuration, assets);
     public static T GetGlobalViewModel<T>(this UIContext ui, string name) where T : class => ui.GetMvvm().GetGlobalViewModel<T>(name);
     public static void ShareMvvm(this UIContext ui, UIContext owner) => ui.ConfigureMvvm(owner.GetMvvm());
-    public static void RegisterViewModelFactory<T>(this UIContext ui, Func<T> factory) where T : class => ui.GetMvvm().RegisterFactory(factory);
     public static Task WhenMvvmIdleAsync(this UIContext ui) => ui.GetMvvm().WhenIdleAsync();
     public static void ObserveMvvmTask(this IUINode node, Task task) => Scope(node.Node).Observe(task);
     public static void SetViewModel(this IUINode node, string name, object vm) => Scope(node.Node).Set(name, vm);

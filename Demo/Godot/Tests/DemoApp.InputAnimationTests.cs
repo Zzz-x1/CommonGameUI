@@ -16,9 +16,10 @@ public partial class DemoApp
         await using var ui = EngineUI.UI.Create(this);
         ui.Register<CharactersView>("res://Scenes/Client/Characters.tscn");
         var windows = await ui.Root.CreateContainerAsync<PanelContainerNode>("HoverAnimation", mount);
-        windows.ChildTransition = new CinematicTransition();
+        windows.DefaultTransition = new CinematicTransition();
         using var preload = await ui.PreloadAsync<CharactersView>();
         var opening = windows.OpenAsync<CharactersView>();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         var display = windows.Children.Single().GetRoot();
         var card = display.GetNode<Button>("Pages/角色/C0");
         // A mouse-exit feedback can already be running when input becomes locked.
@@ -65,17 +66,20 @@ public partial class DemoApp
         focusMount.QueueFree();
         using var modalPreload = await _ui.PreloadAsync<ClientModalView>();
         var modalOpening = ModalAsync(new ModalArgs("Settings"));
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         var tasks = _tasks.Count;
         _UnhandledKeyInput(new InputEventKey { Keycode = Key.Escape, Pressed = true });
         _Notification((int)NotificationWMCloseRequest);
         pass(_tasks.Count == tasks, "global input cannot reenter modal opening");
         await modalOpening;
         var modalClosing = Modals.CloseAsync(Modals.Current!);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         _UnhandledKeyInput(new InputEventKey { Keycode = Key.Escape, Pressed = true });
         _Notification((int)NotificationWMCloseRequest);
         pass(_tasks.Count == tasks, "global input cannot reenter modal closing");
         await modalClosing;
         var returning = Shell.Pages.PushAsync<CharactersView>();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         _UnhandledKeyInput(new InputEventKey { Keycode = Key.Escape, Pressed = true });
         _Notification((int)NotificationWMCloseRequest);
         pass(_tasks.Count == tasks, "global input waits for page transition readiness");

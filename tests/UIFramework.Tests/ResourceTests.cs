@@ -24,7 +24,7 @@ public class ResourceTests
         Assert.Single(host.Resources);
     }
 
-    [Fact] public async Task PreloadsAndInstancesShareResourceButHaveIndependentHolds()
+    [Fact] public Task PreloadsAndInstancesShareResourceButHaveIndependentHolds() => FrameTest.Run(async () =>
     {
         var (ui, host) = Create(); await using var scope = ui;
         var panels = await Panels(ui);
@@ -36,7 +36,7 @@ public class ResourceTests
         await panels.CloseAsync(first); Assert.Equal(0, resource.Disposals);
         await panels.CloseAsync(second); Assert.Equal(1, resource.Disposals);
         using var next = await ui.PreloadAsync<CounterView>(); Assert.Equal(2, host.Resources.Count);
-    }
+    });
 
     [Fact] public async Task DifferentTypesWithSamePathShareResource()
     {
@@ -92,16 +92,16 @@ public class ResourceTests
         host.LoadFailure = null; using var retry = await ui.PreloadAsync<CounterView>(); Assert.Single(host.Resources);
     }
 
-    [Fact] public async Task InstantiateFailureKeepsOriginalAndReleasesReservation()
+    [Fact] public Task InstantiateFailureKeepsOriginalAndReleasesReservation() => FrameTest.Run(async () =>
     {
         var (ui, host) = Create(); await using var scope = ui; var panels = await Panels(ui);
         var lease = await ui.PreloadAsync<CounterView>(); var resource = Assert.Single(host.Resources);
         var error = new IOException("instantiate failed"); resource.InstantiateFailure = error;
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
         Assert.Empty(panels.Children); Assert.Equal(0, resource.Disposals); lease.Dispose(); Assert.Equal(1, resource.Disposals);
-    }
+    });
 
-    [Fact] public async Task ElementAndResourceCleanupFailuresPreserveFirstException()
+    [Fact] public Task ElementAndResourceCleanupFailuresPreserveFirstException() => FrameTest.Run(async () =>
     {
         var (ui, host) = Create(); await using var scope = ui; var panels = await Panels(ui);
         var node = await panels.OpenAsync<CounterView>();
@@ -110,7 +110,7 @@ public class ResourceTests
         Assert.Same(first, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(node)));
         Assert.Contains(second, UIFailure.GetSecondaryExceptions(first)); Assert.Contains(second, host.Errors);
         Assert.Equal(NodeState.Disposed, node.State); Assert.Equal(1, host.Resources[0].Disposals);
-    }
+    });
 
     [Fact] public async Task PreloadingUnregisteredOrResourcelessTypeFailsExplicitly()
     {

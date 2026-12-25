@@ -241,14 +241,14 @@ public sealed partial class ListViewTests
         var panel = new PanelContainerNode();
         await panel.AttachAsync(ui.Root, "Windows");
         ui.Register(() => new Shop());
-        var shop = await panel.OpenAsync<Shop>();
+        var shop = await Advance(ui, panel.OpenAsync<Shop>());
         var view = shop.View;
         var old = view.Get(0);
         int writes = old.Writes;
-        await panel.HideAsync(shop);
+        await Advance(ui, panel.HideAsync(shop));
         shop.Catalog.Items[0].Count = 42;
         shop.Catalog.Items.RemoveAt(0);
-        await panel.ShowAsync(shop);
+        await Advance(ui, panel.ShowAsync(shop));
         Assert.NotEqual(42, old.Count);
         ui.GetMvvm().FlushBindings();
         Assert.Equal(writes + 1, old.Writes);

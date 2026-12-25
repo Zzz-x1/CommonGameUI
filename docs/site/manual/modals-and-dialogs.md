@@ -51,7 +51,9 @@ var answer = modals.EnqueueDialogAsync(confirm, invite.Message, cancellationToke
 bool accepted = await answer;
 ```
 
-普通弹窗使用 `var page = await modals.OpenAsync(Views.Settings)`。返回下层单实例须明确调用 `await modals.CloseToAsync(page)`。只有栈顶可以自关。定向关闭受理后，取消令牌只结束调用者本人的等待。宿主将 Esc 交给 `modals.RequestDismiss(DismissSource.Escape)`，返回 `true` 后停止分发。参见[输入保护](input-and-focus.md)。
+普通弹窗使用 `var page = await modals.OpenAsync(Views.Settings)`。返回下层单实例须明确调用 `await modals.CloseToAsync(page)`。只有栈顶可以自关。最终复核通过前，每条关闭请求可独立撤回。宿主将 Esc 交给 `modals.RequestDismiss(DismissSource.Escape)`，返回 `true` 后停止分发。参见[输入保护](input-and-focus.md)。
+
+假设从底到顶依次是 A、B、C。请求 `CloseToAsync(a)` 后，又请求 `CloseAsync(b)` 和 `CloseAsync(c)`。若在最终复核前只撤回返回 A 的请求，B 和 C 仍然关闭。若同时撤回关闭 B 的请求，则只关闭 C，回到原来的 B。新弹窗轮到执行时，容器必须处于激活状态。
 
 ## 带转场的注册式窗口
 
@@ -201,7 +203,7 @@ var first = await modals.OpenAsync<BattlePassWindow>();
 var same = await modals.OpenAsync<BattlePassWindow>();
 ```
 
-同一容器按注册类型去重：已在顶层直接返回；位于下层时按 `CloseToAsync` 关闭上层，恢复原实例、输入与焦点。不会重新初始化或重播目标入场。已打开 Single 不接受新的创建参数；内容更新使用业务方法。需要独立弹窗时注册 `windowMode: WindowInstanceMode.Multiple`。
+同一容器按注册类型去重。请求轮到执行时，目标已在顶层则沿用当前实例。位于下层时按 `CloseToAsync` 关闭上层，恢复原实例、输入与焦点。不会重新初始化或重播目标入场。已打开 Single 不接受新的创建参数；内容更新使用业务方法。需要独立弹窗时注册 `windowMode: WindowInstanceMode.Multiple`。
 
 重复 ShowDialogAsync 共享已打开 Single 的同一结果会话，而不是创建新会话；任一调用取消后的关闭会结束这个共享会话。需要彼此独立的确认流程时使用 Multiple。KeepAlive 只复用已关闭实例，不负责去重。
 
@@ -218,4 +220,4 @@ var same = await modals.OpenAsync<BattlePassWindow>();
 
 KeepAlive 支持[关闭后缓存](resources.md#关闭后缓存)；遮罩仍按原规则释放，Dialog 首次打开或缓存重开使用新结果会话，重复 Single 打开共享当前会话。
 
-同一次打开的重复 `CloseAsync` 共享关闭任务，首个请求决定动画与执行取消；后续取消只停止自己的等待。已正常关闭的实例再次 Close 成功，关闭失败仍传播原错误。`ShowDialogAsync` 等待答案期间不占容器队列，其他弹窗可以正常打开。详见[操作协调](async-and-errors.md)。
+同一次打开的多个 `CloseAsync` 共用一次退场。若在最终复核通过前全部取消，恢复原窗口。已正常关闭的实例再次 Close 成功，关闭失败仍传播原错误。`ShowDialogAsync` 等待答案期间不占容器队列，其他弹窗可以正常打开。详见[操作协调](async-and-errors.md)。

@@ -1,4 +1,6 @@
+using System;
 using System.Collections;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UIFramework.Unity;
@@ -64,6 +66,92 @@ namespace UIFramework.Tests.Unity
             }
         }
 
+        private Task<StackContainerNode> CreateStack()
+        {
+            var mount = new GameObject("Pages", typeof(RectTransform));
+            mount.transform.SetParent(_canvas.transform, false);
+            return _ui.Root.CreateContainerAsync<StackContainerNode>("Pages", (RectTransform)mount.transform);
+        }
+
+        [UnityTest, Timeout(20000)]
+        public IEnumerator PopToContinuesWhenUnityDestroysTheMiddlePage()
+        {
+            yield return Await(ReturnPastDestroyedPage());
+        }
+
+        private async Task ReturnPastDestroyedPage()
+        {
+            var pages = await CreateStack();
+            var bag = await pages.PushAsync(Views.Inventory);
+            var middle = await pages.PushAsync(Views.Comparison, 1001);
+            var top = await pages.PushAsync(Views.Comparison, 1002);
+            await DestroyDuringReturn(pages, top.View, middle.View.GetRoot().gameObject,
+                async effect => await pages.PopToAsync(bag, transition: effect), () => _loader.Releases);
+            Assert.AreSame(bag.View, pages.Current);
+            Assert.IsTrue(bag.View.GetControl<Button>("MaterialsButton").IsInteractable());
+        }
+
+        [UnityTest, Timeout(20000)]
+        public IEnumerator RegisteredPopToContinuesWhenUnityDestroysTheMiddlePage()
+        {
+            yield return Await(ReturnPastDestroyedNativeWindow());
+        }
+
+        private async Task ReturnPastDestroyedNativeWindow()
+        {
+            _ui.Register<NativeWindow>("Tests/Window", view => view.Configured = true, WindowInstanceMode.Multiple);
+            var pages = await CreateStack();
+            var target = await pages.PushAsync<NativeWindow>();
+            var middle = await pages.PushAsync<NativeWindow>();
+            var top = await pages.PushAsync<NativeWindow>();
+            await DestroyDuringReturn(pages, top, middle.gameObject, effect =>
+            {
+                top.Transition = effect;
+                return pages.PopToAsync(target);
+            }, () => middle.Disposals + top.Disposals);
+            Assert.AreSame(target, pages.Current);
+            Assert.IsTrue(target.CloseControl.IsInteractable());
+            Assert.AreEqual(1, middle.Disposals);
+            Assert.AreEqual(1, top.Disposals);
+        }
+
+        private async Task DestroyDuringReturn(StackContainerNode pages, IUINode top, GameObject middle,
+            Func<IUITransition, Task> popTo, Func<int> releases)
+        {
+            var hold = new TaskCompletionSource<bool>();
+            int starts = 0;
+            CancellationToken playback = default;
+            var returning = popTo(UIFramework.Transitions.Async(context =>
+            {
+                starts++;
+                playback = context.CancellationToken;
+                return hold.Task;
+            }));
+            try
+            {
+                for (int frame = 0; frame < 90 && starts == 0 && !returning.IsCompleted; frame++)
+                    await Task.Yield();
+                Assert.AreEqual(1, starts);
+                UnityEngine.Object.Destroy(middle);
+                for (int frame = 0; frame < 90 && pages.History.Count != 2 && !returning.IsCompleted; frame++)
+                    await Task.Yield();
+                Assert.AreEqual(1, releases());
+                Assert.AreSame(top, pages.Current);
+                Assert.AreEqual(2, pages.History.Count);
+                Assert.IsFalse(returning.IsCompleted);
+                Assert.IsFalse(playback.IsCancellationRequested);
+            }
+            finally
+            {
+                hold.SetResult(true);
+            }
+            await returning;
+            Assert.AreEqual(1, starts);
+            Assert.AreEqual(2, releases());
+            Assert.AreEqual(1, pages.History.Count);
+            Assert.IsTrue(pages.Current.IsInteractive);
+        }
+
         [UnityTest, Timeout(20000)]
         public IEnumerator Stage3InventoryStackAndIndependentComparisonCards()
         {
@@ -72,9 +160,7 @@ namespace UIFramework.Tests.Unity
 
         private async Task RunInventory()
         {
-            var mount = new GameObject("Pages", typeof(RectTransform));
-            mount.transform.SetParent(_canvas.transform, false);
-            var pages = await _ui.Root.CreateContainerAsync<StackContainerNode>("Pages", (RectTransform)mount.transform);
+            var pages = await CreateStack();
             var inventory = Views.Inventory;
             var item = Views.Comparison;
             var bag = await pages.PushAsync(inventory);
@@ -112,8 +198,10 @@ namespace UIFramework.Tests.Unity
             Assert.IsTrue(right.View.IsInteractive);
             await _windows.ShowAsync(left);
             right.View.GetControl<Button>("Close").onClick.Invoke();
-            Assert.IsFalse(right.View.IsInteractive);
+            Assert.IsTrue(right.View.IsInteractive);
             var closeRight = _windows.CloseAsync(right);
+            Assert.IsFalse(closeRight.IsCompleted);
+            Assert.IsTrue(right.View.IsInteractive);
             await _windows.CloseAsync(left);
             await closeRight;
             await pages.PopAsync();

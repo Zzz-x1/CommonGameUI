@@ -252,7 +252,7 @@ namespace StarCourt.UnityDemo.Tests
             Assert.That(exception.Message, Does.Contain("main thread"));
             // The worker cannot access the UI logger either. The failed registration
             // leaves the type free, and a duplicate on the UI thread logs the original.
-            Assert.That(_log.Errors, Is.Empty);
+            Assert.That(_log.Errors, Is.Empty, "Thread violations must not call the UI logger from a worker.");
             _ui.Register(() => new ClipNode(), "Tests/LegacyLobby");
             var duplicate = Assert.Throws<InvalidOperationException>(() => _ui.Register(() => new ClipNode(), "Tests/LegacyLobby"));
             CollectionAssert.AreEqual(new[] { duplicate }, _log.Errors);
@@ -356,6 +356,8 @@ namespace StarCourt.UnityDemo.Tests
                 var node = new UINode { Transition = EngineUI.Transitions.Animation(null, "enter", "exit", _ => group.alpha = .6f) };
                 await tabs.BindAsync("Timeline", node, rect);
                 var pending = tabs.SwitchAsync("Timeline");
+                Assert.That(group.alpha, Is.EqualTo(.6f));
+                await WaitForPlaybackAsync(node, pending);
                 Assert.That(group.alpha, Is.InRange(0, .01f), "Authored alpha was exposed before sampling.");
                 await pending;
                 Assert.That(group.alpha, Is.EqualTo(.6f));

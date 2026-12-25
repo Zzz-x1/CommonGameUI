@@ -165,7 +165,7 @@ public partial class DemoApp
         await tabs.BindAsync("B", owner.GetControl<Control>("Pages/材料"));
         await tabs.SwitchAsync("A", playAnimation: false);
         held = new HeldTabTransition();
-        tabs.ChildTransition = held;
+        tabs.DefaultTransition = held;
         switching = RunAsync(owner, () => tabs.SwitchAsync("B"));
         await fixture.DisposeAsync();
         await ExpectCancellationAsync(switching);
