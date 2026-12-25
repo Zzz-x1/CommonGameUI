@@ -314,14 +314,22 @@ node scripts/Check-Docs.mjs
 依据[设计决策 47.11 和 47.13](design-decisions.md#4713-mvvm-的数据来源与刷新)。阶段 6 交付可编译、可执行的生成与织入链路。每项先在对应测试项目重现缺口，再完成最小改动、复测并提交。复用已有运行时验证绑定，完整的刷新调度与可见性管理在阶段 7 验收。
 
 - [x] **独立窗口生成。** 在 `tests/UIFramework.Tests/GeneratorTests.cs` 编译无参、带参和结果弹窗的消费代码。扩展 `src/UIFramework.Generators`，由 `[Window("UI/Item")]` 生成与手写定义相同的 `Views.Item`。无 MVVM、无 Weaver 的项目也能独立使用，验证资源、签名及调用。
-- [x] **生成绑定来源。** 在 `tests/UIFramework.Mvvm.Generators.Tests` 编译使用方，覆盖 `vm.AsSource()`、`BindingSource<TVm>`、`this.ArgsSource()`、嵌套 VM 和无特性的结构体。扩展 `src/UIFramework.Mvvm.Generators` 与 `src/UIFramework.Mvvm`，验证一至三个输入的 `Bind.Apply`、只读标量 `args.ItemId`、同类型的两个 VM 和错误类型拒绝。运行时禁用反射、动态委托调用和按字段装箱。
+- [x] **生成绑定来源。** 在 `tests/UIFramework.Mvvm.Generators.Tests` 编译使用方，覆盖 `vm.AsSource()`、`BindingSource<TVm>`、`this.ArgsSource()`、嵌套 VM 和结构体参数。结构体来源的声明方式见下文的统一规则。扩展 `src/UIFramework.Mvvm.Generators` 与 `src/UIFramework.Mvvm`，验证一至三个输入的 `Bind.Apply`、只读标量 `args.ItemId`、同类型的两个 VM 和错误类型拒绝。运行时禁用反射、动态委托调用和按字段装箱。
 - [x] **通知与依赖。** 在 `tests/UIFramework.Mvvm.Tests` 和 `tests/UIFramework.Mvvm.ProviderFixture` 验证强类型与字符串访问一致。更新 `src/UIFramework.Mvvm.Weaver`，织入显式依赖、通知和静态注册，检查跨程序集、重复织入、依赖环、成员缺失及相等但引用不同的 VM。
 - [x] **窗口交付。** 在现有窗口参数提交边界验证整组通知。一次成功换参只让该窗口的参数绑定失效一次，包含未变化字段的绑定，多个路径共用一个处理函数。失败或取消不发布。只改 VM 内部成员仍按成员通知。禁止参数逐字段比较、逐成员通知、独立队列或 `ArgumentChanges`。Core 不引用 MVVM。
 - [x] **交付验证。** 运行下文的 Core、MVVM 与生成器测试，检查 Unity 与 Godot 的实际生成和织入链路、同步程序集、两端示例以及双语指南。记录真实执行结果、未覆盖项和审查修复。
 
+### 阶段 6 补充 · 类与结构体共用 `[ViewModel]`
+
+背包和商店可共用同一个 `EquipmentArgs`。需要用 `this.ArgsSource()` 绑定它时，在声明该结构体的程序集中引用 MVVM、启用生成器并标记 `[ViewModel]`。仅通过 `Parameters` 或 `OnSetArgs` 读取的普通窗口仍可只安装 Core。详见[结构体参数示例](design-decisions.md#公开-api--可替换的绑定来源)。
+
+- [ ] **生成一次。** [来源生成器](../src/UIFramework.Mvvm.Generators/BindingSources.cs)在声明类型的命名空间中生成来源和扩展，沿用类型的有效可见性。删除根据窗口及调用点推断结构体来源的逻辑。用两个功能程序集验证它们共享同一公开类型，调用方即使没有启用生成器也能使用该扩展。
+- [ ] **分开验证值和引用。** [Weaver](../src/UIFramework.Mvvm.Weaver/ViewModelWeaver.cs)仅织入类 VM。验证结构体字段和属性只读、嵌套 VM 可观察和双向编辑、换参成功后切换来源、失败时保留原来源。未标记的参数不生成来源。
+- [ ] **迁移和验证。** 只迁移使用结构体绑定的声明。同步双语示例及 Unity 包内的 MVVM、生成器和 Weaver。验证跨程序集编译、运行时绑定及引擎接入，Unity 仅用 `-batchmode -nographics`。
+
 ### 阶段 6 实施记录
 
-**发布与首读。** 窗口仅公开候选参数 `Parameters`。外部程序集生成的 `ArgsSource()` 通过静态选择器读取结构体字段、属性和嵌套 VM，直接 VM 路径在 MVVM 内部读取。每个窗口保留一份内部提交快照，沿用原有回滚与发布时机。Core 在 `FinishArgs(true)` 保存强类型快照，所有窗口发布后才在通知阶段触发回调。首次打开时声明的固定来源、可替换来源和窗口来源一起等到准备成功。空的显式来源等待首次赋值。绑定通过现有刷新队列合并，参数没有逐字段比较或独立队列。相同参数再次成功提交也发一次通知。普通 VM 成员继续按路径刷新。完整隐藏、休眠、输入批处理与订阅数组优化留在阶段 7。
+**发布与首读。** 窗口仅公开候选参数 `Parameters`。参数声明程序集生成的 `ArgsSource()` 通过静态选择器读取结构体字段、属性和嵌套 VM，直接 VM 路径在 MVVM 内部读取。每个窗口保留一份内部提交快照，沿用原有回滚与发布时机。Core 在 `FinishArgs(true)` 保存强类型快照，所有窗口发布后才在通知阶段触发回调。首次打开时声明的固定来源、可替换来源和窗口来源一起等到准备成功。空的显式来源等待首次赋值。绑定通过现有刷新队列合并，参数没有逐字段比较或独立队列。相同参数再次成功提交也发一次通知。普通 VM 成员继续按路径刷新。完整隐藏、休眠、输入批处理与订阅数组优化留在阶段 7。
 
 **审查修复。** 回归覆盖同批窗口中即时处理函数抛错、失败或取消后旧参数仍可用、迟到完成、相同参数重交、多个输入共用一条绑定、首次赋值前已有待刷新项、回调重入时命令重新定位、A → B → A 的旧连接失效。织入时拒绝数组中间路径与声明环，订阅时检查实际对象组成的间接循环。
 
