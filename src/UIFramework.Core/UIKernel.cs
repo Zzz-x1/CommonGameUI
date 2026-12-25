@@ -775,7 +775,7 @@ internal sealed partial class UIKernel(UIContext ui)
         // A covered dialog can expire in a validation error callback.
         // Wait for its writers before publication without replaying the upper window's exit.
         if (modalSlot != null && !modalSlot.Token.IsCancellationRequested &&
-            modalSlot.Window!.RevokeExpiredPages() is { } pending)
+            modalSlot.Window!.ResolveModal() is { } pending)
         {
             _batch.Remove(modalSlot);
             modalSlot.Window.WaitingForExpiredPages = true;
@@ -793,7 +793,6 @@ internal sealed partial class UIKernel(UIContext ui)
             else if (slot.Window is { Owner: ModalContainerNode } modal)
             {
                 _modal = slot;
-                modal.ResolveModal();
                 _nextOwner = modal.Next;
             }
         }

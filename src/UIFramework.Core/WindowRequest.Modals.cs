@@ -10,25 +10,6 @@ internal sealed partial class WindowRequest
     private Task<IUIBackdrop>? _backdrop;
     internal bool WaitingForExpiredPages;
 
-    internal UIOperation? RevokeExpiredPages()
-    {
-        UIOperation? pending = null;
-        // A child cancellation callback can expire an earlier dialog whose
-        // child is ready to publish in this batch. Only new revocations can cascade.
-        bool again;
-        do
-        {
-            again = false;
-            foreach (var entry in Owner.Openings)
-            {
-                if (entry.Dialog?.Expired != true) continue;
-                pending = Context.Kernel.CancelPages(entry.Instance!, out bool revoked) ?? pending;
-                again |= revoked;
-            }
-        } while (again);
-        return pending;
-    }
-
     private bool PrepareBackdrop(ModalContainerNode modal, CancellationToken token)
     {
         var opening = Opening!;
@@ -56,24 +37,41 @@ internal sealed partial class WindowRequest
         return true;
     }
 
-    // Final validation may discover that the recovery target expired while the
-    // upper modal was preparing to leave. Skip it without an intermediate enter.
-    internal void ResolveModal()
+    // Select removals and revoke their writers from the same expiry read.
+    // A later cancellation belongs to the next host receipt.
+    internal UIOperation? ResolveModal()
     {
         var history = Owner.Openings;
         int keep = history.Count - (_removed?.Count ?? 0);
-        for (int i = keep - 1; i >= 0; i--)
+        UIOperation? pending = null;
+        List<WindowRef>? expired = null;
+        WindowRef? destination = null;
+        bool again;
+        do
         {
-            var entry = history[i];
-            if (entry.Dialog?.Expired == true)
+            again = false;
+            for (int i = history.Count - 1; i >= 0; i--)
             {
-                entry.Dialog.Cancelled = true;
-                (_removed ??= new()).Add(entry);
+                var entry = history[i];
+                if (entry.Dialog?.Expired == true)
+                {
+                    pending = Context.Kernel.CancelPages(entry.Instance!, out bool revoked) ?? pending;
+                    // Cancellation callbacks may expire a dialog already visited.
+                    again |= revoked;
+                    if (pending == null && i < keep) (expired ??= new()).Add(entry);
+                }
+                else if (i < keep) destination ??= entry;
             }
-            else Destination ??= entry;
+        } while (again);
+        if (pending != null) return pending;
+        if (expired != null)
+        {
+            if (_removed == null) _removed = expired;
+            else _removed.AddRange(expired);
         }
-        if (NewOpening) Destination = Opening;
+        Destination = NewOpening ? Opening : destination;
         Next = Destination?.Instance;
+        return null;
     }
 
     internal static ValueTask ReleaseBackdrop(WindowRef entry)

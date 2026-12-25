@@ -125,6 +125,7 @@ public sealed class OpeningPresentationTests
         open.GetResult();
         ui.GetMvvm().FlushBindings();
         Assert.Equal(300, Assert.Single(view.Writes));
+        Assert.Empty(host.Errors);
     }
 
     [Theory]
@@ -210,7 +211,7 @@ public sealed class OpeningPresentationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AbortedPlaybackDropsCandidateAndKeepsPreviousWindowUsable(bool cancel)
+    public async Task OnlyRealCancellationRollsBackThePreparedWindow(bool cancel)
     {
         var host = new ManualHost();
         await using var ui = new UIContext(host, new Display(), host);
@@ -264,8 +265,22 @@ public sealed class OpeningPresentationTests
             host.Tick();
         }
 
-        if (cancel) Assert.Throws<OperationCanceledException>(() => open.GetResult());
-        else Assert.Same(error, Assert.Throws<IOException>(() => open.GetResult()));
+        if (!cancel)
+        {
+            Assert.Same(candidate, open.GetResult().View);
+            Assert.Same(error, Assert.Single(host.Errors));
+            Assert.True(candidate.IsInteractive);
+            Assert.False(bag.IsInteractive);
+            ui.GetMvvm().FlushBindings();
+            Assert.Equal(writes, candidate.Trace.Count);
+            edit(400);
+            click();
+            await ui.WhenMvvmIdleAsync();
+            Assert.Equal(300, next.Gold);
+            return;
+        }
+
+        Assert.Throws<OperationCanceledException>(() => open.GetResult());
         Assert.Same(bag, pages.Current);
         Assert.True(bag.IsInteractive);
         Assert.Equal(NodeState.Disposed, candidate.State);
