@@ -237,7 +237,13 @@ namespace StarCourt.UnityDemo.Tests
             try { await loader.LoadAsync("UI/Absent", CancellationToken.None); Assert.Fail("Expected missing resource."); }
             catch (FileNotFoundException ex) { Assert.That(ex.FileName, Is.EqualTo("UI/Absent")); }
             var exception = await Task.Run(() => Assert.Throws<InvalidOperationException>(() => _ui.Register(() => new ClipNode(), "Tests/LegacyLobby")));
-            Assert.That(_log.Errors, Does.Contain(exception));
+            Assert.That(exception.Message, Does.Contain("main thread"));
+            // The worker cannot access the UI logger either. The failed registration
+            // leaves the type free, and a duplicate on the UI thread logs the original.
+            Assert.That(_log.Errors, Is.Empty);
+            _ui.Register(() => new ClipNode(), "Tests/LegacyLobby");
+            var duplicate = Assert.Throws<InvalidOperationException>(() => _ui.Register(() => new ClipNode(), "Tests/LegacyLobby"));
+            CollectionAssert.AreEqual(new[] { duplicate }, _log.Errors);
         }
         public sealed class ClipNode : UINode
         {
