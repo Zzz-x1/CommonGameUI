@@ -44,7 +44,7 @@ Each direction in a `Pair` takes one effect or a `Group`. A single closing effec
 - To skip playback based on motion settings, use `Transitions.Select` on the window or the relevant direction of a `Pair`. The selector runs once after the window applies its asynchronous results. Returning `Transitions.None` has the same effect as passing it directly. The window can commit without waiting for visible rows needed by an animation.
 - To find an item icon, use `Transitions.Select` in the `shared` segment or look it up in the effect’s `Prepare`. Bindings, layout and visible rows are ready by then. A configured `shared` segment runs even if an endpoint is missing. If the item is gone, the selector can return `Transitions.None` to skip just the icon animation.
 
-The window has its correct draw order before the first sample, even on a cache hit. Panels use request order. Input is still protected during playback. The current window and external argument bindings have yet to switch. Failure or cancellation discards the incoming display and preserves the order of the existing pages. Clean up any animation objects your project created.
+The window has its correct draw order before the first sample, even on a cache hit. Panels use request order. Input is still protected during playback. The current window and external argument bindings have yet to switch. If the window operation is cancelled or required layout fails, the framework discards the incoming display and preserves the order of the existing pages. Clean up any animation objects your project created.
 
 ### Share a custom effect
 
@@ -54,7 +54,21 @@ Two cards in one UIContext can share a single `TransitionSystem<TState, TArgs>`.
 2. Update the display in `Process(float progress, ref TState state, in TArgs args)`. Override `Evaluate` to apply a curve. A zero duration samples only the end.
 3. A finished segment receives no more samples. Once every writer has stopped, `Cleanup` runs before the window commits. Check for partial initialization because preparation can fail.
 
-See `Demo/Godot/Scripts/CompareView.cs` and `Demo/Unity/Assets/Scripts/CompareView.cs` in the repository. Typed windows and registered nodes both support `UIFramework.Transitions.Async(play, cleanup)`. If another segment fails, the framework cancels the `context.CancellationToken` passed to `play`. Complete the task only after the player has stopped writing.
+See `Demo/Godot/Scripts/CompareView.cs` and `Demo/Unity/Assets/Scripts/CompareView.cs` in the repository. Typed windows and registered nodes both support `UIFramework.Transitions.Async(play, cleanup)`. If the window operation is cancelled, its parent exits or a participant becomes invalid, the framework signals all affected effects through `context.CancellationToken`. Complete the task only after the player has stopped writing.
+
+## What a custom transition can change
+
+Animate the position, scale or opacity of the participating Views. Create and clean up temporary effects inside those Views. For example, make a shadow a child of Tab B’s content node. A flying icon can also use an existing dedicated effects layer that leaves the window hierarchy untouched.
+
+The framework manages window parents, sibling order and visibility. It restores any temporary ordering changes it makes during playback. This version does not support custom transitions that insert temporary siblings alongside managed windows, such as a shadow beside Tab B, or that reparent, reorder, show or hide those windows.
+
+## When one effect fails
+
+If the flying icon fails while opening item details, the page can still fade in. The same rules apply to typed windows, embedded tabs and registered nodes.
+
+- If selection, creation, preparation, sampling or playback fails, the host receives the original exception. The framework skips or ends only that effect. The same applies when an effect cancels itself. Other effects keep playing with input protected.
+- Once all writers stop, the framework runs each cleanup. If a project’s `Cleanup` or `Restore` throws, it logs the error and continues with the remaining cleanup. The window can enter or exit once it meets the commit requirements.
+- On registered nodes, `TransitionStage.Failed` can describe a failed effect. The framework logs exceptions from `TransitionChanged` observers and playback continues. Await the window operation for its result.
 
 ## Registered nodes
 

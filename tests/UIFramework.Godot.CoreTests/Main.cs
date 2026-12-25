@@ -204,13 +204,16 @@ public partial class Main : Control, IUILog
         var equipment = (EquipmentView)view.Tabs.GetChild("Equipment");
         Check(equipment.GetRoot() == root.GetNode<Control>("Body/Equipment"), "Embedded display cloned");
         var materials = root.GetNode<Control>("Body/Materials");
-        Check(!materials.IsVisibleInTree(), "Unselected page visible");
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(view.Tabs.Children.Count == 1 && !materials.Visible, "Unselected page created or visible");
         equipment.GetControl<Button>("Sort").EmitSignal(BaseButton.SignalName.Pressed);
         Check(equipment.Sorts == 1, "Missing child binding");
         var button = view.GetControl<Button>("MaterialsButton");
         button.EmitSignal(BaseButton.SignalName.Pressed);
         Check(button.MouseFilter == MouseFilterEnum.Ignore, "Button was not protected");
         await view.Switch;
+        var selected = view.Tabs.GetChild("Materials");
+        Check(selected.GetRoot() == materials, "Lazy page cloned");
         Check(button.MouseFilter != MouseFilterEnum.Ignore && materials.IsVisibleInTree(), "Switch did not restore the button");
         Check(!equipment.GetRoot().IsVisibleInTree(), "Equipment still visible");
         await pages.PushAsync(item, 1001);
@@ -234,6 +237,7 @@ public partial class Main : Control, IUILog
         await pages.PopAsync();
         Check(equipment.Closes == 1, "Page close count");
         var again = await pages.PushAsync(bag);
+        Check(again.View.Tabs.GetChild("Materials") == selected && !materials.Visible, "Cached page replaced or visible");
         Check(root == again.View.GetRoot() && equipment.Opens == 2, "Cached page lifetime");
         await pages.PopAsync();
         await pages.ClearCacheAsync<InventoryView>();

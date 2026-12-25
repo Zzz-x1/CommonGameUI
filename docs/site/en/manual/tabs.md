@@ -4,7 +4,7 @@ Use it for audio/graphics in Settings or equipment/materials in Inventory. All p
 
 ## Discover pages in a typed window
 
-Put Equipment and Materials directly under Body in the prefab or scene. Keep EquipmentButton, MaterialsButton and Back outside Body. Put Sort under Equipment. The adapter borrows the existing controls. Bind an optional custom View using the exact child name.
+Put Equipment and Materials directly under Body in the prefab or scene. Keep EquipmentButton, MaterialsButton and Back outside Body. Put Sort under Materials. The adapter borrows the existing controls. Bind an optional custom View using the exact child name.
 
 ```csharp
 public sealed class InventoryView : WindowView
@@ -12,27 +12,30 @@ public sealed class InventoryView : WindowView
     protected override void OnCreate()
     {
         var tabs = BindTabs("Body", initial: "Equipment");
-        tabs.BindView<EquipmentView>("Equipment");
+        tabs.BindView<MaterialsView>("Materials");
         BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
         BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
         BindClick("Back", CloseSelfAsync);
     }
 }
 
-public sealed class EquipmentView : TabView
+public sealed class MaterialsView : TabView
 {
-    public bool SortByPower { get; private set; }
+    public bool SortByCount { get; private set; }
 
     protected override void OnCreate()
     {
-        BindClick("Sort", () => SortByPower = !SortByPower);
+        BindClick("Sort", () => SortByCount = !SortByCount);
     }
 }
 ```
 
-A missing mount, duplicate child name, unknown selection or duplicate View binding fails. The parent and its selected subtree prepare and publish together. Materials needs no script. Each View runs `OnCreate` once per instance and `OnOpen` when first prepared in each parent opening. A child can register `Prepare(load, apply)` in `OnOpen`. Switching back uses the prepared page. Repeated selection skips enter and exit. `CurrentName` stays on the committed selection while loading. `HideAsync()` clears selection. Closing the parent cancels pending work and calls `OnClose` once on every prepared page.
+Equipment needs no script. It opens with Inventory, including any nested initial selections. The native Materials child already exists, hidden with input disabled. `BindView` records a factory. Only the first request to switch to Materials creates its C# View, binds Sort and starts preparation. Idle frames and reopening Inventory from cache leave an unused page untouched.
 
-Declare `tabs.Prewarm("Materials")` during `OnCreate` to prepare the hidden page after the parent appears. All contexts on a pump process requested work first and share the remaining time. `((IUIFrameHost)ui.Host).Clock.PrewarmOverruns` counts creation steps that exhausted it. `((IUIFrameHost)ui.Host).Clock.PrewarmBudget` limits starting additional background pages per frame. With virtual lists, visible rows take priority. Buffered rows and tab prewarming share the remaining time. A zero budget pauses background work while selected pages still load. Selecting a page already warming uses the same work.
+- Each View runs `OnCreate` once per instance and `OnOpen` when first prepared in each parent opening. Register `Prepare(load, apply)` in `OnOpen` for data needed before display.
+- While loading, `CurrentName` keeps the committed selection. If the data load in `Prepare(load, apply)` fails, the old selection remains. Retrying the switch runs `OnOpen` again to load the data. Switching back reuses the prepared page. Selecting the current page again skips enter and exit. `HideAsync()` clears the selection.
+- Closing the parent cancels pending work and calls `OnClose` once on every successfully prepared page.
+- A missing mount, duplicate child name, unknown selection or duplicate View binding fails.
 
 The following example binds registered nodes explicitly.
 

@@ -113,12 +113,10 @@ public sealed class TypedSourceTests
     private sealed class Shop : WindowView
     {
         internal EmbeddedTabs Tabs = null!;
-        internal bool Warm;
         protected override void OnCreate()
         {
             Tabs = BindTabs("Body", "Home");
             Tabs.BindView<Offers>("Offers");
-            if (Warm) Tabs.Prewarm("Offers");
         }
     }
 
@@ -181,7 +179,7 @@ public sealed class TypedSourceTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task NestedTabBindsOnlyOnSuccessfulSelection(bool warm)
+    public async Task NestedTabBindsOnlyOnSuccessfulSelection(bool retry)
     {
         var host = new UIFramework.Tests.ManualHost();
         var loader = new Loader();
@@ -189,33 +187,44 @@ public sealed class TypedSourceTests
         host.Clock.PrewarmBudget = TimeSpan.FromSeconds(1);
         var panel = new PanelContainerNode();
         await panel.AttachAsync(ui.Root, "Shop");
-        var shop = new Shop { Warm = warm };
+        var shop = new Shop();
         var open = panel.OpenAsync(new Window<Shop>("Shop", () => shop));
         host.Tick();
         open.GetResult();
-        if (warm) host.Tick();
-        else
-        {
-            var data = new TaskCompletionSource<int>();
-            loader.Data = data.Task;
-            var failed = shop.Tabs.SwitchAsync("Offers");
-            host.Tick();
-            data.SetException(new IOException("offline"));
-            host.Tick();
-            Assert.Throws<IOException>(() => failed.GetResult());
-            loader.Data = Task.FromResult(5);
-        }
-        var offers = (Offers)shop.Tabs.GetChild("Offers");
-        var price = (ShopTab)offers.Details.GetChild("Price");
+        host.Tick();
+        Assert.Single(shop.Tabs.Children);
+
+        var data = new TaskCompletionSource<int>();
+        loader.Data = data.Task;
+        var select = shop.Tabs.SwitchAsync("Offers");
+        host.Tick();
+        var offers = Assert.IsType<Offers>(shop.Tabs.GetChild("Offers"));
+        var price = Assert.IsType<ShopTab>(offers.Details.GetChild("Price"));
         price.Player.Gold = 11;
         ui.GetMvvm().FlushBindings();
+        Assert.False(select.IsCompleted);
         Assert.Empty(offers.Values);
         Assert.Empty(price.Values);
         Assert.Null(offers.Edit);
         Assert.Null(price.Edit);
-        var select = shop.Tabs.SwitchAsync("Offers");
+        if (retry)
+        {
+            data.SetException(new IOException("offline"));
+            host.Tick();
+            Assert.Throws<IOException>(() => select.GetResult());
+            ui.GetMvvm().FlushBindings();
+            Assert.Empty(offers.Values);
+            Assert.Empty(price.Values);
+            Assert.Null(offers.Edit);
+            Assert.Null(price.Edit);
+            loader.Data = Task.FromResult(5);
+            select = shop.Tabs.SwitchAsync("Offers");
+        }
+        else data.SetResult(5);
         host.Tick();
         select.GetResult();
+        Assert.Same(offers, shop.Tabs.GetChild("Offers"));
+        Assert.Same(price, offers.Details.GetChild("Price"));
         Assert.Equal(5, Assert.Single(offers.Values));
         Assert.Equal(11, Assert.Single(price.Values));
         price.Edit!(9);
@@ -223,53 +232,56 @@ public sealed class TypedSourceTests
     }
 
     [Fact]
-    public async Task TwoCommandsAwaitOneCloseWhileVmReleaseWaitsForBoth()
+    public Task TwoCommandsAwaitOneCloseWhileVmReleaseWaitsForBoth()
     {
-        var host = new UIFramework.Tests.ManualHost();
-        var runtime = new MvvmRuntime(host);
-        var ui = new UIContext(host, new Loader(), host);
-        ui.ConfigureMvvm(runtime);
-        var panel = new PanelContainerNode();
-        await panel.AttachAsync(ui.Root, "Shop");
-        var vm = new PlayerVm();
-        var open = panel.OpenAsync(new Window<OfferView, OfferArgs>("Offer"), new OfferArgs(vm, vm, 1));
-        host.Tick();
-        var window = open.GetResult();
-        var view = window.View;
-        var model = view.CreateViewModel<ClosingVm>("Order");
-        var first = new Button();
-        var second = new Button();
-        view.BindCommand("Order.Close", first);
-        view.BindCommand("Order.Other", second);
-        UIOperation? close = null;
-        var release = new TaskCompletionSource();
-        var done = 0;
-        model.Action = _ =>
+        return UiPump.Run(async () =>
         {
-            // Both commands must already be running when the first close locks the page.
-            second.Click!();
-            return WaitForClose();
-        };
-        model.OtherAction = _ => WaitForClose();
-        async Task WaitForClose()
-        {
-            close ??= panel.CloseAsync(window);
-            await close;
-            done++;
-            await release.Task;
-        }
-        first.Click!();
-        host.Tick();
-        Assert.True(close!.IsCompleted);
-        close.GetResult();
-        Assert.Equal(2, done);
-        Assert.Equal(0, model.Disposals);
-        var shutdown = ui.DisposeAsync();
-        Assert.False(shutdown.IsCompleted);
-        release.SetResult();
-        await shutdown;
-        Assert.Equal(1, model.Disposals);
-        Assert.Equal(0, runtime.PendingTaskCount);
+            var host = new UIFramework.Tests.ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var ui = new UIContext(host, new Loader(), host);
+            ui.ConfigureMvvm(runtime);
+            var panel = new PanelContainerNode();
+            await panel.AttachAsync(ui.Root, "Shop");
+            var vm = new PlayerVm();
+            var open = panel.OpenAsync(new Window<OfferView, OfferArgs>("Offer"), new OfferArgs(vm, vm, 1));
+            host.Tick();
+            var window = open.GetResult();
+            var view = window.View;
+            var model = view.CreateViewModel<ClosingVm>("Order");
+            var first = new Button();
+            var second = new Button();
+            view.BindCommand("Order.Close", first);
+            view.BindCommand("Order.Other", second);
+            UIOperation? close = null;
+            var release = new TaskCompletionSource();
+            var done = 0;
+            model.Action = _ =>
+            {
+                // Both commands must already be running when the first close locks the page.
+                second.Click!();
+                return WaitForClose();
+            };
+            model.OtherAction = _ => WaitForClose();
+            async Task WaitForClose()
+            {
+                close ??= panel.CloseAsync(window);
+                await close;
+                done++;
+                await release.Task;
+            }
+            first.Click!();
+            host.Tick();
+            Assert.True(close!.IsCompleted);
+            close.GetResult();
+            Assert.Equal(2, done);
+            Assert.Equal(0, model.Disposals);
+            var shutdown = ui.DisposeAsync();
+            Assert.False(shutdown.IsCompleted);
+            release.SetResult();
+            await shutdown;
+            Assert.Equal(1, model.Disposals);
+            Assert.Equal(0, runtime.PendingTaskCount);
+        });
     }
 
     [Fact]

@@ -31,7 +31,7 @@ internal sealed partial class BindingScope : IPagePresentation
 
     internal void InitializePresentation()
     {
-        // Warm pages and their children can exist for many frames before a selection commits.
+        // Keep tab bindings hidden while the selected subtree prepares.
         Hidden = Node is TabView || Node.Parent is { } parent &&
             MvvmExtensions.Scopes.TryGetValue(parent, out var owner) && owner.Hidden;
     }

@@ -26,6 +26,7 @@ public sealed class ModalKernelTests
         internal TaskCompletionSource<bool> Saving = new();
         internal int Leaves, Inspected, Activations, Closes;
         internal bool Page;
+        internal bool? ExitReuse;
 
         protected override void OnCreate()
         {
@@ -52,6 +53,11 @@ public sealed class ModalKernelTests
         protected override void OnActivated(StateChangeContext context)
         {
             Activations++;
+        }
+
+        protected override void OnExited(LifecycleContext operation)
+        {
+            ExitReuse = operation.IsCacheReuse;
         }
 
         protected override void OnClose()
@@ -366,6 +372,65 @@ public sealed class ModalKernelTests
         Assert.All(masks.Made, mask => Assert.Equal(1, mask.Disposals));
         host.Tick();
         Assert.Equal("Later", Current.Parameters);
+    }
+
+    [Fact]
+    public async Task CachedOpeningFinishesReuseWhenItAlsoRemovesAnExpiredInvitation()
+    {
+        await using var ui = await Create();
+        var cached = Open();
+        var close = modal.CloseCurrentAsync();
+        host.Tick();
+        close.GetResult();
+        Assert.True(cached.IsCached);
+
+        using var expiry = new CancellationTokenSource();
+        var invite = modal.ShowDialogAsync(question, "Invite", expiry.Token);
+        host.Tick();
+        var covered = Current;
+        var other = modal.ShowDialogAsync(prompt, 1);
+        host.Tick();
+        var reopen = modal.OpenAsync(settings, transition: Transitions.Async(_ =>
+        {
+            expiry.Cancel();
+            return Task.CompletedTask;
+        }));
+        host.Tick();
+        Assert.Same(cached, reopen.GetResult().View);
+        Assert.Throws<OperationCanceledException>(() => invite.GetResult());
+        Assert.Equal(1, covered.Closes);
+        Assert.False(other.IsCompleted);
+        Assert.True(cached.IsInteractive);
+        var leave = modal.CloseCurrentAsync();
+        host.Tick();
+        leave.GetResult();
+        Assert.Equal(2, cached.Closes);
+        Assert.False(cached.ExitReuse);
+    }
+
+    [Fact]
+    public async Task CoveredExpiryLeavesSimultaneouslyCancelledTopToItsOwnClose()
+    {
+        await using var ui = await Create(ModalBackdropMode.PerModal);
+        var survivor = Open();
+        var backdrop = Assert.Single(masks.Made);
+        using var covered = new CancellationTokenSource();
+        using var top = new CancellationTokenSource();
+        var first = modal.ShowDialogAsync(question, "Invite", covered.Token);
+        host.Tick();
+        var last = modal.ShowDialogAsync(prompt, 1, top.Token);
+        host.Tick();
+        var topDisplay = (MemoryElement)modal.Current!.Element!;
+        covered.Cancel();
+        top.Cancel();
+        host.Tick();
+        Assert.False(topDisplay.Interactive);
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => first.GetResult());
+        Assert.Throws<OperationCanceledException>(() => last.GetResult());
+        Assert.Same(survivor, ui.InputOwner);
+        Assert.True(survivor.IsInteractive && backdrop.Interactive);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]
@@ -871,7 +936,7 @@ public sealed class ModalKernelTests
     }
 
     [Fact]
-    public async Task FailedModalPlaybackHoldsItsMaskAndBackgroundUntilCleanup()
+    public async Task OptionalModalFailureKeepsTheMaskAndWaitsForTheOtherWriter()
     {
         await using var ui = await Create();
         var native = new TaskCompletionSource<bool>();
@@ -880,17 +945,33 @@ public sealed class ModalKernelTests
             enter: Transitions.Async(_ => native.Task),
             shared: Transitions.Async(_ => throw bad)));
         host.Tick();
-        var mask = Assert.Single(masks.Made);
-        Assert.True(mask.Visible);
-        Assert.Equal(1, Assert.Single(loader.Loaded).Raises);
-        Assert.Equal(0, mask.Disposals);
-        Assert.False(request.IsCompleted || background.IsInteractive || mask.Interactive);
-        native.SetResult(true);
+        Backdrop mask;
+        try
+        {
+            mask = Assert.Single(masks.Made);
+            Assert.True(mask.Visible);
+            Assert.Equal(1, Assert.Single(loader.Loaded).Raises);
+            Assert.Equal(0, mask.Disposals);
+            Assert.False(request.IsCompleted || background.IsInteractive || mask.Interactive);
+        }
+        finally
+        {
+            native.SetResult(true);
+            host.Tick();
+        }
+        var opening = request.GetResult();
+        Assert.Same(bad, Assert.Single(host.Errors));
+        var view = opening.View;
+        Assert.True(view.IsInteractive && mask.Interactive);
+        Assert.False(background.IsInteractive);
+        var close = modal.CloseAsync(opening);
         host.Tick();
-        Assert.Same(bad, Assert.Throws<Exception>(() => request.GetResult()));
+        close.GetResult();
         Assert.True(background.IsInteractive);
         Assert.Equal(1, mask.Disposals);
-        Assert.Equal(1, Assert.Single(loader.Loaded).Disposals);
+        Assert.Equal(0, Assert.Single(loader.Loaded).Disposals);
         Assert.Null(modal.Current);
+        Assert.True(view.IsCached);
+        Assert.Same(view, Open());
     }
 }

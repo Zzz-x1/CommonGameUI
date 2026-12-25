@@ -108,15 +108,18 @@ public class WindowStackTests
     [Fact] public async Task WindowPrepareFailuresPreserveIdentityAndCommittedDisplay()
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView()); var panels = await Attach<PanelContainerNode>(ui.Root);
-        var n = await panels.OpenAsync<CounterView>(); var failure = new IOException("fade");
-        n.Transition = new FailureTransition(failure);
+        var n = await panels.OpenAsync<CounterView>();
+        var failure = new IOException("preparation");
+        n.ExitPreparation = Task.FromException(failure);
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.HideAsync(n)));
         Assert.True(n.IsVisible); Assert.Same(n, await panels.OpenAsync<CounterView>());
-        n.Transition = new InstantTransition(); await panels.HideAsync(n);
-        n.Transition = new FailureTransition(failure);
+        n.ExitPreparation = null;
+        await panels.HideAsync(n);
+        n.EnterFailure = failure;
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.ShowAsync(n)));
         Assert.False(n.IsVisible); Assert.True(panels.TryGet<CounterView>(out var retained)); Assert.Same(n, retained);
-        n.Transition = new InstantTransition(); await panels.ShowAsync(n);
+        n.EnterFailure = null;
+        await panels.ShowAsync(n);
     }
 
     [Fact] public async Task PendingWindowIsNotPublishedAndConcurrencyAndCancellationRemainObservable()

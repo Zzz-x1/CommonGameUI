@@ -40,7 +40,9 @@ Engine frame observers call `ObserveTasks`, which rethrows completed failures un
 
 When a command awaits Runtime disposal, bindings end first and its VM remains alive until the command returns. External `DisposeAsync` awaits complete release; `IsDisposed` indicates that complete phase has ended.
 
-Unity and Godot advance bindings automatically. A custom host attaches each runtime to a `MvvmFrameDriver` using `Attach(runtime)` and calls `Tick()` once at its UI frame boundary. A headless test can call `runtime.FlushBindings()` to present pending properties. Delayed conversion and display errors propagate from the frame call after the remaining bindings run.
+Asynchronous VM disposal can finish on a worker. The framework releases assets and cleans up the remaining VMs in the binding scope on the owning UI thread. The runtime processes subsequent scopes on that thread, and Core continues node cleanup there too. If the first step fails, required cleanup continues and preserves the original exception and any later errors.
+
+Unity and Godot advance bindings automatically. [Custom hosts](../integrations/custom-engine.md#deliver-asynchronous-results) construct each `MvvmRuntime` on the UI thread, attach it to a `MvvmFrameDriver` with `Attach(runtime)`, and call `Tick()` once per UI frame. Keep processing callbacks from that host and calling `Tick()` on the same thread while waiting for commands or cleanup, including during shutdown. A headless test can call `runtime.FlushBindings()` to present pending properties. Delayed conversion and display errors propagate from the frame call after the remaining bindings run.
 
 ## Context and Node
 

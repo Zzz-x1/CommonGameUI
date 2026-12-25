@@ -34,7 +34,7 @@ public sealed class MvvmFrameDriver
         {
             var runtime = _runtimes[index];
             try { runtime.ObserveTasks(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-            if (runtime.IsDisposed) _runtimes.RemoveAt(index);
+            if (runtime.CanDetach) _runtimes.RemoveAt(index);
             else index++;
         }
         if (first != null) ExceptionDispatchInfo.Capture(first).Throw();

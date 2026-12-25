@@ -66,10 +66,11 @@ namespace UIFramework.Tests.Unity
             var item = new Window<AnimatedItem>("Tests/Item", () => detail);
             var hold = new TaskCompletionSource<bool>();
             int cleanups = 0, arrivals = 0, returns = 0;
+            bool sourceLocked = false, returnedToBag = false;
             var shared = Effects.Async(context =>
             {
-                Assert.AreSame(icon, ((InventoryView)context.Source).GetRoot().Find("MaterialsButton"));
-                Assert.IsFalse(bag.View.IsInteractive);
+                sourceLocked = context.Source == bag.View && bag.View.GetRoot().Find("MaterialsButton") == icon &&
+                    !bag.View.IsInteractive;
                 arrivals++;
                 return hold.Task;
             });
@@ -77,8 +78,7 @@ namespace UIFramework.Tests.Unity
                 open: Effects.Group(enter: Native.Timeline(null, null, _ => cleanups++), shared: shared),
                 close: Effects.Group(shared: Effects.Async(context =>
                 {
-                    Assert.AreSame(icon, ((InventoryView)context.Target).GetRoot().Find("MaterialsButton"));
-                    Assert.AreSame(bag.View, context.Target);
+                    returnedToBag = context.Target == bag.View && bag.View.GetRoot().Find("MaterialsButton") == icon;
                     returns++;
                     return Task.CompletedTask;
                 })));
@@ -87,19 +87,27 @@ namespace UIFramework.Tests.Unity
             while (arrivals == 0 && !opening.IsCompleted)
                 await Task.Yield();
             if (opening.IsCompleted) opening.GetResult();
-            Assert.AreEqual(PlayState.Playing, detail.Director.state);
-            Assert.IsFalse(detail.IsInteractive);
-            detail.Director.Stop();
-            await Task.Yield();
-            await Task.Yield();
-            Assert.AreEqual(0, cleanups);
-            Assert.IsFalse(opening.IsCompleted);
-            hold.SetResult(true);
+            try
+            {
+                Assert.IsTrue(sourceLocked);
+                Assert.AreEqual(PlayState.Playing, detail.Director.state);
+                Assert.IsFalse(detail.IsInteractive);
+                detail.Director.Stop();
+                await Task.Yield();
+                await Task.Yield();
+                Assert.AreEqual(0, cleanups);
+                Assert.IsFalse(opening.IsCompleted);
+            }
+            finally
+            {
+                hold.TrySetResult(true);
+            }
             await opening;
             Assert.AreEqual(1, cleanups);
             Assert.IsTrue(detail.IsInteractive);
             await pages.PopAsync();
             Assert.AreEqual(1, returns);
+            Assert.IsTrue(returnedToBag);
             Assert.IsTrue(bag.View.IsInteractive);
 
             detail = new AnimatedItem { Clip = clip };
@@ -111,9 +119,9 @@ namespace UIFramework.Tests.Unity
             cancel.Cancel();
             await Task.Yield();
             await Task.Yield();
-            Assert.IsFalse(canceled.IsCompleted);
-            Assert.AreEqual(1, cleanups);
+            bool heldDuringCancel = !canceled.IsCompleted && cleanups == 1;
             hold.SetResult(true);
+            Assert.IsTrue(heldDuringCancel);
             try
             {
                 await canceled;
@@ -127,23 +135,38 @@ namespace UIFramework.Tests.Unity
             }
             detail = new AnimatedItem { Clip = clip };
             var original = new InvalidOperationException("Shared effect failed");
+            var cleanupFailure = new InvalidOperationException("Native cleanup failed");
+            int sharedCleanups = 0;
+            bool failed = false;
             var broken = Effects.Group(
-                enter: Native.Timeline(null, null, _ => cleanups++),
-                shared: Effects.Async(_ => Task.FromException(original)));
-            try
-            {
-                await pages.PushAsync(item, transition: broken);
-                Assert.Fail("Failed transition committed");
-            }
-            catch (InvalidOperationException error)
-            {
-                Assert.AreSame(original, error);
-                CollectionAssert.AreEqual(new[] { original }, _errors);
-                _errors.Clear();
-                Assert.AreEqual(3, cleanups);
-                Assert.IsTrue(bag.View.IsInteractive);
-                Assert.AreSame(bag.View, pages.Current);
-            }
+                enter: Native.Timeline(null, null, _ =>
+                {
+                    cleanups++;
+                    throw cleanupFailure;
+                }),
+                shared: Effects.Async(_ =>
+                {
+                    failed = true;
+                    return Task.FromException(original);
+                }, _ => sharedCleanups++));
+            var pending = pages.PushAsync(item, transition: broken);
+            while (!failed && !pending.IsCompleted)
+                await Task.Yield();
+            bool stillPlaying = _errors.Count == 1 && _errors[0] == original && !pending.IsCompleted &&
+                !detail.IsInteractive && cleanups == 2 && detail.Director && detail.Director.state == PlayState.Playing;
+            if (detail.Director) detail.Director.Stop();
+            await pending;
+            Assert.IsTrue(stillPlaying, "A shared error stopped the independent native director.");
+            CollectionAssert.AreEqual(new[] { original, cleanupFailure }, _errors);
+            _errors.Clear();
+            Assert.AreEqual(3, cleanups);
+            Assert.AreEqual(1, sharedCleanups);
+            Assert.IsFalse(detail.Director.playableGraph.IsValid());
+            Assert.AreSame(detail, pages.Current);
+            Assert.IsTrue(detail.IsInteractive);
+            await pages.PopAsync(transition: Effects.None);
+            Assert.IsTrue(bag.View.IsInteractive);
+
             var player = bag.View.GetRoot().Find("Body/Materials").gameObject.AddComponent<PlayableDirector>();
             player.playOnAwake = false;
             player.playableAsset = clip;
@@ -158,15 +181,17 @@ namespace UIFramework.Tests.Unity
             while (arrivals < 3 && !child.IsCompleted)
                 await Task.Yield();
             if (child.IsCompleted) child.GetResult();
+            bool childRestored = false;
             var pop = pages.PopAsync(transition: Effects.Async(_ =>
             {
-                Assert.IsTrue(cleanups == 4 && bag.View.Tabs.CurrentName == "Equipment", "Parent exited before child rollback");
+                childRestored = cleanups == 4 && bag.View.Tabs.CurrentName == "Equipment";
                 return Task.CompletedTask;
             }));
             await Task.Yield();
             await Task.Yield();
-            Assert.IsTrue(!pop.IsCompleted && cleanups == 3, "A pending child writer lost its page");
+            bool heldDuringPop = !pop.IsCompleted && cleanups == 3;
             hold.SetResult(true);
+            Assert.IsTrue(heldDuringPop, "A pending child writer lost its page");
             try
             {
                 await child;
@@ -177,6 +202,7 @@ namespace UIFramework.Tests.Unity
                 Assert.IsTrue(cleanups == 4, "Child cleanup did not run exactly once");
             }
             await pop;
+            Assert.IsTrue(childRestored, "Parent exited before child rollback");
         }
     }
 }

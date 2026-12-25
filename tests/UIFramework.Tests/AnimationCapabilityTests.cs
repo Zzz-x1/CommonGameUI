@@ -85,12 +85,22 @@ public class AnimationCapabilityTests
         var view = new CounterView(); var states = new List<TransitionState>(); view.TransitionChanged += states.Add;
         var recipe = new Recipe { Play = (c, token) => { c.ReportProgress(.4f); if (cancel) { ct.Cancel(); token.ThrowIfCancellationRequested(); } throw original; } };
         view.Transition = recipe; ui.Register(() => view);
-        var error = await Assert.ThrowsAnyAsync<Exception>(() => panels.OpenAsync<CounterView>(cancellationToken: ct.Token));
-        if (!cancel) Assert.Same(original, error); else Assert.IsAssignableFrom<OperationCanceledException>(error);
+        var operation = panels.OpenAsync<CounterView>(cancellationToken: ct.Token);
+        if (cancel)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+            Assert.Empty(panels.Children);
+        }
+        else
+        {
+            Assert.Same(view, await operation);
+            Assert.True(view.IsInteractive);
+            Assert.Same(original, Assert.Single(((TestHost)ui.Log).Errors));
+        }
         Assert.Equal(cancel ? TransitionStage.Canceled : TransitionStage.Failed, view.TransitionState!.Stage);
         Assert.False(view.IsTransitioning); Assert.Equal(.4f, view.TransitionProgress);
         Assert.DoesNotContain(states, s => s.Stage == TransitionStage.Completed);
-        Assert.Equal(1, recipe.Restored); Assert.Empty(panels.Children);
+        Assert.Equal(1, recipe.Restored);
     }
 
     [Theory] [InlineData(-.1f)] [InlineData(1.1f)] [InlineData(float.NaN)] [InlineData(float.PositiveInfinity)]
@@ -99,8 +109,9 @@ public class AnimationCapabilityTests
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root); var recipe = new Recipe
         { Play = (c, _) => { c.ReportProgress(progress); return Task.CompletedTask; } };
         var node = new CounterView { Transition = recipe }; ui.Register(() => node);
-        var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => panels.OpenAsync<CounterView>());
-        Assert.Contains(error, ((TestHost)ui.Log).Errors); Assert.Equal(1, recipe.Restored);
+        Assert.Same(node, await panels.OpenAsync<CounterView>());
+        Assert.IsType<ArgumentOutOfRangeException>(Assert.Single(((TestHost)ui.Log).Errors));
+        Assert.Equal(1, recipe.Restored);
         Assert.False(node.IsTransitioning); Assert.Equal(TransitionStage.Failed, node.TransitionState!.Stage);
     }
 
@@ -109,9 +120,13 @@ public class AnimationCapabilityTests
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root);
         var recipe = new Recipe { Play = (c, _) => { c.ReportProgress(.6f); c.ReportProgress(.5f); return Task.CompletedTask; } };
         ui.Register(() => new CounterView { Transition = recipe });
-        await Assert.ThrowsAsync<InvalidOperationException>(() => panels.OpenAsync<CounterView>());
+        Assert.True((await panels.OpenAsync<CounterView>()).IsInteractive);
         panels.ChildTransition = Transitions.Select(c => { c.ReportProgress(.5f); return new InstantTransition(); });
-        ui.Register<UINode>(() => new UINode()); await Assert.ThrowsAsync<InvalidOperationException>(() => panels.OpenAsync<UINode>());
+        ui.Register<UINode>(() => new UINode());
+        Assert.True((await panels.OpenAsync<UINode>()).IsInteractive);
+        var errors = ((TestHost)ui.Log).Errors;
+        Assert.Equal(2, errors.Count);
+        Assert.All(errors, error => Assert.IsType<InvalidOperationException>(error));
     }
 
     [Theory] [InlineData("preparing")] [InlineData("progress")] [InlineData("completed")] [InlineData("mutation")]
@@ -128,11 +143,19 @@ public class AnimationCapabilityTests
         };
         var recipe = new Recipe { Play = (c, _) => { c.ReportProgress(.5f); return Task.CompletedTask; } };
         stack.ChildTransition = recipe;
-        var error = await Assert.ThrowsAnyAsync<Exception>(() => stack.PushAsync<CounterView>());
-        if (where == "mutation") Assert.IsType<InvalidOperationException>(error); else Assert.Same(original, error);
-        Assert.Same(first, stack.Current); Assert.Single(stack.History); Assert.True(first.IsInteractive);
-        Assert.False(first.IsTransitioning); Assert.Equal(TransitionStage.Failed, first.TransitionState!.Stage);
-        Assert.Contains(error, ((TestHost)ui.Log).Errors);
+        var next = await stack.PushAsync<CounterView>();
+        var errors = ((TestHost)ui.Log).Errors;
+        if (where == "mutation")
+        {
+            Assert.NotEmpty(errors);
+            Assert.All(errors, error => Assert.IsType<InvalidOperationException>(error));
+        }
+        else Assert.Same(original, Assert.Single(errors));
+        Assert.Same(next, stack.Current);
+        Assert.True(next.IsInteractive);
+        Assert.Equal(TransitionStage.Completed, next.TransitionState!.Stage);
+        Assert.Equal(TransitionStage.Completed, first.TransitionState!.Stage);
+        Assert.Equal(2, recipe.Restored);
     }
 
     [Fact] public async Task FinishObserverFailureDoesNotHidePlaybackFailure()
@@ -142,17 +165,21 @@ public class AnimationCapabilityTests
         { Transition = new Recipe { Play = (_, _) => throw original } };
         view.TransitionChanged += s => { if (s.Stage == TransitionStage.Failed) throw cleanup; };
         ui.Register(() => view);
-        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
-        Assert.Contains(cleanup, UIFailure.GetSecondaryExceptions(original)); Assert.False(view.IsTransitioning);
+        Assert.Same(view, await panels.OpenAsync<CounterView>());
+        Assert.Equal(new Exception[] { original, cleanup }, ((TestHost)ui.Log).Errors);
+        Assert.False(view.IsTransitioning);
+        Assert.True(view.IsInteractive);
     }
 
-    [Fact] public async Task RestoreFailureDoesNotProduceSuccessfulCompletion()
+    [Fact] public async Task CleanupFailureEndsEffectButWindowStillOpens()
     {
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root);
         var original = new IOException("restore"); var recipe = new Recipe { RestoreFailure = original };
         var node = new CounterView { Transition = recipe }; var states = new List<TransitionState>(); node.TransitionChanged += states.Add;
         ui.Register(() => node);
-        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
+        Assert.Same(node, await panels.OpenAsync<CounterView>());
+        Assert.True(node.IsInteractive);
+        Assert.Same(original, Assert.Single(((TestHost)ui.Log).Errors));
         Assert.DoesNotContain(states, s => s.Stage == TransitionStage.Completed);
         Assert.Equal(TransitionStage.Failed, node.TransitionState!.Stage); Assert.Equal(1, recipe.Restored);
     }
@@ -172,6 +199,47 @@ public class AnimationCapabilityTests
         stack.ChildTransition = recipe; var second = await stack.PushAsync<CounterView>();
         Assert.Equal(new[] { first.Element, second.Element }, loader.Siblings.Cast<IUIElement>());
         await stack.PopAsync(playAnimation: true); Assert.Single(loader.Siblings); Assert.Same(first.Element, loader.Siblings[0]);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TemporaryTabOrderPreservesTheUnrelatedOverlay(bool cancel)
+    {
+        await using var ui = Create();
+        var tabs = await Attach<TabContainerNode>(ui.Root);
+        var siblings = new List<OrderedElement>();
+        var b = new OrderedElement(siblings);
+        var a = new OrderedElement(siblings);
+        var overlay = new OrderedElement(siblings);
+        siblings.AddRange(new[] { b, a, overlay });
+        await tabs.BindAsync("A", new UINode(), a);
+        await tabs.BindAsync("B", new UINode(), b);
+        await tabs.SwitchAsync("A", false);
+
+        using var stop = new CancellationTokenSource();
+        var failure = new IOException("enter");
+        OrderedElement[]? playing = null;
+        tabs.ChildTransition = Transitions.Async(context =>
+        {
+            if (!context.Entering) return Task.CompletedTask;
+            playing = siblings.ToArray();
+            if (!cancel) return Task.FromException(failure);
+            stop.Cancel();
+            return Task.CompletedTask;
+        });
+        var change = tabs.SwitchAsync("B", cancellationToken: stop.Token);
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        else
+        {
+            await change;
+            Assert.Same(failure, Assert.Single(((TestHost)ui.Log).Errors));
+        }
+        Assert.Equal(new[] { a, overlay, b }, playing);
+        Assert.Equal(new[] { b, a, overlay }, siblings);
+        Assert.Equal(cancel ? "A" : "B", tabs.CurrentName);
+        Assert.True(tabs.Current!.IsInteractive);
     }
 
     [Fact] public async Task InstantSwitchDoesNotCaptureOrChangeTemporaryDrawingOrder()
@@ -194,5 +262,6 @@ public class AnimationCapabilityTests
         second.AddLifecycle(new Preparation { Enter = () => first.TransitionOrder = -10 }); ui.Register(() => second, "second");
         stack.ChildTransition = new Recipe { Play = (_, _) => { Assert.Same(first.Element, loader.Siblings[^1]); return Task.CompletedTask; } };
         await stack.PushAsync<ArgumentView>("item"); Assert.Equal(-10, first.TransitionOrder);
+        Assert.Empty(host.Errors);
     }
 }

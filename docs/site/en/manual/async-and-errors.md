@@ -15,6 +15,12 @@ await ui.DisposeAsync();
 // IReadOnlyList<Exception> secondary = UIFailure.GetSecondaryExceptions(error);
 ```
 
+## Resuming on the UI thread
+
+The framework changes state and invokes lifecycle callbacks on the host's UI thread. External tasks can finish on a worker. After success, failure or cancellation, the framework uses the host to resume on the UI thread before handling the result, cleaning up or invoking the next callback.
+
+If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. For example, switch back after a background save before calling `CloseSelfAsync()`.
+
 ## Open a page and continue after it closes
 
 For example, the caller refreshes the lobby after the player closes inventory. `OpenAsync/PushAsync` waits only for opening; `WaitForCloseAsync` waits for the player or other code to end that opening:
@@ -48,9 +54,10 @@ await Task.WhenAll(closeLeft, closeRight);
 - Structural operations use FIFO within each container; different containers can run independently. Each task waits for its own animation and cleanup.
 - Requesting the active operation’s container or an ancestor from its lifecycle still fails. Initializing and awaiting child containers is allowed.
 - Cancellation before execution removes the request from execution. Active cancellation waits for restoration and cleanup. Parent disposal cancels and drains the queue.
-- Ordinary failures affect only their request. Failed restoration of presentation, input, or ordering blocks further operations; explicitly dispose the container.
-- Pre-commit failures restore old state; post-commit notification/cleanup failures retain committed state.
-- Original errors are logged and propagated. UIFailure exposes secondary cleanup errors; cancellation stays cancellation.
+- When a registered page exits, the framework cancels active and queued requests in its child containers. It waits for child animations to stop writing and clean up before playing the exit. New child requests during that interval are cancelled. Reopening a cached page preserves the last committed tab.
+- [Transition effects](transitions.md) are optional. If an effect fails or cancels itself, the framework logs the original exception. Other effects and the window operation continue.
+- If window loading, required layout or native state changes fail, the framework attempts to restore the previous state and propagates the original error. Unsafe visibility, input or order restoration blocks further affected operations and requires explicit disposal.
+- Errors in notifications or cleanup after commit preserve the committed state. Use `UIFailure` to inspect secondary cleanup errors. Operation cancellation stays cancellation.
 - Avoid Wait/Result and unobserved tasks. Frame observers read only completed results.
 - External duplicate Dispose shares its outcome. Lifecycle callbacks cannot dispose their node/ancestors.
 
