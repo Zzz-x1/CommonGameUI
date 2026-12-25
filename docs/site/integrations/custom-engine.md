@@ -70,11 +70,11 @@ gameLoop.BeforeUILayout += frames.Tick;
 
 - 实例化在 UI 线程进行，起始隐藏；借用实例不销毁父资源。
 - 输入锁保留业务按钮状态；绘制顺序和焦点能够恢复。
-- 取消、创建失败和清理传播原异常，不能遗留原生对象。
+- 加载窗口、应用必要布局或恢复原生状态失败时，传播原异常并释放原生对象。操作取消时等待播放器停写。
 - 一个实例关闭不能释放其他实例仍持有的资源。
 
 自定义动画实现 IUITransition／IUITransitionRun；遮罩实现 IUIBackdropFactory／IUIBackdrop，并观察 dismiss 返回的任务。接口见 [Core API](../api/core.md)。
 
 用真实引擎验证加载、取消、输入、焦点、动画恢复和资源释放；核心测试不替代引擎测试。
 
-Error 记录错误文本，Exception 记录原始异常及操作上下文。Unity 适配的异常入口使用 Debug.LogException；日志不替代异常传播。
+Error 记录错误文本，Exception 记录原始异常及操作上下文。Unity 适配的异常入口使用 Debug.LogException；普通操作错误仍向调用者传播。[可选转场](../manual/transitions.md)出错时，由框架记录异常并继续窗口操作。
