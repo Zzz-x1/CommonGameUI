@@ -12,6 +12,7 @@ public class WalletVm
     [FieldNotify] public int Gold { get; set; }
 }
 
+[ViewModel]
 public readonly struct PriceArgs
 {
     public readonly WalletVm Player;
@@ -39,7 +40,9 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 Top-level `partial` windows get a generated `Bind` property. Other views use `this.GetBinder()`. Use `player.AsSource()` for a fixed player or call `AsSource()` on a `new BindingSource<WalletVm>()` and set its `Value` for the first display. Generated sources keep the full model name, so `WalletVm` generates `WalletVmSource`. A window receiving a VM directly uses `this.ArgsSource().Gold`. The provider owns the VM.
 
-Plain argument structs need no attributes. Read this delivery through `Parameters` in `OnSetArgs` and `OnOpen`. Once asynchronous preparation finishes, the entering page uses `ArgsSource()` to draw the new values before layout and playback. A cached detail page switching from a shield to a sword shows the sword on the first frame. Commit skips a repeat draw for that delivery.
+Add `[ViewModel]` to a non-generic argument struct when binding it through `ArgsSource()`. The generator exposes public instance fields and readable properties as read-only snapshot members. A new window delivery updates `args.Price`. Two-way input cannot write it. A referenced class VM retains its notifications, writable properties and commands, so changes to `Player.Gold` still update the price display directly. The struct itself gets no notification or command weaving and has no `AsSource()` or `BindingSource<T>` entry point.
+
+Windows using only `Parameters` or `OnSetArgs` can keep unmarked structs. Core-only projects need no MVVM reference. Read this delivery through `Parameters` in `OnSetArgs` and `OnOpen`. Once asynchronous preparation finishes, the entering page uses `ArgsSource()` to draw the new values before layout and playback. A cached detail page switching from a shield to a sword shows the sword on the first frame. Commit skips a repeat draw for that delivery.
 
 Bindings on other pages see the new arguments only after the entire batch commits. The same rule applies to an in-place update of a visible Panel. Each successful replacement refreshes its argument bindings once, even for equal values. If the window operation fails or is cancelled, the framework restores `Parameters` and discards the prepared display. A transition effect can fail while the window still commits the new arguments. Display callbacks can run before commit. Use `OnEntered` for work that requires a successful entry. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
 
@@ -413,7 +416,7 @@ Godot uses the same declarations. Its built-in `Range.Value` target exposes a `f
 
 ### Build and registration
 
-Roslyn generates the typed C# surface and a strongly typed property provider. Cecil weaves VM access and emits the provider registration entry points. Both are build tools. Unity includes the generator as a `RoslynAnalyzer` in the MVVM UPM package. Godot and .NET projects import `build/UIFramework.Mvvm.targets` in the application and in each library declaring adapters or providers. Reference these libraries as copy-local dependencies so their registrations are available at startup and in preview.
+Roslyn generates the typed C# surface and a strongly typed property provider. Cecil weaves VM access and emits the provider registration entry points. Both are build tools. Unity includes the generator as a `RoslynAnalyzer` in the MVVM UPM package. Godot and .NET projects import `build/UIFramework.Mvvm.targets` in the application and in each library declaring VMs, marked argument structs, adapters or providers. Reference these libraries as copy-local dependencies so their registrations are available at startup and in preview. For shared arguments, see the [assembly migration steps](../api/mvvm.md#generated-binding-members).
 
 For members known only at runtime, use the engine's `BindingTargets.Property(control, member)`. A handwritten `IBindingTargetProvider` can also supply definitions to the same registry. Code bindings, the property picker and preview share the resolved definition. Each control instance owns its subscription.
 

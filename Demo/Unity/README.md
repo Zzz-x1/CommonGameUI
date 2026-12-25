@@ -98,7 +98,7 @@ Resources/UI 保存业务 Prefab；ClientRoot 用于隔离测试。ClientSceneAu
 
 默认遮罩在 UIContext 上统一配置为 0.2 秒淡入／淡出，Modal 容器自动继承；特殊容器可覆盖、禁用或恢复默认。
 
-在背包的装备详情中打开两张对比卡，左右两侧分别滑入。两张卡使用同一个 `CompareView.Slide`，在 Compare 预制体中调整 Duration Seconds（秒）和 Distance Pixels（像素）。关闭按钮只关闭自己的卡。离开装备详情时一次提交两张卡的关闭请求，等待两张都完成后继续页面返回。
+在背包的装备详情中打开两张对比卡，左右两侧分别滑入。两张卡各自通过 `this.ArgsSource()` 绑定 `[ViewModel]` 只读结构体 `CompareArgs` 中的物品和位置，显示各自的名称、攻击值和标题。两张卡使用同一个 `CompareView.Slide`，在 Compare 预制体中调整 Duration Seconds（秒）和 Distance Pixels（像素）。关闭按钮只关闭自己的卡。离开装备详情时一次提交两张卡的关闭请求，等待两张都完成后继续页面返回。
 
 容器挂载：客户端保留场景中显式配置的内容区和绘制层序。简单全区域容器可用 `await ui.Root.CreateContainerAsync<PanelContainerNode>("Windows")` 自动创建挂载；完整示例见 `docs/examples` 两端入门工程。
 

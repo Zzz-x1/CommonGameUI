@@ -14,9 +14,15 @@ using UnityEngine.UI;
 
 namespace StarCourt.UnityDemo
 {
-    public sealed class CompareArgs
+    [ViewModel]
+    public readonly struct CompareArgs
     {
-        public CompareArgs(int item, int position) { Item = item; Position = position; }
+        public CompareArgs(int item, int position)
+        {
+            Item = item;
+            Position = position;
+        }
+
         public int Item { get; }
         public int Position { get; }
     }

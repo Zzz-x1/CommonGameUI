@@ -1,4 +1,5 @@
 using UIFramework;
+using UIFramework.Mvvm;
 using UIFramework.Unity;
 using UnityEngine;
 using UnityEngine.UI;
@@ -15,14 +16,18 @@ namespace StarCourt.UnityDemo
                 var client = UnityClient.Instance;
                 var settings = this.GetRoot().GetComponent<CompareView>();
                 Transition = client.CardSlide.WithArgs(new Settings(settings.durationSeconds, settings.distancePixels));
+                var args = this.ArgsSource();
+                this.GetBinder().Apply(this, args.Item, args.Position, static (card, item, position) =>
+                {
+                    card.GetControl<Text>("Panel/Title").text = "装备对比 · " + (position + 1);
+                    card.GetControl<Text>("Panel/Text").text = ClientStore.Items[item] + "\n\n攻击 +" + (80 + item * 15);
+                });
                 BindClick("Panel/Close", () => client.Track(client.CloseComparisonAsync(Self)));
             }
 
             protected override void OnSetArgs(CompareArgs args)
             {
                 this.GetControl<RectTransform>("Panel").anchoredPosition += Vector2.right * args.Position * 370;
-                this.GetControl<Text>("Panel/Title").text = "装备对比 · " + (args.Position + 1);
-                this.GetControl<Text>("Panel/Text").text = ClientStore.Items[args.Item] + "\n\n攻击 +" + (80 + args.Item * 15);
             }
         }
 

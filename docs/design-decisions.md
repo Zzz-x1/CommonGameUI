@@ -3761,11 +3761,13 @@ private void Select(PlayerVm player)
 
 **窗口参数。** `WindowView<PlayerVm>` 的 `this.ArgsSource()` 返回 `PlayerVmSource`。在 `OnCreate` 记录路径，此时参数还未交付。无需手写 `OnSetArgs` 转发 VM。业务仍可在 `OnSetArgs` 中处理本次实际参数。直接对一个已经取出的 VM 调用 `AsSource()` 只会固定该实例。
 
-**结构体参数（已确认）。** 对 `WindowView<EquipmentArgs>` 在使用它的程序集内生成只读的 `EquipmentArgsSource` 和 `ArgsSource()` 扩展。它们的可见性为 `internal`，多个功能程序集可以共用同一参数定义，参数所在程序集无需引用 MVVM。窗口提供稳定的引用身份，参数结构体无需 `[ViewModel]` 或 `[FieldNotify]`。公开的可读实例字段与属性可直接绑定。例如 `args.ItemId` 是以窗口为所有者的只读 `PropertyRef<WindowView<EquipmentArgs>, int>`。`args.Player` 和 `args.Preview` 分别提供通向 VM 的强类型路径。两个同类型的 VM 按参数成员区分。生成的访问器直接读强类型参数，避免反射、装箱和每个字段各自的来源对象。修改调用方的局部副本不会改变窗口参数。参数本身只读，VM 内部可写属性仍可用于双向绑定。
+**来源由声明类型的程序集生成。** 类和结构体共用 `[ViewModel]`。生成器将来源和扩展放在原类型的命名空间中，沿用原类型及其外层类型的有效可见性。假设 `Contracts` 中的 `EquipmentArgs` 需要绑定，在 `Contracts` 中引用 MVVM 并启用生成器。背包和商店引用同一个公开的 `EquipmentArgsSource`，引入原命名空间即可使用 `this.ArgsSource()`。只消费这些成员时无需再次运行生成器。
+
+**结构体参数。** `[ViewModel]` 标记的结构体提供窗口参数快照。窗口持有参数，结构体本身没有独立的订阅、命令、属性通知或 `AsSource()`。仅通过 `Parameters` 和 `OnSetArgs` 读取的参数可省略标记，继续使用纯 Core。公开的可读实例字段与属性可直接绑定。例如 `args.ItemId` 是以窗口为所有者的只读 `PropertyRef<WindowView<EquipmentArgs>, int>`。`args.Player` 和 `args.Preview` 分别提供通向 VM 的强类型路径。两个同类型的 VM 按参数成员区分。生成的访问器直接读强类型参数，避免反射、装箱和每个字段各自的来源对象。修改调用方的局部副本不会改变窗口参数。参数本身只读，VM 内部可写属性仍可用于双向绑定。
 
 **整组参数共用一次通知（已确认）。** 每次带参请求成功提交后，仅标记该窗口依赖参数的所有绑定，重复引用多个参数的同一绑定只入队一次。即使只换了一个字段，其他依赖参数的绑定也会重读。沿用现有刷新队列，禁止生成逐字段差异比较、字段通知、专用订阅系统或 `ArgumentChanges` 缓冲。刷新时按引用身份重接实际变化的 VM 路径。普通 VM 属性变化继续使用实例与成员编号精确定位，固定来源和独立的 `BindingSource<TVm>` 不受窗口换参影响。
 
-**窗口更新边界。** 窗口只公开一个参数属性 `Parameters`。已提交快照留在 Core 内部，`ArgsSource()` 通过 MVVM 的强类型选择器读取其中的结构体成员。跨程序集调用时，生成器也从泛型约束识别窗口类型。命令由嵌套 VM 提供，结构体自身仅提供数据。 [SetArgs 与 FinishArgs](../src/UIFramework.Core/WindowView.cs#L373) 在回调前写入待处理的 `Parameters`，失败时恢复上一次参数。带动画入场时，只有进入页、实际选中的内嵌页及其行绑定在首帧前读取本次候选值，提交时跳过同一次交付的重复刷新。普通 VM 变化仍按成员通知。窗口外的绑定和可见单实例 Panel 的原位更新仍读上一次成功交付的参数。成功提交后先让所有路径看到同一份新参数，再按时机运行处理函数，包括即时绑定。失败、取消和过期的请求均不发布新参数或触发换参刷新。框架无法撤销业务对 VM 的直接修改。
+**窗口更新边界。** 窗口只公开一个参数属性 `Parameters`。已提交快照留在 Core 内部，`ArgsSource()` 通过 MVVM 的强类型选择器读取其中的结构体成员。命令由嵌套 VM 提供。[SetArgs 与 FinishArgs](../src/UIFramework.Core/WindowView.cs#L402) 在回调前写入待处理的 `Parameters`，失败时恢复上一次参数。带动画入场时，只有进入页、实际选中的内嵌页及其行绑定在首帧前读取本次候选值，提交时跳过同一次交付的重复刷新。普通 VM 变化仍按成员通知。窗口外的绑定和可见单实例 Panel 的原位更新仍读上一次成功交付的参数。成功提交后先让所有路径看到同一份新参数，再按时机运行处理函数，包括即时绑定。失败、取消和过期的请求均不发布新参数或触发换参刷新。框架无法撤销业务对 VM 的直接修改。
 
 #### 公开 API · 单向绑定（阶段 6 接入现有刷新队列）
 
@@ -3796,6 +3798,7 @@ public class PlayerVm
 ```
 
 ```csharp
+[ViewModel]
 public readonly struct EquipmentArgs
 {
     public PlayerVm Player { get; }
@@ -3995,7 +3998,7 @@ Bind.TwoWay(
 
 #### IL Weaver 与属性通知
 
-**可写属性的变更通知由 IL Weaver 在编译后织入。** 开发者使用 `[ViewModel]` 标记普通 C# 类，用 `[FieldNotify]` 声明通知属性。计算属性的依赖仍全部显式声明。
+**可写属性的变更通知由 IL Weaver 在编译后织入。** 开发者使用 `[ViewModel]` 标记普通 C# 类，用 `[FieldNotify]` 声明通知属性。计算属性的依赖仍全部显式声明。Weaver 跳过标记了同一特性的结构体。
 
 ```csharp
 [FieldNotify]

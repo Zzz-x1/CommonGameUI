@@ -19,6 +19,10 @@ public partial class DemoApp
         var left = first.View;
         var right = second.View;
         pass(left.GetRoot().GetIndex() < right.GetRoot().GetIndex(), "comparison cards follow acceptance order");
+        pass(left.GetControl<Label>("Card/Info").Text.StartsWith(Catalog.Item("eq0").Name) &&
+            right.GetControl<Label>("Card/Info").Text.StartsWith(Catalog.Item("eq1").Name) &&
+            left.GetControl<Control>("Card").AnchorLeft < right.GetControl<Control>("Card").AnchorLeft,
+            "each comparison binds its own item and position");
         await Floating.HideAsync(first);
         pass(!left.IsVisible && right.IsInteractive, "hide only one comparison");
         await Floating.ShowAsync(first);

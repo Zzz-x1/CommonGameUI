@@ -85,6 +85,10 @@ namespace StarCourt.UnityDemo.Tests
             var right = await second;
             var a = left.View;
             var b = right.View;
+            Assert.That(a.GetControl<Text>("Panel/Title").text, Is.EqualTo("装备对比 · 1"));
+            Assert.That(b.GetControl<Text>("Panel/Title").text, Is.EqualTo("装备对比 · 2"));
+            Assert.That(a.GetControl<Text>("Panel/Text").text, Is.EqualTo(ClientStore.Items[0] + "\n\n攻击 +80"));
+            Assert.That(b.GetControl<Text>("Panel/Text").text, Is.EqualTo(ClientStore.Items[1] + "\n\n攻击 +95"));
             var offset = b.GetControl<RectTransform>("Panel").anchoredPosition -
                 a.GetControl<RectTransform>("Panel").anchoredPosition;
             Assert.That(offset.x, Is.EqualTo(370).Within(.01f));
