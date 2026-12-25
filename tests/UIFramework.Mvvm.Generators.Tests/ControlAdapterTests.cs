@@ -46,11 +46,17 @@ public class ControlAdapterTests
     private static readonly MetadataReference[] Framework = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
         .Split(Path.PathSeparator).Append(typeof(ControlAdapterAttribute).Assembly.Location).Distinct()
         .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray();
-    internal static (Compilation Output, Diagnostic[] Errors) Generate(string name, string[] sources, params MetadataReference[] dependencies)
+    internal static CSharpCompilation Compile(string name, string[] sources, params MetadataReference[] dependencies)
     {
         var options = new CSharpParseOptions(LanguageVersion.CSharp9);
-        var compilation = CSharpCompilation.Create(name, sources.Select(s => CSharpSyntaxTree.ParseText(s, options)),
+        return CSharpCompilation.Create(name, sources.Select(s => CSharpSyntaxTree.ParseText(s, options)),
             Framework.Concat(dependencies), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    internal static (Compilation Output, Diagnostic[] Errors) Generate(string name, string[] sources, params MetadataReference[] dependencies)
+    {
+        var compilation = Compile(name, sources, dependencies);
+        var options = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
         var driver = CSharpGeneratorDriver.Create(new[] { new ControlAdapterGenerator().AsSourceGenerator() }, parseOptions: options);
         driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
         return (output, diagnostics.Concat(output.GetDiagnostics()).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray());

@@ -32,6 +32,7 @@ public sealed class BindingSourceTests
         using UIFramework.Mvvm;
         namespace Screens
         {
+            [ViewModel]
             public readonly struct EquipmentArgs
             {
                 public readonly PlayerVM Player;

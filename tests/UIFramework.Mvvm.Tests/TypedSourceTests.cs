@@ -2,6 +2,7 @@ using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
 
+[ViewModel]
 public readonly record struct OfferArgs(PlayerVm Player, PlayerVm Preview, int ItemId);
 
 public sealed class OfferView : WindowView<OfferArgs>
