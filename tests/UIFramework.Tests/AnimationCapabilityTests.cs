@@ -202,6 +202,46 @@ public class AnimationCapabilityTests
         Assert.Empty(host.Errors);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TemporaryTabOrderPreservesTheUnrelatedOverlay(bool cancel)
+    {
+        await using var ui = Create();
+        var tabs = await Attach<TabContainerNode>(ui.Root);
+        var siblings = new List<OrderedElement>();
+        var b = new OrderedElement(siblings);
+        var a = new OrderedElement(siblings);
+        var overlay = new OrderedElement(siblings);
+        siblings.AddRange(new[] { b, a, overlay });
+        await tabs.BindAsync("A", new UINode(), a);
+        await tabs.BindAsync("B", new UINode(), b);
+        await tabs.SwitchAsync("A", false);
+
+        using var stop = new CancellationTokenSource();
+        var failure = new IOException("enter");
+        OrderedElement[]? playing = null;
+        tabs.ChildTransition = Transitions.Async(context =>
+        {
+            if (!context.Entering) return Task.CompletedTask;
+            playing = siblings.ToArray();
+            if (!cancel) return Task.FromException(failure);
+            stop.Cancel();
+            return Task.CompletedTask;
+        });
+        var change = tabs.SwitchAsync("B", cancellationToken: stop.Token);
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        else
+        {
+            await change;
+            Assert.Same(failure, Assert.Single(((TestHost)ui.Log).Errors));
+        }
+        Assert.Equal(new[] { a, overlay, b }, playing);
+        Assert.Equal(new[] { b, a, overlay }, siblings);
+        Assert.Equal(cancel ? "A" : "B", tabs.CurrentName);
+        Assert.True(tabs.Current!.IsInteractive);
+    }
+
     [Fact] public async Task InstantSwitchDoesNotCaptureOrChangeTemporaryDrawingOrder()
     {
         var host = new TestHost(); await using var ui = new UIContext(host, host, host);

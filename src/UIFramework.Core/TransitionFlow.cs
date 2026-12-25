@@ -1,5 +1,3 @@
-using System.Runtime.ExceptionServices;
-
 namespace UIFramework;
 
 internal static class TransitionFlow
@@ -105,25 +103,24 @@ internal static class TransitionFlow
         var incoming = enter == null ? null : new Segment(new TransitionContext(enter, true, direction));
         var sourceOrder = exit?.Node.TransitionOrder ?? 0;
         var targetOrder = enter?.Node.TransitionOrder ?? 0;
-        var orders = new List<(IUIElement Element, object Order)>();
+        IUIElement? raised = null;
+        object? order = null;
         void Restore(Exception? primary)
         {
             outgoing?.Cleanup();
             incoming?.Cleanup();
-            Exception? failure = primary;
-            foreach (var order in orders)
+            // Restoring an unmoved sibling by its old index could reorder an overlay.
+            var element = raised;
+            if (element == null) return;
+            raised = null;
+            try { element.RestoreOrder(order!); }
+            catch (Exception error)
             {
-                try { order.Element.RestoreOrder(order.Order); }
-                catch (Exception error)
-                {
-                    container.BlockOperations(primary ?? error);
-                    container.Context.Report(error, "Restore transition order");
-                    if (failure == null) failure = error;
-                    else if (!ReferenceEquals(error, failure)) UIFailure.AddSecondary(failure, error);
-                }
+                container.BlockOperations(primary ?? error);
+                container.Context.Report(error, "Restore transition order");
+                if (primary == null) throw;
+                if (!ReferenceEquals(error, primary)) UIFailure.AddSecondary(primary, error);
             }
-            orders.Clear();
-            if (primary == null && failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
         var stage = TransitionStage.Completed;
@@ -154,20 +151,20 @@ internal static class TransitionFlow
                 return;
             }
 
-            if (exit?.Node.Element is { } source) orders.Add((source, source.CaptureOrder()));
-            if (enter?.Node.Element is { } target) orders.Add((target, target.CaptureOrder()));
             outgoing?.Create();
             token.ThrowIfCancellationRequested();
             incoming?.Create();
             token.ThrowIfCancellationRequested();
             incoming?.Node.StageVisibility(true);
-            if (exit != null && enter != null && sourceOrder != targetOrder)
+            bool raiseSource = exit != null && enter != null && sourceOrder != targetOrder
+                ? sourceOrder > targetOrder
+                : direction == TransitionDirection.Backward;
+            if ((raiseSource ? exit : enter)?.Node.Element is { } element)
             {
-                if (sourceOrder > targetOrder) exit.Node.Element?.BringToFront();
-                else enter.Node.Element?.BringToFront();
+                order = element.CaptureOrder();
+                raised = element;
+                element.BringToFront();
             }
-            else if (direction == TransitionDirection.Backward) exit?.Node.Element?.BringToFront();
-            else enter?.Node.Element?.BringToFront();
 
             token.ThrowIfCancellationRequested();
             outgoing?.Start();
