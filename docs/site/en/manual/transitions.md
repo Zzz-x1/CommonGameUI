@@ -56,6 +56,12 @@ Two cards in one UIContext can share a single `TransitionSystem<TState, TArgs>`.
 
 See `Demo/Godot/Scripts/CompareView.cs` and `Demo/Unity/Assets/Scripts/CompareView.cs` in the repository. Typed windows and registered nodes both support `UIFramework.Transitions.Async(play, cleanup)`. If the window operation is cancelled, its parent exits or a participant becomes invalid, the framework signals all affected effects through `context.CancellationToken`. Complete the task only after the player has stopped writing.
 
+## What a custom transition can change
+
+Animate the position, scale or opacity of the participating Views. Create and clean up temporary effects inside those Views. For example, make a shadow a child of Tab B’s content node. A flying icon can also use an existing dedicated effects layer that leaves the window hierarchy untouched.
+
+The framework manages window parents, sibling order and visibility. It restores any temporary ordering changes it makes during playback. This version does not support custom transitions that insert temporary siblings alongside managed windows, such as a shadow beside Tab B, or that reparent, reorder, show or hide those windows.
+
 ## When one effect fails
 
 If the flying icon fails while opening item details, the page can still fade in. The same rules apply to typed windows, embedded tabs and registered nodes.
