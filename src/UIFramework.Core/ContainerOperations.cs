@@ -106,13 +106,15 @@ internal sealed class ContainerOperations(ContainerNode owner)
     // below departing pages and reject new child work until this request releases.
     internal async Task StopChildrenAsync(UINode page, IReadOnlyList<PresentationSession>? removed = null)
     {
-        var request = _active!;
+        // Custom containers may use the protected presentation helper without
+        // a queued navigation request. They own their operation lifetime.
+        if (_active is not { } request) return;
         request.Leaving = page;
         request.Removed = removed;
-        List<ContainerOperations>? busy = null;
+        List<ContainerOperations>? queues = null;
         void Collect(UINode node)
         {
-            if (node is ContainerNode { Queue: { IsBusy: true } queue })
+            if (node is ContainerNode { Queue: { } queue } && (queue.IsBusy || queue._failure != null))
             {
                 if (queue._active is { } child)
                 {
@@ -120,7 +122,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
                         throw new InvalidOperationException("Circular dependency while waiting for a child operation.");
                     request.Dependencies.Add(child);
                 }
-                (busy ??= new()).Add(queue);
+                (queues ??= new()).Add(queue);
             }
             for (int i = 0; i < node.ChildrenCore.Count; i++)
                 Collect(node.ChildrenCore[i]);
@@ -130,11 +132,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
         else
             for (int i = 0; i < removed.Count; i++)
                 Collect(removed[i].Node);
-        if (busy == null) return;
+        if (queues == null) return;
 
         // A writer may be awaiting another queue. Release pending callers and
         // signal all writers before waiting for any one of them to finish.
-        foreach (var queue in busy)
+        foreach (var queue in queues)
         {
             while (queue._pending.Count != 0)
             {
@@ -145,9 +147,9 @@ internal sealed class ContainerOperations(ContainerNode owner)
             try { queue._active?.Cancellation.Cancel(); }
             catch (Exception error) { owner.Context.Report(error, "Stop child operation"); }
         }
-        foreach (var queue in busy)
+        foreach (var queue in queues)
             await queue.WhenIdle;
-        foreach (var queue in busy)
+        foreach (var queue in queues)
             if (queue._failure != null) ExceptionDispatchInfo.Capture(queue._failure).Throw();
     }
 

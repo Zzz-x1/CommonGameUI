@@ -203,6 +203,58 @@ public class TransitionBackdropTests
         Assert.True(a.Current!.IsInteractive);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ParticipantLossWhileDrainingChildrenCancelsTheClose(bool hidden)
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        ui.Register(() => new ArgumentView(), "Lobby");
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var stack = await Attach<StackContainerNode>(ui.Root);
+        var lobby = await stack.PushAsync<ArgumentView>("home");
+        var shop = hidden ? await panels.OpenAsync<CounterView>() : await stack.PushAsync<CounterView>();
+        if (hidden) await panels.HideAsync(shop);
+        var tabs = await Attach<TabContainerNode>(shop);
+        var release = new TaskCompletionSource<bool>();
+        await tabs.BindAsync("Details", new CounterView { Transition = Transitions.Async(_ => release.Task) });
+        var change = tabs.SwitchAsync("Details");
+        var closing = hidden ? panels.CloseAsync(shop) : stack.PopToAsync(lobby);
+        var disposal = hidden ? shop.DisposeAsync() : lobby.DisposeAsync();
+        release.SetResult(true);
+        await disposal;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing);
+        Assert.False(shop.IsCached);
+        if (hidden) Assert.NotSame(shop, await panels.OpenAsync<CounterView>());
+        else Assert.Same(shop, stack.Current);
+    }
+
+    [Fact]
+    public async Task UnsafeChildRestorationAlsoPreventsCachingOnRetry()
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<CounterView>();
+        var tabs = await Attach<TabContainerNode>(shop);
+        var release = new TaskCompletionSource<bool>();
+        var failure = new IOException("child order");
+        var target = new CounterView { Transition = Transitions.Async(_ => release.Task) };
+        await tabs.BindAsync("Details", target, new MemoryElement { RestoreOrderFailure = failure });
+        var change = tabs.SwitchAsync("Details");
+        var closing = panels.CloseAsync(shop);
+        release.SetResult(true);
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        Assert.Contains(failure, UIFailure.GetSecondaryExceptions(canceled));
+        var first = await Record.ExceptionAsync(() => closing);
+        var retry = await Record.ExceptionAsync(() => panels.CloseAsync(shop));
+        Assert.False(shop.IsCached);
+        Assert.Same(failure, first);
+        Assert.Same(failure, retry);
+    }
+
     [Fact] public async Task ContextDefaultIsInheritedAndCanBeOverriddenDisabledAndRestored()
     {
         await using var ui = Create(); var global = new Factory(); var local = new Factory();

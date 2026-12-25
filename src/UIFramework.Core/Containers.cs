@@ -384,7 +384,9 @@ public partial class PanelContainerNode : ContainerNode
             var record = RequireWindow(node);
             if (!record.Shown)
             {
+                var lifetime = node.Lifetime;
                 await Queue!.StopChildrenAsync(node);
+                lifetime.ThrowIfCancellationRequested();
                 ct.ThrowIfCancellationRequested();
                 RemoveWindow(node);
                 await ReleaseClosedAsync(node);
@@ -470,7 +472,8 @@ public partial class StackContainerNode : ContainerNode
         var removed = _history.Skip(targetIndex + 1).Reverse().ToArray();
         var exit = Describe(current, LifecycleReason.Close, current, previous);
         var enter = previous == null ? null : Describe(previous, LifecycleReason.Return, current, previous);
-        using var participants = CancellationTokenSource.CreateLinkedTokenSource(removed.Select(entry => entry.Node.Lifetime).Append(ct).ToArray());
+        using var participants = CancellationTokenSource.CreateLinkedTokenSource(
+            removed.Select(entry => entry.Node.Lifetime).Append(previous?.Lifetime ?? default).Append(ct).ToArray());
         await Queue!.StopChildrenAsync(current, removed);
         participants.Token.ThrowIfCancellationRequested();
         await PrepareChangeAsync(exit, enter, participants.Token, playAnimation, TransitionDirection.Backward);

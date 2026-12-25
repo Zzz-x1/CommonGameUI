@@ -116,7 +116,7 @@ internal static class TransitionFlow
             try { element.RestoreOrder(order!); }
             catch (Exception error)
             {
-                container.BlockOperations(primary ?? error);
+                container.BlockOperations(error);
                 container.Context.Report(error, "Restore transition order");
                 if (primary == null) throw;
                 if (!ReferenceEquals(error, primary)) UIFailure.AddSecondary(primary, error);
