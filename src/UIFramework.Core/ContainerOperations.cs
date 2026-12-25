@@ -41,7 +41,7 @@ internal class PresentationSession(ContainerNode container, UINode node)
 /// <summary>A container's serial lane. Only UIKernel advances it.</summary>
 internal sealed class ContainerOperations(ContainerNode owner)
 {
-    internal enum Intent { Other, Close, CloseTo }
+    internal enum Intent { Other, Close, CloseTo, Back }
 
     internal abstract class Request(string operation, CancellationToken token, PresentationSession? target, bool allowCached, Intent intent)
     {
@@ -111,7 +111,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     private CancellationTokenSource? _execution;
     private TaskCompletionSource<bool>? _resume, _commit, _notify, _idle;
     private Exception? _failure, _error;
-    private bool _stopping, _restart, _validated, _finished, _advancing, _pendingCancellation;
+    private bool _stopping, _restart, _validated, _published, _finished, _advancing, _pendingCancellation;
     internal bool Scheduled;
     internal long Order { get; private set; }
     internal ContainerNode Owner => owner;
@@ -206,7 +206,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
                 catch (Exception error)
                 {
                     Reject(request, error);
-                    _pending.RemoveAt(i--);
+                    _pending.RemoveAt(i);
+                    CancelReturns(i--);
                 }
             }
             if (_finished) Finish();
@@ -233,15 +234,29 @@ internal sealed class ContainerOperations(ContainerNode owner)
                 {
                     var request = _pending[i];
                     if (!request.Token.IsCancellationRequested) continue;
-                    if (i + 1 < _pending.Count) _pending[i + 1].Predecessor = request.Predecessor;
                     Settle(request, new OperationCanceledException(request.Token));
                     _pending.RemoveAt(i);
+                    CancelReturns(i);
                 }
             }
             if (_finished) Finish();
             RetireIfIdle();
         }
         finally { _advancing = false; }
+    }
+
+    // A targetless return depends on its predecessor's structural outcome.
+    // A targeted request or new open starts a separate chain.
+    private void CancelReturns(int index)
+    {
+        while (index < _pending.Count && _pending[index].Kind == Intent.Back)
+        {
+            var request = _pending[index];
+            _pending.RemoveAt(index);
+            Settle(request, new OperationCanceledException(request.Token));
+        }
+        if (index < _pending.Count)
+            _pending[index].Predecessor = index == 0 ? _active : _pending[index - 1];
     }
 
     private void JoinCloses()
@@ -375,6 +390,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
 
     internal Task ReadyToNotify()
     {
+        _published = true;
         if (_stopping) return Task.CompletedTask;
         _notify = new TaskCompletionSource<bool>();
         if (!_advancing) Wake();
@@ -439,6 +455,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
             _pending.InsertRange(0, _members);
         else
         {
+            if (!_published && (_error != null || _members.Count == 0)) CancelReturns(0);
             foreach (var request in _members)
                 Settle(request, _error);
         }
@@ -446,7 +463,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         _execution?.Dispose();
         _execution = null;
         _error = null;
-        _finished = _restart = _validated = false;
+        _finished = _restart = _validated = _published = false;
         if (_pending.Count != 0) Wake();
         RetireIfIdle();
     }

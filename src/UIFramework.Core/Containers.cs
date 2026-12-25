@@ -177,6 +177,12 @@ public abstract partial class ContainerNode : UINode
 
     protected Task<T> OperateAsync<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken token, Action? beforeLock = null, bool allowCached = false) =>
         Operations.Enqueue(operation, ct => ExecuteOperationAsync(operation, action, ct, beforeLock, allowCached), token, allowCached);
+    private protected Task OperateBackAsync(string operation, Func<CancellationToken, Task<bool>> action, CancellationToken token)
+    {
+        return Operations.Enqueue(operation, ct => ExecuteOperationAsync(operation, action, ct, null, false),
+            token, false, intent: ContainerOperations.Intent.Back);
+    }
+
     private async Task<T> ExecuteOperationAsync<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken token, Action? beforeLock, bool allowCached)
     {
         T result = default!;
@@ -444,7 +450,7 @@ public partial class StackContainerNode : ContainerNode
             return (T)node.Owner;
         }, cancellationToken);
 
-    public Task PopAsync(bool playAnimation, CancellationToken cancellationToken = default) => OperateAsync("Pop", async ct =>
+    public Task PopAsync(bool playAnimation, CancellationToken cancellationToken = default) => OperateBackAsync("Pop", async ct =>
     {
         if (CurrentNode == null) return true;
         await ReturnCoreAsync(_history.Count - 2, playAnimation, ct);
@@ -840,7 +846,7 @@ public partial class ModalContainerNode : ContainerNode
 
     /// <summary>Close and dispose the top modal, restoring the preceding modal if present.</summary>
     public Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken = default) =>
-        OperateAsync("CloseModal", async ct =>
+        OperateBackAsync("CloseModal", async ct =>
         {
             if (CurrentNode == null) throw new InvalidOperationException("Cannot close an empty modal container.");
             await CloseRangeAsync(_modals.Count - 1, LifecycleReason.Close, playAnimation, ct);

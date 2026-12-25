@@ -65,6 +65,32 @@ public sealed class RegisteredSchedulingTests
     private readonly ManualHost host = new();
     private readonly TestHost resources = new();
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedPushCancelsOnlyDependentReturns(bool cancel)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var pages = new StackContainerNode();
+        await pages.AttachAsync(ui.Root, "Pages");
+        ui.Register(() => new Page());
+        var opening = pages.PushAsync<Page>();
+        host.Tick();
+        var page = await opening;
+        var next = pages.PushAsync<CounterView>(cancellationToken: new CancellationToken(cancel));
+        var first = pages.PopAsync(false);
+        var second = pages.PopAsync(false);
+        var target = pages.PopToAsync(page);
+        host.Tick();
+        host.Tick();
+        if (cancel) Assert.True(next.IsCanceled);
+        else Assert.IsType<KeyNotFoundException>(next.Exception!.InnerException);
+        Assert.True(first.IsCanceled && second.IsCanceled);
+        Assert.True(target.IsCompletedSuccessfully);
+        Assert.Same(page, pages.Current);
+        Assert.True(page.IsInteractive);
+    }
+
     [Fact]
     public async Task DuplicateBindWhileInitializingLeavesOnlyTheFirstChild()
     {
