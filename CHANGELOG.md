@@ -1,5 +1,38 @@
 # Changelog
 
+## [v0.1.0-beta.3](https://github.com/Zzz-x1/CommonGameUI/compare/v0.1.0-beta.2...v0.1.0-beta.3)
+
+### 窗口与交互 / Windows and input
+
+- 用 `Window<TView, TArgs>` 声明窗口，通过 `OnSetArgs` 接收参数。入场前刷新绑定并准备布局。内嵌 Tab 可按需创建独立 View。
+- 窗口操作由宿主逐帧调度。多个请求可共用退出动画，提交前各自取消。最后一个请求取消时恢复窗口。
+- `InputGroup` 让按钮、Escape 和背景点击共用输入保护。隐藏容器可关闭已有弹窗，无需抢占当前弹窗的输入。
+- Declare windows with typed arguments. Bindings and layout are prepared before entry playback. Embedded tabs support lazy Views.
+- The frame host schedules window requests. Callers can share one exit animation and cancel independently up to the commit check. Canceling all close requests restores the window.
+- Use one `InputGroup` for clicks and dismiss actions. Hidden modal containers can close existing dialogs while the active dialog keeps input.
+
+### 转场与绑定 / Transitions and binding
+
+- `TransitionSystem<TState, TArgs>` 管理播放状态并接收类型化参数。`PopToAsync` 返回时，中间页被外部销毁不会重启动画。
+- 在 VM 类或参数结构体上声明 `[ViewModel]`，由类型所在程序集生成绑定源。支持 `ArgsSource()`、双向绑定和两端的虚拟化 `ListView`。
+- Transition systems own playback state and accept typed arguments. Losing an intermediate page during `PopToAsync` preserves the running transition to the original destination.
+- The assembly that declares a `[ViewModel]` class or argument struct generates its binding source. Use `ArgsSource()`, two-way bindings and virtualized lists in Unity and Godot.
+
+### 迁移 / Migration
+
+| beta.2 | beta.3 |
+| --- | --- |
+| `SwitchAsync<T>()` | `SwitchAsync(name)` |
+| `ui.RegisterViewModelFactory(factory)` | `ui.GetMvvm().RegisterFactory(factory)` |
+| `ChildTransition` | `DefaultTransition` |
+| `new InstantTransition()` | `Transitions.None` |
+| `CurrentTransitionPhase`, `TransitionProgress` | `IsTransitioning`, `TransitionState` |
+| `UIFramework.Unity.Transitions.Select`, `UIFramework.Godot.Transitions.Select` | `UIFramework.Transitions.Select` |
+
+类型化窗口也继承全局默认转场。显式传入 `Transitions.None` 可禁用动画。请同步升级 Runtime、Weaver 和生成器。已知问题见[发布说明](RELEASE-NOTES.md)。
+
+Typed windows now inherit the global default transition. Pass `Transitions.None` to opt out. Upgrade the runtime, Weaver and generator together. See the [release notes](RELEASE-NOTES.md) for known issues.
+
 ## [v0.1.0-beta.2](https://github.com/Zzz-x1/CommonGameUI/compare/v0.1.0-beta.1...v0.1.0-beta.2)
 
 ### 新增 / Added
