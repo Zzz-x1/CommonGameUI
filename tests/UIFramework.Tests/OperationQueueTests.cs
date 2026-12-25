@@ -49,7 +49,7 @@ public sealed class OperationQueueTests
     [Fact] public Task QueueContinuesAfterOrdinaryFailureAndOtherContainerIsIndependent() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var gate = new Gate { Failure = new IOException("animation") }; int creates = 0;
-        ui.Register(() => new CounterView { Transition = ++creates == 1 ? gate : new InstantTransition() });
+        ui.Register(() => new CounterView { Transition = ++creates == 1 ? gate : Transitions.None });
         var a = await Attach<PanelContainerNode>(ui.Root); var b = await Attach<PanelContainerNode>(ui.Root);
         var failed = a.OpenAsync<CounterView>(); var next = a.OpenAsync<CounterView>();
         Assert.False(next.IsCompleted); Assert.NotNull(await b.OpenAsync<CounterView>());
@@ -92,7 +92,7 @@ public sealed class OperationQueueTests
         var a = panels.CloseAsync(node); var b = panels.CloseAsync(node); gate.Finish.SetResult(true);
         Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => a));
         Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => b)); Assert.True(node.IsActive);
-        node.Transition = new InstantTransition(); await panels.CloseAsync(node);
+        node.Transition = Transitions.None; await panels.CloseAsync(node);
     });
 
     [Fact] public Task QueuedOldTargetsCannotChangeCachedReopening() => FrameTest.Run(async () =>
@@ -121,11 +121,11 @@ public sealed class OperationQueueTests
         Assert.Equal(1, item.Entered); Assert.Equal(1, item.Exited);
     });
 
-    [Fact] public Task QueuedTypedTabSwitchResolvesAfterBindCompletes() => FrameTest.Run(async () =>
+    [Fact] public Task QueuedNamedTabSwitchResolvesAfterBindCompletes() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var tabs = await Attach<TabContainerNode>(ui.Root); var gate = new TaskCompletionSource<bool>();
         var item = new CallbackView { Initialize = () => gate.Task };
-        var bind = tabs.BindAsync("A", item); var select = tabs.SwitchAsync<CallbackView>();
+        var bind = tabs.BindAsync("A", item); var select = tabs.SwitchAsync("A");
         Assert.False(select.IsCompleted); gate.SetResult(true); await Task.WhenAll(bind, select); Assert.Same(item, tabs.Current);
     });
 

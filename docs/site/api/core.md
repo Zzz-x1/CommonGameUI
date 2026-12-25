@@ -4,7 +4,7 @@
 
 ## UIContext
 
-Root 为结构根；Register 同步且同类型重复注册报错。resource 为 null 表示无资源节点；属性资源由生成器传入，手写注册必须明确提供路径。DefaultTransition 初始 Instant，不能设 null。Dispose 重复调用共享结果。
+Root 为结构根；Register 同步且同类型重复注册报错。resource 为 null 表示无资源节点；属性资源由生成器传入，手写注册必须明确提供路径。`DefaultTransition` 初值是 `Transitions.None`，不能设 null。Dispose 重复调用共享结果。
 
 ```csharp
 UIContext(IUIHost host, IUIResourceLoader loader, IUILog? log = null)
@@ -85,8 +85,6 @@ IUITransition? Transition { get; set; }
 int TransitionOrder { get; set; }
 TransitionState? TransitionState { get; }
 bool IsTransitioning { get; }
-TransitionPhase? CurrentTransitionPhase { get; }
-float TransitionProgress { get; }
 event Action<TransitionState>? TransitionChanged;
 Func<CancellationToken, Task>? DismissRequested { get; set; }
 void AddLifecycle(INodeLifecycle handler)
@@ -149,7 +147,7 @@ WindowInstanceMode 对 Panel、Stack、Modal 均生效，默认 Single，按同�
 子节点的默认转场。
 
 ```csharp
-IUITransition? ChildTransition { get; set; }
+IUITransition? DefaultTransition { get; set; }
 Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
 Task ClearCacheAsync(CancellationToken cancellationToken = default)
 ```
@@ -205,7 +203,6 @@ string? CurrentName { get; }
 IUINode? Current { get; }
 Task BindAsync(string name, IUINode node, IUIElement? embeddedElement = null, CancellationToken cancellationToken = default)
 Task SwitchAsync(string name, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task SwitchAsync<T>(bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
 
@@ -300,8 +297,9 @@ Select 同步只读；每次 Create 产生执行对象，成功创建执行对�
 
 `Transitions.Async` 的 `play` 通过 `context.CancellationToken` 接收本组播放的取消信号，适用于强类型窗口和注册式节点。
 
+强类型和注册式按同一顺序选择转场。依次取本次请求、View 的 `Transition`、直接容器的 `DefaultTransition`、`ui.DefaultTransition`。显式 `Transitions.None` 停止继承。需要运行对象时使用 `Transitions.None.Create(context)`。`InstantTransition` 仍可用于类型判断，构造函数仅供框架内部使用。进度用 `node.TransitionState?.Progress ?? 0`。仅在 `state.IsRunning` 时从 `state.Context.Phase` 读取当前阶段。
+
 ```csharp
-IUITransition? ContainerNode.DefaultTransition { get; set; }
 IUITransition Transitions.None { get; }
 IUITransition Transitions.Pair(IUITransition open, IUITransition close)
 IUITransition Transitions.Group(IUITransition? exit = null, IUITransition? enter = null, IUITransition? shared = null)
@@ -325,9 +323,6 @@ TransitionContext(LifecycleContext lifecycle, bool entering, TransitionDirection
 // Properties: Lifecycle, Entering, Direction, Phase, Node, Element, Container, Source, Target, Reason.
 void TransitionContext.ReportProgress(float progress)
 // TransitionState properties: Context, Stage, Progress, IsRunning.
-IUITransitionRun InstantTransition.Create(TransitionContext context)
-Task InstantTransition.PlayAsync(CancellationToken cancellationToken)
-void InstantTransition.Restore()
 Task<IUIBackdrop> IUIBackdropFactory.CreateAsync(IUIElement? mount, Func<Task> requestDismiss, CancellationToken token)
 Task IUIBackdrop.ShowAsync(bool playAnimation, CancellationToken token)
 Task IUIBackdrop.HideAsync(bool playAnimation, CancellationToken token)

@@ -116,7 +116,7 @@ namespace UIFramework.Tests.Unity
         {
             NativeWindow view = null;
             _ui.Register<NativeWindow>("Tests/Window", node => { view = node; node.Configured = true; });
-            _windows.ChildTransition = EngineUI.Transitions.Fade(1);
+            _windows.DefaultTransition = EngineUI.Transitions.Fade(1);
             var opening = _windows.OpenAsync<NativeWindow>();
             while (view == null || !view.IsTransitioning) yield return null;
             UnityObject.Destroy(view.gameObject);

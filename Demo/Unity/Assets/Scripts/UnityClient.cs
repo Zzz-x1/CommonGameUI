@@ -68,8 +68,8 @@ namespace StarCourt.UnityDemo
             Pages = await UI.Root.CreateContainerAsync<StackContainerNode>("Client", PageMount);
             Windows = await UI.Root.CreateContainerAsync<PanelContainerNode>("Comparison", WindowMount);
             Modals = await UI.Root.CreateContainerAsync<ModalContainerNode>("Dialogs", ModalMount);
-            Pages.ChildTransition = ClientTransitions.Page();
-            Modals.ChildTransition = EngineUI.Transitions.ScaleFade(targetPath: "Panel");
+            Pages.DefaultTransition = ClientTransitions.Page();
+            Modals.DefaultTransition = EngineUI.Transitions.ScaleFade(targetPath: "Panel");
             UI.DefaultBackdropFactory = EngineUI.Backdrops.Dim(Track, duration: .2);
             foreach (var button in Navigation.GetComponentsInChildren<Button>(true))
             {

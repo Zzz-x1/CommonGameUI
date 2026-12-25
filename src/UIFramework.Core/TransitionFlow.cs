@@ -16,7 +16,7 @@ internal static class TransitionFlow
         var sourceOrder = exit?.Node.TransitionOrder ?? 0;
         var targetOrder = enter?.Node.TransitionOrder ?? 0;
         IUITransition Resolve(TransitionContext item) => context.Query(
-            () => Transitions.Resolve(item.Node.Transition ?? container.ChildTransition ?? context.DefaultTransition, item),
+            () => Transitions.Resolve(context.DefaultEffect(container, item.Node), item),
             $"Select transition {item.Node.GetType().Name}/{item.Node.Name} ({item.Node.Id}) {item.Phase}");
         var runs = new List<IUITransitionRun>();
         var orders = new List<(IUIElement Element, object Order)>();
@@ -29,7 +29,7 @@ internal static class TransitionFlow
                 item.SetProgressReporter(null);
                 try
                 {
-                    item.Node.Node.PublishTransition(item, stage, stage == TransitionStage.Completed ? 1 : item.Node.TransitionProgress);
+                    item.Node.Node.PublishTransition(item, stage, stage == TransitionStage.Completed ? 1 : item.Node.TransitionState?.Progress ?? 0);
                 }
                 catch (Exception ex)
                 {
@@ -115,11 +115,11 @@ internal static class TransitionFlow
             {
                 item.SetProgressReporter(progress =>
                 {
-                    if (item.Node.TransitionState?.Stage != TransitionStage.Playing)
+                    if (item.Node.TransitionState is not { Stage: TransitionStage.Playing } state)
                         throw new InvalidOperationException("Progress can only be reported during playback.");
-                    if (progress < item.Node.TransitionProgress)
+                    if (progress < state.Progress)
                         throw new InvalidOperationException("Transition progress cannot move backwards.");
-                    if (progress != item.Node.TransitionProgress) item.Node.Node.PublishTransition(item, TransitionStage.Playing, progress);
+                    if (progress != state.Progress) item.Node.Node.PublishTransition(item, TransitionStage.Playing, progress);
                 });
                 item.Node.Node.PublishTransition(item, TransitionStage.Playing, 0);
             }

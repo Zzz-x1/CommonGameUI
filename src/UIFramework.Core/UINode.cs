@@ -80,8 +80,6 @@ public class UINode : IUINode
     }
     public TransitionState? TransitionState { get { VerifyAccess(); return field; } private set; }
     public bool IsTransitioning => TransitionState?.IsRunning == true;
-    public TransitionPhase? CurrentTransitionPhase => IsTransitioning ? TransitionState!.Context.Phase : null;
-    public float TransitionProgress => TransitionState?.Progress ?? 0;
     private Action<TransitionState>? _transitionChanged;
     public event Action<TransitionState>? TransitionChanged
     {

@@ -52,10 +52,13 @@ namespace StarCourt.UnityDemo.Tests
                 await WaitForPlaybackAsync(view.Node, entering);
                 Assert.That(view.Rect.Find("Hero").GetComponent<CanvasGroup>().alpha, Is.EqualTo(0).Within(.01), "First frame must be sampled before returning to the engine.");
                 Assert.That(view.Director.timeUpdateMode, Is.EqualTo(DirectorUpdateMode.Manual));
-                while (view.Node.TransitionProgress < .3) await ((EngineUI.UIHost)_ui.Host).NextFrameAsync();
+                while (!entering.IsCompleted && (view.Node.TransitionState?.Progress ?? 0) < .3)
+                    await ((EngineUI.UIHost)_ui.Host).NextFrameAsync();
                 Assert.That(((RectTransform)view.Rect.Find("Hero")).anchoredPosition.x, Is.InRange(506, 759));
                 Assert.That(view.Rect.Find("Entries").GetComponent<CanvasGroup>().alpha, Is.EqualTo(0).Within(.01));
-                await entering; Assert.That(view.Node.IsInteractive, Is.True); Assert.That(view.Node.TransitionProgress, Is.EqualTo(1));
+                await entering;
+                Assert.That(view.Node.IsInteractive, Is.True);
+                Assert.That(view.Node.TransitionState?.Progress, Is.EqualTo(1));
                 Assert.That(view.Director.playableGraph.IsValid(), Is.False); Assert.That(view.Director.time, Is.EqualTo(.13).Within(.001));
                 Assert.That(view.Director.timeUpdateMode, Is.EqualTo(DirectorUpdateMode.GameTime));
                 Assert.That(view.Rect.Find("Hero").GetComponent<CanvasGroup>().alpha, Is.EqualTo(1));

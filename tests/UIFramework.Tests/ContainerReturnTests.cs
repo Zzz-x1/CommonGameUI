@@ -170,7 +170,7 @@ public class ContainerReturnTests
         Assert.Same(top, modals.Current); Assert.Same(top, ui.InputOwner); Assert.True(top.IsVisible && top.IsInteractive);
         Assert.Equal(3, modals.Children.Count); Assert.Equal(NodeState.Ready, middle.State); Assert.True(backdrops.Created[0].Visible);
         Assert.True(middle.IsVisible);
-        Assert.False(target.IsActive); Assert.False(middle.IsActive); top.Transition = new InstantTransition();
+        Assert.False(target.IsActive); Assert.False(middle.IsActive); top.Transition = Transitions.None;
         await modals.CloseToAsync(target); Assert.Same(target, modals.Current);
     });
 
@@ -224,7 +224,7 @@ public class ContainerReturnTests
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => modals.CloseToAsync(target)));
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => result));
         Assert.Same(dialog, modals.Current); Assert.True(dialog.IsInteractive);
-        dialog.Transition = new InstantTransition(); await modals.CloseToAsync(target);
+        dialog.Transition = Transitions.None; await modals.CloseToAsync(target);
     });
 
     [Fact] public Task DirectExternalCloseCancelsWaitingDialogWithoutDoubleClose() => FrameTest.Run(async () =>
@@ -246,7 +246,7 @@ public class ContainerReturnTests
         dialog.Transition = new FailureTransition(failure);
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => modals.CloseToAsync(target)));
         Assert.False(result.IsCompleted); Assert.True(dialog.IsInteractive);
-        dialog.Transition = new InstantTransition(); dialog.Complete(false);
+        dialog.Transition = Transitions.None; dialog.Complete(false);
         Assert.False(await result); Assert.Same(target, modals.Current);
     });
 
@@ -288,7 +288,7 @@ public class ContainerReturnTests
         Assert.Same(first, tabs.Current); Assert.True(first.IsInteractive);
         var failure = new IOException("hide animation"); first.Transition = new FailureTransition(failure);
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => tabs.HideAsync()));
-        Assert.Same(first, tabs.Current); Assert.True(first.IsInteractive); first.Transition = new InstantTransition();
+        Assert.Same(first, tabs.Current); Assert.True(first.IsInteractive); first.Transition = Transitions.None;
         await tabs.HideAsync(); Assert.Null(tabs.Current);
     });
 

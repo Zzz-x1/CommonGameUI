@@ -41,7 +41,6 @@ Unity and Godot advance bindings automatically. A custom host attaches each runt
 ## Context and Node
 
 ```csharp
-void RegisterViewModelFactory<T>(this UIContext ui, Func<T> factory) where T : class;
 void ShareMvvm(this UIContext ui, UIContext owner);
 T GetGlobalViewModel<T>(this UIContext ui, string name) where T : class;
 Task WhenMvvmIdleAsync(this UIContext ui);

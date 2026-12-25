@@ -4,7 +4,7 @@ Namespace: UIFramework. Signatures and defaults are listed below; see the [Manua
 
 ## UIContext
 
-Root is structural. Register is synchronous and rejects duplicate types. Null resource means a resource-less node. The generator passes attribute paths; handwritten registration must supply them explicitly. DefaultTransition starts as Instant and rejects null. Repeated disposal shares its outcome.
+Root is structural. Register is synchronous and rejects duplicate types. Null resource means a resource-less node. The generator passes attribute paths; handwritten registration must supply them explicitly. `DefaultTransition` starts as `Transitions.None` and rejects null. Repeated disposal shares its outcome.
 
 ```csharp
 UIContext(IUIHost host, IUIResourceLoader loader, IUILog? log = null)
@@ -85,8 +85,6 @@ IUITransition? Transition { get; set; }
 int TransitionOrder { get; set; }
 TransitionState? TransitionState { get; }
 bool IsTransitioning { get; }
-TransitionPhase? CurrentTransitionPhase { get; }
-float TransitionProgress { get; }
 event Action<TransitionState>? TransitionChanged;
 Func<CancellationToken, Task>? DismissRequested { get; set; }
 void AddLifecycle(INodeLifecycle handler)
@@ -149,7 +147,7 @@ WindowInstanceMode applies to Panel, Stack and Modal, defaults to Single, and de
 Default child transition.
 
 ```csharp
-IUITransition? ChildTransition { get; set; }
+IUITransition? DefaultTransition { get; set; }
 Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
 Task ClearCacheAsync(CancellationToken cancellationToken = default)
 ```
@@ -205,7 +203,6 @@ string? CurrentName { get; }
 IUINode? Current { get; }
 Task BindAsync(string name, IUINode node, IUIElement? embeddedElement = null, CancellationToken cancellationToken = default)
 Task SwitchAsync(string name, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task SwitchAsync<T>(bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
 
@@ -300,8 +297,9 @@ Selectors on a window or a direction of a pair run once after the window applies
 
 For both typed windows and registered nodes, the `play` callback of `Transitions.Async` receives the group’s playback cancellation signal through `context.CancellationToken`.
 
+For typed windows and registered nodes, a request override wins over the View’s `Transition`, then the direct container’s `DefaultTransition`, then `ui.DefaultTransition`. An explicit `Transitions.None` stops inheritance. Use `Transitions.None.Create(context)` when a run is required. The public `InstantTransition` type supports type checks. Its constructor is internal. Read `node.TransitionState?.Progress ?? 0`. The current phase is available through `state.Context.Phase` while `state.IsRunning`.
+
 ```csharp
-IUITransition? ContainerNode.DefaultTransition { get; set; }
 IUITransition Transitions.None { get; }
 IUITransition Transitions.Pair(IUITransition open, IUITransition close)
 IUITransition Transitions.Group(IUITransition? exit = null, IUITransition? enter = null, IUITransition? shared = null)
@@ -325,9 +323,6 @@ TransitionContext(LifecycleContext lifecycle, bool entering, TransitionDirection
 // Properties: Lifecycle, Entering, Direction, Phase, Node, Element, Container, Source, Target, Reason.
 void TransitionContext.ReportProgress(float progress)
 // TransitionState properties: Context, Stage, Progress, IsRunning.
-IUITransitionRun InstantTransition.Create(TransitionContext context)
-Task InstantTransition.PlayAsync(CancellationToken cancellationToken)
-void InstantTransition.Restore()
 Task<IUIBackdrop> IUIBackdropFactory.CreateAsync(IUIElement? mount, Func<Task> requestDismiss, CancellationToken token)
 Task IUIBackdrop.ShowAsync(bool playAnimation, CancellationToken token)
 Task IUIBackdrop.HideAsync(bool playAnimation, CancellationToken token)

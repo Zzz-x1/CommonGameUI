@@ -14,8 +14,6 @@ public sealed record TransitionFrame
 /// <summary>Immutable reusable recipes. Every operation captures independent presentation state.</summary>
 public static class Transitions
 {
-    public static IUITransition Select(Func<TransitionContext, IUITransition> select) => global::UIFramework.Transitions.Select(select);
-
     private static bool Destroyed(TransitionContext context, GodotObject target) =>
         context.Node.Element is UIElement { IsLifetimeEnding: true } &&
         (!GodotObject.IsInstanceValid(target) || target is global::Godot.Node node && node.IsQueuedForDeletion());

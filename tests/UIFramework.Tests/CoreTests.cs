@@ -146,8 +146,9 @@ public class CoreTests
         await Assert.ThrowsAsync<KeyNotFoundException>(() => tabs.SwitchAsync("missing"));
         Assert.Equal("Graphics", tabs.CurrentName);
         await Assert.ThrowsAsync<InvalidOperationException>(() => tabs.BindAsync("Audio", new UINode()));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tabs.SwitchAsync<UINode>());
-        Assert.Equal(3, host.Errors.Count); await ui.DisposeAsync();
+        await tabs.SwitchAsync("Audio");
+        Assert.Same(tabs.Items["Audio"], tabs.Current);
+        Assert.Equal(2, host.Errors.Count); await ui.DisposeAsync();
     });
 
     [Fact] public Task StackReturnsSameInstanceAndDisposesOnlyPoppedPage() => FrameTest.Run(async () =>

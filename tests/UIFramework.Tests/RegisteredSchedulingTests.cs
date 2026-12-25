@@ -6,7 +6,7 @@ public sealed class RegisteredSchedulingTests
 {
     private sealed class Page : UINode
     {
-        internal Action? Entered;
+        internal Action? Entered, Exited;
         internal int Closed;
 
         protected override void OnEntered(LifecycleContext context)
@@ -17,6 +17,7 @@ public sealed class RegisteredSchedulingTests
         protected override void OnExited(LifecycleContext context)
         {
             Closed++;
+            Exited?.Invoke();
         }
     }
 
@@ -27,6 +28,41 @@ public sealed class RegisteredSchedulingTests
         protected override void OnOpen()
         {
             if (Failure != null) ((MemoryElement)Element!).EnableFailure = Failure;
+        }
+    }
+
+    private sealed class CustomContainer : ContainerNode
+    {
+        private UINode? _shown;
+
+        protected override bool IsPresented(UINode child)
+        {
+            return child == _shown;
+        }
+
+        internal Task<Page> Open()
+        {
+            return OperateAsync("Open", async token =>
+            {
+                var page = (Page)await AcquireAsync<Page>(null, token);
+                var enter = Describe(page, LifecycleReason.Open, null, page);
+                await PrepareChangeAsync(null, enter, token, false);
+                _shown = page;
+                CompleteChange(enter, null, null, page, enter);
+                return page;
+            }, default);
+        }
+
+        internal Task Close(Page page)
+        {
+            return CloseInstanceAsync(page, async (node, token) =>
+            {
+                var exit = Describe(node, LifecycleReason.Close, node, null);
+                await PrepareChangeAsync(exit, null, token, false);
+                _shown = null;
+                Action notify = () => CompleteChange(exit, node, exit, null, null);
+                await FinishCloseAsync(node, notify);
+            }, default);
         }
     }
 
@@ -64,6 +100,37 @@ public sealed class RegisteredSchedulingTests
 
     private readonly ManualHost host = new();
     private readonly TestHost resources = new();
+
+    [Fact]
+    public async Task CustomContainerNotifiesAfterAllReadyContainersHavePublished()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var custom = new CustomContainer();
+        await custom.AttachAsync(ui.Root, "Custom");
+        var stack = new StackContainerNode();
+        await stack.AttachAsync(ui.Root, "Stack");
+        bool observed = false;
+        ui.Register(() => new Page { Entered = () => observed = stack.Current?.IsInteractive == true }, "Page");
+        ui.Register(() => new CounterView());
+        var opening = custom.Open();
+        var other = stack.PushAsync<CounterView>();
+        Assert.False(observed);
+        host.Tick();
+        Assert.True(opening.IsCompletedSuccessfully && other.IsCompletedSuccessfully);
+        Assert.True(observed);
+        var page = await opening;
+        bool observedClose = false;
+        page.Exited = () => observedClose = stack.Current == null && page.State == NodeState.Ready;
+        var closing = custom.Close(page);
+        var pop = stack.PopAsync(false);
+        Assert.True(page.IsInteractive);
+        host.Tick();
+        Assert.True(closing.IsCompletedSuccessfully && pop.IsCompletedSuccessfully);
+        Assert.True(observedClose);
+        Assert.Equal(1, page.Closed);
+        Assert.Equal(NodeState.Disposed, page.State);
+        Assert.Equal(1, Assert.Single(resources.Loaded).Disposals);
+    }
 
     [Theory]
     [InlineData(false)]

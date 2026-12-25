@@ -150,16 +150,17 @@ public partial class Main : Control, IUILog
         using var cancel = new CancellationTokenSource();
         var stop = new TaskCompletionSource<bool>();
         bool playing = false;
-        var transition = UIFramework.Transitions.Async(_ =>
+        ui.DefaultTransition = UIFramework.Transitions.Async(_ =>
         {
             playing = true;
             return stop.Task;
         });
-        var closing = windows.CloseAsync(reference, cancel.Token, transition);
+        var closing = windows.CloseAsync(reference, cancel.Token);
         Check(!playing && !closing.IsCompleted && view.IsInteractive && close.MouseFilter == mouse, "Close changed input before scheduling");
         while (!playing && !closing.IsCompleted)
             await host.NextFrameAsync();
-        Check(playing && !view.IsInteractive && close.MouseFilter == MouseFilterEnum.Ignore, "Closing lost input protection");
+        Check(playing, "A typed close must inherit the context's default transition");
+        Check(!view.IsInteractive && close.MouseFilter == MouseFilterEnum.Ignore, "Closing lost input protection");
         cancel.Cancel();
         stop.SetResult(true);
         try
@@ -172,6 +173,7 @@ public partial class Main : Control, IUILog
             Check(reference.View == view && view.Closed == 0 && loader.Releases == 0, "Canceled close lost its opening");
             Check(view.IsInteractive && close.MouseFilter == mouse, "Canceled close did not restore input");
         }
+        ui.DefaultTransition = UIFramework.Transitions.None;
         close.EmitSignal(BaseButton.SignalName.Pressed);
         Check(view.IsInteractive && close.MouseFilter == MouseFilterEnum.Ignore, "Click binding must initially protect just the button");
         await windows.CloseAsync(reference);

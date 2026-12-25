@@ -16,7 +16,7 @@ public partial class DemoApp
         await using var ui = EngineUI.UI.Create(this);
         ui.Register<CharactersView>("res://Scenes/Client/Characters.tscn");
         var windows = await ui.Root.CreateContainerAsync<PanelContainerNode>("HoverAnimation", mount);
-        windows.ChildTransition = new CinematicTransition();
+        windows.DefaultTransition = new CinematicTransition();
         using var preload = await ui.PreloadAsync<CharactersView>();
         var opening = windows.OpenAsync<CharactersView>();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

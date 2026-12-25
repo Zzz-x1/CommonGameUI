@@ -619,6 +619,90 @@ public sealed class TypedContainerTests
     }
 
     [Theory]
+    [InlineData("context", "context")]
+    [InlineData("container", "container")]
+    [InlineData("view", "view")]
+    [InlineData("request", "request")]
+    [InlineData("none", null)]
+    public async Task TypedOpeningUsesTheMostSpecificTransition(string level, string? expected)
+    {
+        await using var ui = await Create();
+        string? played = null;
+        IUITransition Mark(string name)
+        {
+            return Transitions.Async(_ =>
+            {
+                played = name;
+                return Task.CompletedTask;
+            });
+        }
+
+        ui.DefaultTransition = Mark("context");
+        if (level != "context") cards.DefaultTransition = Mark("container");
+        var view = new Inventory();
+        if (level is "view" or "request" or "none") view.Transition = Mark("view");
+        var effect = level switch
+        {
+            "request" => Mark("request"),
+            "none" => Transitions.None,
+            _ => null
+        };
+        Tick(cards.OpenAsync(new Window<Inventory>("Card", () => view), transition: effect));
+        Assert.Equal(expected, played);
+    }
+
+    [Theory]
+    [InlineData("request")]
+    [InlineData("view")]
+    [InlineData("container")]
+    public async Task ExplicitNoneSuppressesTheContextOnOpeningAndDirectReturn(string level)
+    {
+        await using var ui = await Create();
+        var home = Tick(pages.PushAsync(inventory));
+        int runs = 0;
+        ui.DefaultTransition = Transitions.Async(_ =>
+        {
+            runs++;
+            return Task.CompletedTask;
+        });
+        var detail = new Item();
+        if (level == "container") pages.DefaultTransition = Transitions.None;
+        if (level == "view") detail.Transition = Transitions.None;
+        var effect = level == "request" ? Transitions.None : null;
+        Tick(pages.PushAsync(new Window<Item, int>("Item", () => detail), 7, transition: effect));
+        pages.DefaultTransition = null;
+        var back = pages.PopAsync();
+        host.Tick();
+        back.GetResult();
+        Assert.Equal(0, runs);
+        Assert.True(home.View.IsInteractive);
+    }
+
+    [Theory]
+    [InlineData("view")]
+    [InlineData("container")]
+    [InlineData("context")]
+    public async Task UnconfiguredOpeningDoesNotFreezeTheImplicitNoAnimationDefault(string level)
+    {
+        await using var ui = await Create();
+        Assert.Same(Transitions.None, ui.DefaultTransition);
+        var opening = Tick(cards.OpenAsync(inventory));
+        int runs = 0;
+        var effect = Transitions.Async(_ =>
+        {
+            runs++;
+            return Task.CompletedTask;
+        });
+        if (level == "view") opening.View.Transition = effect;
+        else if (level == "container") cards.DefaultTransition = effect;
+        else ui.DefaultTransition = effect;
+        var close = cards.CloseAsync(opening);
+        host.Tick();
+        close.GetResult();
+        Assert.Equal(1, runs);
+    }
+
+    [Theory]
     [InlineData("pop")]
     [InlineData("reference")]
     [InlineData("single")]

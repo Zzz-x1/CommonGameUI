@@ -12,7 +12,7 @@ Follow [Unity Getting Started](../getting-started/unity.md) for setup.
 var ui = UI.Create(canvas, eventSystem);
 ui.Register<InventoryView>("UI/Inventory");
 var pages = await ui.Root.CreateContainerAsync<StackContainerNode>("Pages", pageMount);
-pages.ChildTransition = Transitions.SlideHorizontal(targetPath: "Content");
+pages.DefaultTransition = UIFramework.Unity.Transitions.SlideHorizontal(targetPath: "Content");
 var inventory = await pages.PushAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```

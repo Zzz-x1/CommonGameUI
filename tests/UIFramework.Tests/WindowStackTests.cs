@@ -112,11 +112,11 @@ public class WindowStackTests
         n.Transition = new FailureTransition(failure);
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.HideAsync(n)));
         Assert.True(n.IsVisible); Assert.Same(n, await panels.OpenAsync<CounterView>());
-        n.Transition = new InstantTransition(); await panels.HideAsync(n);
+        n.Transition = Transitions.None; await panels.HideAsync(n);
         n.Transition = new FailureTransition(failure);
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.ShowAsync(n)));
         Assert.False(n.IsVisible); Assert.True(panels.TryGet<CounterView>(out var retained)); Assert.Same(n, retained);
-        n.Transition = new InstantTransition(); await panels.ShowAsync(n);
+        n.Transition = Transitions.None; await panels.ShowAsync(n);
     });
 
     [Fact] public Task PendingWindowIsNotPublishedAndConcurrencyAndCancellationRemainObservable() => FrameTest.Run(async () =>
@@ -144,7 +144,7 @@ public class WindowStackTests
             ct.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending); Assert.True(n.IsActive);
         }
-        n.Transition = new InstantTransition(); await panels.HideAsync(n); n.Transition = new GateTransition();
+        n.Transition = Transitions.None; await panels.HideAsync(n); n.Transition = new GateTransition();
         using (var ct = new CancellationTokenSource())
         {
             var pending = panels.ShowAsync(n, cancellationToken: ct.Token);
@@ -152,7 +152,7 @@ public class WindowStackTests
             ct.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending); Assert.False(n.IsVisible);
         }
-        n.Transition = new InstantTransition(); await panels.ShowAsync(n);
+        n.Transition = Transitions.None; await panels.ShowAsync(n);
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => panels.OpenAsync<CounterView>(cancellationToken: canceled.Token));
     });
@@ -246,7 +246,7 @@ public class WindowStackTests
         FrameTest.Tick();
         ct.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
-        Assert.Equal(new[] { a, b, c }, stack.History); Assert.True(c.IsActive); a.Transition = new InstantTransition();
+        Assert.Equal(new[] { a, b, c }, stack.History); Assert.True(c.IsActive); a.Transition = Transitions.None;
         await stack.PopToAsync(a); Assert.Same(a, stack.Current);
     });
 

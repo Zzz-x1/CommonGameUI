@@ -631,7 +631,7 @@ public class RuntimeTests
     [Fact] public async Task ContextAutomaticallyInitializesAndReleasesMvvm()
     {
         var ui = new UIContext(new Host(), new Loader());
-        var vm = new OwnedVm(); ui.RegisterViewModelFactory(() => vm);
+        var vm = new OwnedVm(); ui.GetMvvm().RegisterFactory(() => vm);
         var node = await Node(ui, "Window"); Assert.Same(vm, node.CreateViewModel<OwnedVm>("Player"));
         var runtime = ui.GetMvvm(); await ui.DisposeAsync(); Assert.Equal(1, vm.Disposals); Assert.True(runtime.IsDisposed);
     }

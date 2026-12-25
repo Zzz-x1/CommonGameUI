@@ -157,15 +157,9 @@ public abstract partial class ContainerNode : UINode
             _cache.Remove(child.RegisteredType);
     }
 
-    private IUITransition? _childTransition;
-    public IUITransition? ChildTransition
-    {
-        get { VerifyAccess(); return _childTransition; }
-        set { try { if (State != NodeState.Detached) { Context.Host.VerifyAccess(); Context.VerifyMutation(); if (HasPendingOperations) throw new InvalidOperationException("Cannot configure a busy container."); } _childTransition = value; }
-            catch (Exception ex) { ReportFailure(ex, "Configure child transition"); throw; } }
-    }
     protected virtual void OnOperationLockChanged(bool locked) { }
     private bool _operationLocked;
+    private Task? _notification;
     private void LockOperation(bool locked)
     {
         if (_operationLocked == locked) return;
@@ -199,7 +193,8 @@ public abstract partial class ContainerNode : UINode
                 LockOperation(true);
                 await Operations.ResumeOnFrame(afterInputLock: true);
                 ct.ThrowIfCancellationRequested();
-                result = await action(ct);
+                try { result = await action(ct); }
+                finally { await WaitForNotificationAsync(); }
             }
             catch (Exception ex) { primary = ex; throw; }
             finally
@@ -228,7 +223,8 @@ public abstract partial class ContainerNode : UINode
     }
     protected LifecycleContext Describe(UINode node, LifecycleReason reason, UINode? source, UINode? target) =>
         new(node, this, reason, source, target);
-    protected async Task CompleteChangeAsync(LifecycleContext operation, UINode? exiting, LifecycleContext? exit,
+
+    protected void CompleteChange(LifecycleContext operation, UINode? exiting, LifecycleContext? exit,
         UINode? entering, LifecycleContext? enter, Action? focus = null,
         ModalContainerNode? closingModal = null, object? restoreFocus = null)
     {
@@ -244,27 +240,47 @@ public abstract partial class ContainerNode : UINode
             var modalChanged = Context.ReconcileModalInput(closingModal, restoreFocus);
             Context.FocusAfterChange(this, exiting, entering, FocusBeforeOperation, modalChanged);
             FocusBeforeOperation = null;
-            focus?.Invoke();
         }
         catch (Exception error) { BlockOperations(error); throw; }
+        _notification = NotifyChangeAsync(operation, exiting, exit, entering, enter, focus);
+    }
+
+    private async Task NotifyChangeAsync(LifecycleContext operation, UINode? exiting, LifecycleContext? exit,
+        UINode? entering, LifecycleContext? enter, Action? focus)
+    {
         await Operations.ReadyToNotify();
         try
         {
+            if (focus != null) CommitState(focus);
             Context.PublishChanges(operation, exit);
             if (exiting != null) exiting.NotifyExited(exit!);
             if (entering != null) entering.NotifyEntered(enter!);
         }
         finally { if (entering != null) entering.CacheReuse = false; }
     }
+
+    // A close must observe notification errors before disposing the old view.
+    // Other operations wait at the end of ExecuteOperationAsync.
+    private protected Task WaitForNotificationAsync()
+    {
+        var pending = _notification;
+        _notification = null;
+        return pending ?? Task.CompletedTask;
+    }
+
     private protected Task CommitHiddenAsync()
     {
         return Operations.ReadyToCommit();
     }
 
-    protected async Task FinishCloseAsync(UINode node, Func<Task> notify)
+    protected async Task FinishCloseAsync(UINode node, Action notify)
     {
         MarkClosed(node);
-        try { await notify(); }
+        try
+        {
+            notify();
+            await WaitForNotificationAsync();
+        }
         catch (Exception ex) { await Context.CleanupAsync(ex, async () => await node.DisposeAsync()); throw; }
         await ReleaseClosedAsync(node);
     }
@@ -327,7 +343,7 @@ public partial class PanelContainerNode : ContainerNode
             catch (Exception ex) { await Context.CleanupAsync(ex, async () => await node.DisposeAsync()); throw; }
             _windows.Add(node, (WindowRecord)node.Presentation!);
             if (mode == WindowInstanceMode.Single) _single.Add(typeof(T), node);
-            await CompleteChangeAsync(enter, null, null, node, enter);
+            CompleteChange(enter, null, null, node, enter);
             return (T)node.Owner;
         }, cancellationToken);
 
@@ -361,7 +377,7 @@ public partial class PanelContainerNode : ContainerNode
             var exit = Describe(node, LifecycleReason.Hide, node, null);
             await PrepareChangeAsync(exit, null, ct, playAnimation);
             record.Shown = false;
-            await CompleteChangeAsync(exit, node, exit, null, null);
+            CompleteChange(exit, node, exit, null, null);
             return true;
         }, cancellationToken);
 
@@ -379,7 +395,7 @@ public partial class PanelContainerNode : ContainerNode
         var enter = Describe(node, LifecycleReason.Show, null, node);
         await PrepareChangeAsync(null, enter, ct, playAnimation);
         record.Shown = true;
-        await CompleteChangeAsync(enter, null, null, node, enter);
+        CompleteChange(enter, null, null, node, enter);
     }
 
     public Task CloseAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default) =>
@@ -397,7 +413,7 @@ public partial class PanelContainerNode : ContainerNode
             var exit = Describe(node, LifecycleReason.Close, node, null);
             await PrepareChangeAsync(exit, null, ct, playAnimation);
             RemoveWindow(node);
-            await FinishCloseAsync(node, () => CompleteChangeAsync(exit, node, exit, null, null));
+            await FinishCloseAsync(node, () => CompleteChange(exit, node, exit, null, null));
         }, cancellationToken);
 
     private void RemoveWindow(UINode node)
@@ -446,7 +462,7 @@ public partial class StackContainerNode : ContainerNode
                 throw;
             }
             _history.Add(node.Presentation!);
-            await CompleteChangeAsync(enter, previous, exit, node, enter);
+            CompleteChange(enter, previous, exit, node, enter);
             return (T)node.Owner;
         }, cancellationToken);
 
@@ -480,7 +496,11 @@ public partial class StackContainerNode : ContainerNode
         _history.RemoveRange(_history.Count - removed.Length, removed.Length);
         foreach (var entry in removed) MarkClosed(entry.Node);
         Exception? first = null;
-        try { await CompleteChangeAsync(exit, current, exit, previous, enter); }
+        try
+        {
+            CompleteChange(exit, current, exit, previous, enter);
+            await WaitForNotificationAsync();
+        }
         catch (Exception ex) { Context.Report(ex, "Return completion"); first = ex; }
         foreach (var entry in removed)
         {
@@ -569,17 +589,9 @@ public class TabContainerNode : ContainerNode
         var exit = previous == null ? null : Describe(previous, LifecycleReason.Switch, previous, next);
         await PrepareChangeAsync(exit, enter, ct, playAnimation);
         CurrentName = name;
-        await CompleteChangeAsync(enter, previous, exit, next, enter);
+        CompleteChange(enter, previous, exit, next, enter);
         return true;
     }
-
-    public Task SwitchAsync<T>(bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode =>
-        OperateAsync("SwitchTab", ct =>
-        {
-            var names = _items.Where(pair => pair.Value.Owner is T).Select(pair => pair.Key).ToArray();
-            if (names.Length != 1) throw new InvalidOperationException($"Expected one tab of type {typeof(T).Name}, found {names.Length}; use its name.");
-            return SwitchCoreAsync(names[0], playAnimation, ct);
-        }, cancellationToken);
 
     public Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = default) =>
         OperateAsync("HideTab", async ct =>
@@ -589,7 +601,7 @@ public class TabContainerNode : ContainerNode
             var exit = Describe(current, LifecycleReason.Hide, current, null);
             await PrepareChangeAsync(exit, null, ct, playAnimation);
             CurrentName = null;
-            await CompleteChangeAsync(exit, current, exit, null, null);
+            CompleteChange(exit, current, exit, null, null);
             return true;
         }, cancellationToken);
 
@@ -822,7 +834,8 @@ public partial class ModalContainerNode : ContainerNode
                 // A context default can be configured while an unshaded modal is open.
                 foreach (var entry in _modals) entry.Backdrop = backdrop;
             }
-            await CompleteChangeAsync(enter, null, null, node, enter);
+            CompleteChange(enter, null, null, node, enter);
+            await WaitForNotificationAsync();
             opened?.Invoke((T)node.Owner, record);
             return (T)node.Owner;
         }, cancellationToken, () =>
@@ -933,8 +946,9 @@ public partial class ModalContainerNode : ContainerNode
             Attempt(() => CommitState(OrderBackdrops));
             try
             {
-                await CompleteChangeAsync(exit, current, exit, null, null,
+                CompleteChange(exit, current, exit, null, null,
                     closingModal: ReferenceEquals(Context.InputOwnerNode, current) ? this : null, restoreFocus: focus);
+                await WaitForNotificationAsync();
             }
             catch (Exception error)
             {

@@ -21,8 +21,6 @@ public interface IUINode : IAsyncDisposable
     IUITransition? Transition { get; set; }
     TransitionState? TransitionState { get; }
     bool IsTransitioning { get; }
-    TransitionPhase? CurrentTransitionPhase { get; }
-    float TransitionProgress { get; }
     Func<CancellationToken, Task>? DismissRequested { get; set; }
     event Action<TransitionState>? TransitionChanged;
     IUINode GetChild(string name);

@@ -430,6 +430,28 @@ public sealed class EmbeddedPageTests
         Assert.Equal(2, view.Tabs.Children.Count);
     }
 
+    [Fact]
+    public async Task TabSwitchInheritsTheContextUnlessExplicitlyDisabled()
+    {
+        await using var ui = await Create();
+        var opening = stack.PushAsync(bag);
+        host.Tick();
+        opening.GetResult();
+        var targets = new List<int?>();
+        ui.DefaultTransition = Transitions.Async(context =>
+        {
+            targets.Add(context.TargetIndex);
+            return Task.CompletedTask;
+        });
+        var first = view.Tabs.SwitchAsync("Materials");
+        host.Tick();
+        first.GetResult();
+        var second = view.Tabs.SwitchAsync("Other", transition: Transitions.None);
+        host.Tick();
+        second.GetResult();
+        Assert.Equal(new int?[] { 1 }, targets);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

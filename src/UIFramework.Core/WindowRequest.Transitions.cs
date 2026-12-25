@@ -33,17 +33,20 @@ internal sealed partial class WindowRequest
         if (_source?.IsVisible != true) _source = null;
         if (_source == Next) return null;
         _closing = Reason is LifecycleReason.Return or LifecycleReason.Close or LifecycleReason.Hide;
-        if (!_closing)
-        {
-            _from = (_source as WindowViewBase)?.Self;
-            Transition ??= Next?.Transition ?? Owner.DefaultTransition;
-        }
+        if (!_closing) _from = (_source as WindowViewBase)?.Self;
         else if (_source is WindowViewBase source && Reason != LifecycleReason.Hide &&
             source.Self.From == (Next as WindowViewBase)?.Self)
-        {
             Transition ??= source.Self.ReturnTransition;
+        if (Transition == null)
+        {
+            var view = Next ?? _source;
+            var inherited = Context.DefaultEffect(Owner, view);
+            // A configured None belongs to this opening and its direct return.
+            // Leave an unconfigured opening free to inherit a later change.
+            if (inherited == Transitions.None && view?.Transition == null && Owner.DefaultTransition == null)
+                return inherited;
+            Transition = inherited;
         }
-        else Transition ??= (Next ?? _source)?.Transition ?? Owner.DefaultTransition;
         // Freeze the opening's choice before starting any presentation work.
         // Only segment selectors need the prepared rows and native layout.
         if (Transition is Transitions.SelectedTransition selector)

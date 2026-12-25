@@ -90,7 +90,20 @@ public abstract partial class ContainerNode
     public IUITransition? DefaultTransition
     {
         get { VerifyAccess(); return _defaultTransition; }
-        set { VerifyAccess(); _defaultTransition = value; }
+        set
+        {
+            try
+            {
+                VerifyAccess();
+                if (State != NodeState.Detached)
+                {
+                    Context.VerifyMutation();
+                    if (HasPendingOperations) throw new InvalidOperationException("Cannot configure a busy container.");
+                }
+                _defaultTransition = value;
+            }
+            catch (Exception error) { ReportFailure(error, "Configure default transition"); throw; }
+        }
     }
 
     // Singles reserve their channel even while loading. Each multiple gets its own FIFO.

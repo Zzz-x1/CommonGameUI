@@ -51,6 +51,8 @@ void Dispose()
 
 ## 转场与遮罩
 
+用 `UIFramework.Transitions.Select` 选择下面的效果，见[转场配置](../manual/transitions.md)。
+
 ```csharp
 IUITransition Transitions.Fade(double duration = .18, string targetPath = null)
 IUITransition Transitions.ScaleFade(double duration = .22, string targetPath = null)

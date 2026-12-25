@@ -29,12 +29,12 @@ public partial class DemoApp
         var left = OpenAsync("Inventory");
         await ToSignal(GetTree().CreateTimer(.1), SceneTreeTimer.SignalName.Timeout);
         var inventory = Shell.Pages.Children.OfType<InventoryView>().Last();
-        pass(inventory.CurrentTransitionPhase == TransitionPhase.PushEnter && SkipCinematic == null
+        pass(inventory.IsTransitioning && inventory.TransitionState?.Context.Phase == TransitionPhase.PushEnter && SkipCinematic == null
             && inventory.GetRoot().Position.X < 0, "shop to inventory chooses left-side slide");
         await left;
         var returning = Shell.Pages.PopAsync(playAnimation: true);
         await ToSignal(GetTree().CreateTimer(.1), SceneTreeTimer.SignalName.Timeout);
-        pass(shop.CurrentTransitionPhase == TransitionPhase.PopEnter && SkipCinematic == null,
+        pass(shop.IsTransitioning && shop.TransitionState?.Context.Phase == TransitionPhase.PopEnter && SkipCinematic == null,
             "pop returns to the original shop without replaying its timeline");
         await returning;
         await OpenAsync("Home");

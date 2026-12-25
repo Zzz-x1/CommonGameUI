@@ -36,8 +36,6 @@ public sealed class NativeIdentityTests
     public IUITransition? Transition { get => Node.Transition; set => Node.Transition = value; }
     public TransitionState? TransitionState => Node.TransitionState;
     public bool IsTransitioning => Node.IsTransitioning;
-    public TransitionPhase? CurrentTransitionPhase => Node.CurrentTransitionPhase;
-    public float TransitionProgress => Node.TransitionProgress;
     public Func<CancellationToken, Task>? DismissRequested { get => Node.DismissRequested; set => Node.DismissRequested = value; }
     public event Action<TransitionState>? TransitionChanged { add => Node.TransitionChanged += value; remove => Node.TransitionChanged -= value; }
     public IUINode GetChild(string name) => Node.GetChild(name);
@@ -116,7 +114,7 @@ public sealed class NativeIdentityTests
         var stack = await Container<StackContainerNode>(ui);
         var first = await stack.PushAsync<View>();
         var contexts = new List<TransitionContext>();
-        stack.ChildTransition = Transitions.Select(context => { contexts.Add(context); return new InstantTransition(); });
+        stack.DefaultTransition = Transitions.Select(context => { contexts.Add(context); return Transitions.None; });
         var second = await stack.PushAsync<View>();
         Assert.Same(second, stack.Current); Assert.Equal(new IUINode[] { first, second }, stack.History);
         Assert.All(contexts, c => { Assert.Same(first, c.Source); Assert.Same(second, c.Target); Assert.IsType<View>(c.Node); });
@@ -173,7 +171,7 @@ public sealed class NativeIdentityTests
         var windows = await Container<PanelContainerNode>(ui);
         var restored = 0;
         var transition = new CancelingTransition(() => { Assert.Equal(0, loader.Instances.Single().Disposals); restored++; });
-        windows.ChildTransition = transition;
+        windows.DefaultTransition = transition;
         var opening = windows.OpenAsync<View>(); await transition.Started.Task;
         var owner = loader.Instances.Single().GetNode(typeof(View));
         var disposal = owner.DisposeAsync().AsTask();

@@ -41,7 +41,6 @@ Unity 和 Godot 自动驱动刷新。自定义宿主用 `MvvmFrameDriver.Attach(
 ## Context 与 Node
 
 ```csharp
-void RegisterViewModelFactory<T>(this UIContext ui, Func<T> factory) where T : class;
 void ShareMvvm(this UIContext ui, UIContext owner);
 T GetGlobalViewModel<T>(this UIContext ui, string name) where T : class;
 Task WhenMvvmIdleAsync(this UIContext ui);

@@ -200,7 +200,7 @@ public sealed class PlayerVm : GlobalViewModel
 | Shared Asset | 多个窗口共享金币或设置 | 最后一个共享 Context 关闭 |
 
 ```csharp
-ui.RegisterViewModelFactory(() => new InventoryVm(inventoryService));
+ui.GetMvvm().RegisterFactory(() => new InventoryVm(inventoryService));
 var inventory = this.CreateViewModel<InventoryVm>("Inventory");
 var player = ui.GetGlobalViewModel<PlayerVm>("Player");
 this.SetViewModel("Player", player);

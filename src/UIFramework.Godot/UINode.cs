@@ -45,8 +45,6 @@ public abstract partial class UINode : Control, IUINode, IPreferredFocus
     public IUITransition? Transition { get => Node.Transition; set => Node.Transition = value; }
     public TransitionState? TransitionState => Node.TransitionState;
     public bool IsTransitioning => Node.IsTransitioning;
-    public TransitionPhase? CurrentTransitionPhase => Node.CurrentTransitionPhase;
-    public float TransitionProgress => Node.TransitionProgress;
     public Func<CancellationToken, Task>? DismissRequested { get => Node.DismissRequested; set => Node.DismissRequested = value; }
     public event Action<TransitionState>? TransitionChanged { add => Node.TransitionChanged += value; remove => Node.TransitionChanged -= value; }
     public IUINode GetChild(string name) => Node.GetChild(name);

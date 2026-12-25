@@ -51,6 +51,8 @@ void Dispose()
 
 ## Transitions and backdrops
 
+Use `UIFramework.Transitions.Select` to choose among these effects. See [transition settings](../manual/transitions.md).
+
 ```csharp
 IUITransition Transitions.Fade(double duration = .18, string targetPath = null)
 IUITransition Transitions.ScaleFade(double duration = .22, string targetPath = null)

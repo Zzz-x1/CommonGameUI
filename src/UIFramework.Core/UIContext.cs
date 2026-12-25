@@ -95,7 +95,7 @@ public sealed class UIContext : IAsyncDisposable
     public IUINode? InputOwner { get { Host.VerifyAccess(); return InputOwnerNode?.Owner; } }
     internal UINode? InputOwnerNode { get; set; }
     internal ModalContainerNode? PendingModal;
-    private IUITransition _defaultTransition = new InstantTransition();
+    private IUITransition _defaultTransition = Transitions.None;
     public IUITransition DefaultTransition
     {
         get { Host.VerifyAccess(); return _defaultTransition; }
@@ -104,6 +104,11 @@ public sealed class UIContext : IAsyncDisposable
             try { Host.VerifyAccess(); VerifyMutation(); _defaultTransition = value ?? throw new ArgumentNullException(nameof(value)); }
             catch (Exception ex) { Report(ex, "Configure default transition"); throw; }
         }
+    }
+
+    internal IUITransition DefaultEffect(ContainerNode container, IUINode? view)
+    {
+        return view?.Transition ?? container.DefaultTransition ?? DefaultTransition;
     }
 
     private IUIBackdropFactory? _defaultBackdropFactory;

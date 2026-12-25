@@ -123,11 +123,22 @@ public sealed class TransitionContext
     internal void SetProgressReporter(Action<float>? report) { _managed = true; _reportProgress = report; }
 }
 
-/// <summary>Explicit default, never a fallback after a failed animation.</summary>
+// Transitions.None is stateless and shares a single run across all callers.
 public sealed class InstantTransition : IUITransition, IUITransitionRun
 {
-    public IUITransitionRun Create(TransitionContext context) => this;
-    public void Restore() { }
+    internal InstantTransition()
+    {
+    }
+
+    public IUITransitionRun Create(TransitionContext context)
+    {
+        return this;
+    }
+
+    public void Restore()
+    {
+    }
+
     public Task PlayAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

@@ -455,7 +455,26 @@ node scripts/Check-Docs.mjs
 
 **本分支验收。** [强类型用例](../tests/UIFramework.Tests/RequestSchedulingTests.cs)和[注册式用例](../tests/UIFramework.Tests/RegisteredSchedulingTests.cs)覆盖入队、执行、撤回、回滚与结果交付。两类入口共用宿主帧、受理顺序、最终写入检查和原生写入回滚记录。注册式保留原有生命周期和 Task 接口。启动导航的自定义宿主需实现 `IUIFrameHost`，在 UI 线程每帧推进 `Clock.Advance(deltaSeconds)`。附加节点和绑定已有 Tab 仍是初始化操作。
 
-**验证范围。** 基于 `main-dev` 的独立快照，Release 通过 Core 447、MVVM 334、MVVM 生成器 19 项。另用 22 个独立用例复核重叠请求、两套入口交错提交及写入失败。Godot 4.7.2 .NET 无头原生场景通过，客户端 192 项、寿命 19 项通过。Unity 2022.3.62f3 隔离 Play Mode 通过 Core 12 项和客户端 47 项，全程 `-batchmode -nographics`，日志核对 Null 设备。只在隔离副本调整旧版包依赖和 Weaver。未验证 Unity 6、图形效果和导出包。#6 至 #10 未合入本分支，合并后的联合回归另行记录。
+**调度初验。** 调度提交 `6b99d14` 的独立快照，Release 通过 Core 447、MVVM 334、MVVM 生成器 19 项。另用 22 个独立用例复核重叠请求、两套入口交错提交及写入失败。Godot 4.7.2 .NET 无头原生场景通过，客户端 192 项、寿命 19 项通过。Unity 2022.3.62f3 隔离 Play Mode 通过 Core 12 项和客户端 47 项，全程 `-batchmode -nographics`，日志核对 Null 设备。只在隔离副本调整旧版包依赖和 Weaver。未验证 Unity 6、图形效果和导出包。#6 至 #10 未合入本分支，合并后的联合回归另行记录。
+
+### 10.8 精简公开接口
+
+**已确认 A 至 F。** 本次直接更新源码调用、两端 Demo、测试及中英文指南。保留注册式和强类型两套导航入口，G 暂不实施。下游项目升级时需重新编译。
+
+| 项 | 调用方迁移 | 回归重点 |
+| --- | --- | --- |
+| A | Tab 改用 `SwitchAsync(name)` | 同一 View 类型可以有多个名字，找不到名字仍报错 |
+| B | 两端统一用 `UIFramework.Transitions.Select` | 引擎继续提供各自的效果工厂 |
+| C | 在 `ui.GetMvvm()` 上调用 `RegisterFactory` | 注册与创建使用同一运行时 |
+| D | 无动画用 `Transitions.None`，要求运行对象时用 `Transitions.None.Create(context)` | 即时运行仍遵守取消令牌 |
+| E | 通过 `node.TransitionState` 读取阶段和进度，保留 `IsTransitioning` | 仅播放中有当前阶段，无快照时进度为零，终态保留最后进度 |
+| F | 容器仅保留 `DefaultTransition` | 请求指定效果优先，其次是 View、直接容器和上下文。上下文默认 `Transitions.None`。显式 None 终止继承，注册式保留 `playAnimation: false` |
+
+**迁移注意。** 过去只配置上下文默认效果的项目，强类型窗口也会继承该效果。需要保持即时显示的窗口可指定 `Transitions.None`。直接返回仍复用配对效果，返回请求可显式覆盖。详见[转场指南](site/manual/transitions.md)。
+
+**最终复验。** 加入无目标返回依赖、A 至 F 和自定义容器通知时序后，Release 通过 Core 463、MVVM 334、MVVM 生成器 19 项，另有 22 个独立调度用例通过。Core 示例 18 项、Godot 教程 13 项通过。两端按 10.7 同样的无头配置复跑，Unity 12 + 47 项、Godot 原生场景及 19 + 192 项通过。包内 Core、MVVM DLL 和 PDB 与对应 Release 产物一致。静态检查覆盖 100 份 Markdown 和 32 对双语页面。
+
+**集成顺序。** 本分支以 `bec0515` 为基线。#9（`57b6bf4`）源码合并演练通过 463 + 336 + 23 项 .NET 测试。实际合入时应从合并后的源码重建 MVVM DLL 和 PDB。#6、#7、#10 属于同一组叠加改动，需统一处理转场、Tab 和移除前子操作检查。#8 需保留输入路由及未激活容器保护。上述分支仍由仓库所有者审核，尚未在同一版本完成联合验收。
 
 ## 旧版基线与验证重点
 

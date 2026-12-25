@@ -278,14 +278,7 @@ stack 不提供 SwitchAsync。历史和实例复用的精确规则待定。
 
 ### 3. Tab 切换
 
-项目提供强类型的 Tab 容器引用：
-
-```csharp
-await tabs.SwitchAsync<EquipmentView>();
-await tabs.SwitchAsync<MaterialsView>();
-```
-
-如果页面没有具体业务 View 类，可以直接按名称切换：
+所有 Tab 都按容器内已绑定的名字切换。同一个 View 类型可用于多个项。
 
 ```csharp
 await tabs.SwitchAsync("Graphics");
@@ -413,7 +406,7 @@ V1 范围建议、默认规则、开发阶段及验收标准统一维护在 [V1 
 | ContainerNode | 容器共享异步操作控制，不公开 Push / Switch / Open |
 | PanelContainerNode | OpenAsync<T>(args = null, playAnimation = true, cancellationToken = default)、TryGet<T>、HideAsync、ShowAsync、CloseAsync；注册模式决定容器内 Single/Multiple，隐藏保留，关闭销毁 |
 | StackContainerNode | PushAsync<T>(args = null, playAnimation = true, cancellationToken = default)、PopAsync、PopToAsync、Current、History；覆盖保留，返回恢复原实例，移除项销毁 |
-| TabContainerNode | BindAsync(name, node, embeddedElement, token)、SwitchAsync(name, playAnimation = true, cancellationToken = default)、SwitchAsync<T>、Items、CurrentName；仅绑定既有项 |
+| TabContainerNode | BindAsync(name, node, embeddedElement, token)、SwitchAsync(name, playAnimation = true, cancellationToken = default)、Items、CurrentName；仅绑定既有项 |
 | ModalContainerNode | OpenAsync<T>、CloseAsync(node)、CloseToAsync(target)、ShowDialogAsync<T,TResult>；单步关闭或一次返回下层实例，持有输入并恢复焦点；ConfigureBackdrop、RequestDismissAsync、CurrentBackdrop 管理遮罩 |
 | DialogNode<TResult> | 可选结果契约，Complete(result)；普通模态窗口仍可为一般 UINode，不要求继承此类 |
 | GodotUIElement | owned 动态场景与 borrowed 内嵌 Control 句柄；显隐、输入、排序及按所有权销毁 |
@@ -875,7 +868,7 @@ USN 还公开转场期间交互控制及动画进度等选项。本工程已有�
 
 建议重构 IUITransition，以不可变转场上下文传入节点、容器、源/目标、生命周期原因和进入/退出阶段；优先复用现有上下文信息，不建立第二套历史。配置使用同步 API，执行和取消仍可等待。Godot 适配层提供可直接使用的淡入淡出、滑动、缩放及引擎动画接入；核心只定义流程和契约，不实现 Tween、坐标或引擎动画资源。
 
-默认配置与节点覆盖应有明确优先级。默认 Instant 是主动配置，不是失败后的降级。V4 不做伙伴名称正则匹配、动画组合语言或通用 Timeline 编辑器。绘制先后按具体转场需要处理，不内置项目层级枚举；Godot Container 的布局约束需在滑动实现中考虑，不能直接移动受布局控制的根而宣称通用。
+未配置时使用 `Transitions.None`，转场失败时保留原始异常。V4 不做伙伴名称正则匹配、动画组合语言或通用 Timeline 编辑器。绘制先后按具体转场需要处理，不内置项目层级枚举；Godot Container 的布局约束需在滑动实现中考虑，不能直接移动受布局控制的根而宣称通用。
 
 实际采用 `node.Transition = ...` 直接配置；`IUITransition.Create(TransitionContext)` 创建独立执行对象，执行对象的 PlayAsync/Restore 替换旧契约。提交前失败/取消恢复动画实际修改的透明度、位置、缩放及临时排序；恢复失败保留原异常。V4 并行播放源/目标动画，不开放同容器操作并发或操作排队。
 
@@ -920,10 +913,10 @@ API 方向：容器同步配置遮罩提供方及共享/逐层方式；业务声
 实际 API（GodotTransitions 属于 Godot 适配器，非纯核心）：
 
 ```csharp
-ui.DefaultTransition = GodotTransitions.Fade(duration: 0.15);
-inventoryStack.ChildTransition = GodotTransitions.SlideHorizontal(duration: 0.20);
-settingsBody.ChildTransition = GodotTransitions.Fade(duration: 0.12);
-modals.ChildTransition = GodotTransitions.ScaleFade(duration: 0.16, fromScale: 0.94);
+ui.DefaultTransition = GodotTransitions.Fade();
+inventoryStack.DefaultTransition = GodotTransitions.SlideHorizontal();
+settingsBody.DefaultTransition = GodotTransitions.Fade();
+modals.DefaultTransition = GodotTransitions.ScaleFade();
 
 await inventoryStack.PushAsync<ItemDetailsView>(itemArgs);
 await inventoryStack.PopAsync();
@@ -931,7 +924,7 @@ await settingsBody.PushAsync<GraphicsView>();
 await tabs.SwitchAsync("Materials");
 ```
 
-优先级为节点显式 Transition → 直接管理容器的 ChildTransition → UIContext.DefaultTransition；Context 默认 Instant。Node/Container 未配置表示明确继承配置，不是异常后的兜底；显式 Instant 禁用本节点动画。ChildTransition 仅针对该容器直接管理项，不穿透到后代容器，不改变容器自身进入/退出；父窗口动画带动资源子树，但不重播所有子节点生命周期与动画。DefaultTransition 是项目级动画配置，不创建默认项目节点。
+强类型和注册式使用同一优先级。依次取请求显式配置、View 的 `Transition`、直接容器的 `DefaultTransition`、上下文的 `DefaultTransition`。上下文初值是 `Transitions.None`。显式指定 `Transitions.None` 即停止继承。注册式调用的 `playAnimation: false` 直接跳过动画。容器配置仅针对直接管理的子项，不影响自身和后代容器。
 
 单界面覆盖放在构造或初始化中，在首次进入前完成：
 
@@ -948,7 +941,7 @@ public ConfirmView()
 
 public StaticPanelView()
 {
-    Transition = new InstantTransition();
+    Transition = Transitions.None;
 }
 ```
 
@@ -1219,8 +1212,6 @@ Task PopToAsync(UINode target, bool playAnimation = true,
     CancellationToken cancellationToken = default);
 Task SwitchAsync(string name, bool playAnimation = true,
     CancellationToken cancellationToken = default);
-Task SwitchAsync<T>(bool playAnimation = true,
-    CancellationToken cancellationToken = default) where T : UINode;
 // Show/Hide/Close 同样采用 (node, playAnimation = true, cancellationToken = default)。
 ```
 
@@ -1230,7 +1221,7 @@ Panel Open 统一为一个核心签名，省略 args 或显式传 null 都表示
 
 资源等待、初始化、Entering/Exiting、提交、Entered/Exited、输入/焦点交接及清理完整执行，失败继续传播。调用仍可能需要等待，保留 Async；不能提供阻塞式同步 Open。业务自己在生命周期内执行的动画不受此开关自动控制，也不尝试暂停任意引擎动画。
 
-`true` 采用已配置的配方，其中明确配置的 InstantTransition 仍是即时表现；该参数不是强制所有项必有动画。Panel 已显示 Single 的重复 Open 仍返回现有实例，不因 true 重播。ShowDialog 的该参数覆盖它所管理的开场和最终关闭；Complete(result) 保持同步结果提交，不新增动画控制。等待取消后的必要关闭也沿用这次调用的开关并继续观察异常。
+`true` 采用已配置的配方，其中明确配置的 `Transitions.None` 仍是即时表现；该参数不是强制所有项必有动画。Panel 已显示 Single 的重复 Open 仍返回现有实例，不因 true 重播。ShowDialog 的该参数覆盖它所管理的开场和最终关闭；Complete(result) 保持同步结果提交，不新增动画控制。等待取消后的必要关闭也沿用这次调用的开关并继续观察异常。
 
 Source Generator 类型化入口同步增加并传递 `playAnimation`，包括自动对话框调用；业务参数仍保持生成的具体类型。旧签名调用点、Demo 和测试同步迁移，不留兼容转发重载。此次只有一个操作选项，不预建装满未来字段的 Options 类型，也不增加逐次传入源/目标配方的第二套配置。
 
@@ -1255,7 +1246,7 @@ var scale = GodotTransitions.ScaleFade();
 
 ui.DefaultTransition = fade;
 
-pages.ChildTransition = Transitions.Select(context => context.Phase switch
+pages.DefaultTransition = Transitions.Select(context => context.Phase switch
 {
     TransitionPhase.PushEnter => slide,
     TransitionPhase.PushExit => fade,
@@ -1278,7 +1269,7 @@ Transition = Transitions.Select(context => context.Phase switch
 });
 
 // 基础 Node 按名称选择，不要求具体 View 类型。
-tabs.ChildTransition = Transitions.Select(context =>
+tabs.DefaultTransition = Transitions.Select(context =>
     context.Phase == TransitionPhase.Enter &&
     context.Source?.Name == "General" && context.Target?.Name == "Graphics"
         ? scale
@@ -1321,9 +1312,9 @@ Source 是该操作切换的起点，Target 是将显示/恢复的项；两侧�
 
 #### 配置继承、解析和异常
 
-配置入口保持 `ui.DefaultTransition`、`container.ChildTransition`、`node.Transition`，值仍为 IUITransition。选择所用整套配方依次为：Node 非 null → 直接管理 Container.ChildTransition 非 null → Context.DefaultTransition。Node/Container 的 null 明确表达继承，未配置默认仍采用 Context 的既有 InstantTransition；与函数返回 null 完全不同。
+`UIFramework.Transitions.Select` 由 Core 提供。两端使用各自的效果工厂，选择器共用同一个入口。请求、节点和直接容器的 null 表示继承。显式指定 `Transitions.None` 跳过播放。实现 `IUITransition.Create` 需要返回即时运行对象时使用 `Transitions.None.Create(context)`。
 
-选中普通配方就直接执行；选中 Transitions.Select 包装配方，则用本动画项的上下文同步求值一次，冻结返回的具体配方。没有函数规则列表、阶段槽查找或跨层合并。项目在函数里明确写默认分支，如 `_ => fade`；包装函数没有自动默认配方参数。无动画场景返回明确的 InstantTransition。
+选中普通配方就直接执行；选中 Transitions.Select 包装配方，则用本动画项的上下文同步求值一次，冻结返回的具体配方。没有函数规则列表、阶段槽查找或跨层合并。项目在函数里明确写默认分支，如 `_ => fade`；包装函数没有自动默认配方参数。无动画场景返回明确的 `Transitions.None`。
 
 Select 参数为 null 是配置错误；选择函数抛出异常或返回 null 是操作错误，记录并传播，不尝试容器/Context 配方、不自动改为无动画。真实配方的 Create 返回 null、播放/恢复失败继续按现有异常协议处理。只有调用方显式 playAnimation:false 才正常略过选择与动画执行。
 
@@ -1365,7 +1356,7 @@ Demo 使用已有设置内嵌页面验证名称选择与单次即时切换，背
 | RenderingOrder | 新增 Node.TransitionOrder，转场期间比较源/目标优先级并在结束恢复原显示顺序 |
 | 简单动画的 Delay/Duration/Ease、Before/After 位置/缩放/透明度 | GodotTransitionFrame + GodotTransitions.Simple；预设同样接受 delay/transition/ease |
 | Left/Top/Right/Bottom/Center 对齐 | RelativeOffset 使用目标原始 Size 的倍数，任意二维位置即可覆盖五种方向，无需再建立枚举；Godot 向下为正 Y |
-| IsTransitioning、动画类型、进度与通知 | Node 的 IsTransitioning、CurrentTransitionPhase、TransitionProgress、TransitionState 和 TransitionChanged |
+| IsTransitioning、动画类型、进度与通知 | Node 的 IsTransitioning、TransitionState 和 TransitionChanged |
 | 自定义伙伴动画与 Timeline | IUITransition/IUITransitionRun + Source/Target，自定义进度通过 context.ReportProgress；Godot AnimationPlayer 是当前后端的编辑器动画对应能力 |
 
 SimpleTransitionAnimationObject 当前源码 Duration 返回 _duration，而 Behaviour 返回 _delay + _duration，二者不一致；不照搬这个细节。本工程等待总时长严格为 delay + duration。Unity Inspector/Timeline 组件与完整 Unity 适配不在交付范围，不能宣称所有 USN 编辑器功能已覆盖。Godot 使用 [Tween.InterpolateValue](https://docs.godotengine.org/en/stable/classes/class_tween.html#class-tween-method-interpolate-value) 计算缓动，不为同一 Control 属性并行创建多个引擎 Tween。
@@ -1398,11 +1389,11 @@ AnimationPlayer 继续要求非循环、未被其他播放占用的动画，新�
 
 ### 11.4 运行状态与观察
 
-Node 提供 `bool IsTransitioning`、`TransitionPhase? CurrentTransitionPhase`、`float TransitionProgress`、`TransitionState? TransitionState` 和同步 `event Action<TransitionState> TransitionChanged`。快照包含 Context、Stage、Progress、IsRunning。Stage 为 Preparing、Playing、Completed、Canceled、Failed；阶段仍使用已有六种 TransitionPhase。没有进度条服务或诊断分析系统。
+Node 提供 `bool IsTransitioning`、`TransitionState? TransitionState` 和同步 `event Action<TransitionState> TransitionChanged`。快照包含 Context、Stage、Progress、IsRunning。Stage 为 Preparing、Playing、Completed、Canceled、Failed；阶段仍使用已有六种 TransitionPhase。没有进度条服务或诊断分析系统。
 
 进入/退出准备前发布 Preparing(0)，选择失败也结束为 Failed；动画执行前发布 Playing(0)，后端按时间报告中间进度。配方和表现恢复成功后发布 Completed(1)；准备/播放/恢复/观察失败和取消保持最后进度，并明确发布 Failed/Canceled，不假装完成。状态在动画流程结束时结束，不包含资源加载、提交后的业务通知或销毁等待，也不表示整个容器操作已经成功；最终结果仍以 await 容器 API 为准。新资源初始化时尚未进入转场，HasEntered 与转场信息分别承担生命周期与动画职责。
 
-playAnimation:false 仍有 Preparing→Completed，以便外部观察切换准备；没有 Playing 或中间动画进度，必要生命周期仍可等待。没有显示变化的已显示 Single 重开不发布新转场。终态保留最后快照/进度供查询，IsTransitioning=false、CurrentTransitionPhase=null；新一轮重新从 0 开始。
+playAnimation:false 仍有 Preparing→Completed，以便外部观察切换准备；没有 Playing 或中间动画进度，必要生命周期仍可等待。没有显示变化的已显示 Single 重开不发布新转场。终态保留最后快照/进度供查询，`IsTransitioning` 为 false。仅在 `state.IsRunning` 时用 `state.Context.Phase` 读取进行中的阶段，进度用 `node.TransitionState?.Progress ?? 0`；新一轮重新从 0 开始。
 
 自定义 IUITransitionRun 使用 `context.ReportProgress(float)` 报告 0..1 的有限单调时间值，不得在选择/准备/终态后报告。未报告中间值的自定义配方只提供开始和最终完成，不伪造平滑进度；框架管理的上下文在结束后拒绝过期报告。手动构造 Context 用于独立执行配方时，没有框架状态观察者，但参数与宿主访问仍校验。
 
@@ -1683,7 +1674,7 @@ using UIFramework.Unity;
 var ui = UnityUI.Create(canvas, eventSystem);
 ui.Register<InventoryView>("UI/Inventory"); // Resources 相对路径，无扩展名。
 var pages = await ui.Root.CreateContainerAsync<StackContainerNode>("Pages", pageMount);
-pages.ChildTransition = UnityTransitions.SlideHorizontal();
+pages.DefaultTransition = UnityTransitions.SlideHorizontal();
 await pages.PushAsync<InventoryView>();
 
 var dialogs = await ui.Root.CreateContainerAsync<ModalContainerNode>("Dialogs", modalMount);
@@ -1842,7 +1833,7 @@ Godot 购买确认改为单个命令执行购买、CloseToAsync、奖励展示�
 
 安装模块后自动为 Context 创建 Runtime、配置节点扩展并接入引擎任务观察。普通 .NET 的项目启动入口由 Weaver 注入注册调用；Godot 源码插件通过模块入口注册宿主适配，Unity 通过原生运行时／编辑器加载入口注册。重复注册幂等，重复织入不重复添加启动调用。
 
-项目只使用节点绑定和 Context.RegisterViewModelFactory／GetSharedViewModel／WhenMvvmIdleAsync。跨 Context 共享使用 second.ShareMvvm(first)，需在创建节点前配置；引用计数由内部维护，最后一个 Context 自动释放 Runtime。ConfigureMvvm 保留给模块适配、隔离预览及低层测试，不作为入门初始化步骤。
+项目只使用节点绑定和 `ui.GetMvvm().RegisterFactory(...)`、`ui.GetSharedViewModel(...)` 和 `ui.WhenMvvmIdleAsync()`。跨 Context 共享使用 second.ShareMvvm(first)，需在创建节点前配置；引用计数由内部维护，最后一个 Context 自动释放 Runtime。ConfigureMvvm 保留给模块适配、隔离预览及低层测试，不作为入门初始化步骤。
 
 两端 Demo 移除 Runtime 构造、启用和释放；项目订阅节点仅负责自身模型事件，不再承担 MVVM 生命周期。验证：核心 157、MVVM 34（包括无 VM 声明时的启动织入、自动初始化／释放、共享 Context 最后释放）、Godot 客户端 139、原生 MVVM 14、Unity Play Mode 26、WebGL IL2CPP 高裁剪 17 项通过。Godot 编辑器来源／Undo／配置恢复，Unity 编辑器 Undo／Prefab Override／预览恢复通过。源码构建无警告无错误，中英文文档链接／代码一致性及站点构建通过。
 
@@ -4273,14 +4264,15 @@ await pages.PushAsync(Views.ItemDetails, itemId, transition: fade);
 ```csharp
 var group = request.Transition
     ?? target.Transition
-    ?? container.DefaultTransition;
+    ?? container.DefaultTransition
+    ?? ui.DefaultTransition; // 初值为 Transitions.None
 ```
 
 **奖励弹窗示例。** 普通弹窗共用容器的缩放效果。奖励窗固定的演出可以随页面声明。若仅购买成功时使用特殊演出，可在购买成功的调用点传入 `transition: purchaseReward`，其他入口仍使用奖励窗本身的配置。
 
 #### 显式覆盖本次打开及其直接返回
 
-**直接返回原页面时使用本次打开所选转场组的返回效果。** 从背包以 `transition: fade` 打开盾牌详情，`PopAsync()` 直接回到这个背包时详情淡出。返回请求另行指定转场时以该请求为准。下一次正常打开详情重新解析配置。
+**直接返回原页面时使用本次打开所选转场组的返回效果。** 从背包以 `transition: fade` 打开盾牌详情，`PopAsync()` 直接回到这个背包时详情淡出。返回请求另行指定转场时以该请求为准。显式的 `Transitions.None` 同样保留到直接返回。打开时没有配置任何效果，则返回时可以使用新设置的默认效果。下一次正常打开详情重新解析配置。
 
 | 已用 `transition: fade` 打开盾牌详情 | 选择依据 | 动画结果 |
 | --- | --- | --- |
