@@ -24,6 +24,14 @@ public sealed class RecordingLifecycle : NodeLifecycle
 
 public class LifecycleTests
 {
+    private sealed class DelayedCleanup(Task cleanup) : UINode
+    {
+        protected override Task OnDisposeAsync()
+        {
+            return cleanup;
+        }
+    }
+
     private sealed class FailingPage : CounterView
     {
     }
@@ -242,6 +250,57 @@ public class LifecycleTests
         // The rejected notification must not publish a result; an external event can still answer.
         dialog.Complete(false);
         await modals.CloseAsync(dialog);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkerCleanupReturnsToHostBeforeTheNextLifecycleCallback(bool fail)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var host = new ManualHost();
+            await using var ui = new UIContext(host, new TestHost(), host);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var node = new DelayedCleanup(gate.Task);
+            var lifecycle = new RecordingLifecycle();
+            node.AddLifecycle(lifecycle);
+            await node.AttachAsync(ui.Root, "Details");
+            var closing = node.DisposeAsync().AsTask();
+            var failure = new IOException("cleanup");
+            var worker = new Thread(() =>
+            {
+                if (fail) gate.SetException(failure);
+                else gate.SetResult();
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.DoesNotContain("dispose", lifecycle.Events);
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                host.Pump();
+                return closing.IsCompleted;
+            }, TimeSpan.FromSeconds(3)));
+            if (fail)
+            {
+                Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => closing));
+                Assert.Same(failure, Assert.Single(host.Errors));
+            }
+            else
+            {
+                await closing;
+                Assert.Empty(host.Errors);
+            }
+            Assert.Equal(1, lifecycle.Events.Count(step => step == "dispose"));
+            Assert.Equal(NodeState.Disposed, node.State);
+            Assert.Empty(ui.Root.Children);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
     }
 
     [Fact] public async Task DisposalCancellationSharesTheAlreadyPublishedTask()

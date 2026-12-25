@@ -38,6 +38,15 @@ public class ClosingVm : IDisposable, IAsyncDisposable
 
 public class RuntimeTests
 {
+    private sealed class DisposingNode(Action disposing) : UINode
+    {
+        protected override Task OnDisposeAsync()
+        {
+            disposing();
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class HeldPosts(BlockingCollection<Action> posts) : SynchronizationContext
     {
         public override void Post(SendOrPostCallback callback, object? state)
@@ -947,6 +956,84 @@ public class RuntimeTests
             Assert.Single(assets.Released);
             Assert.Equal(0, runtime.PendingTaskCount);
             Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task WorkerAssetCleanupReturnsToUiForTheNextVmAndNode(bool fail, bool disposeContext)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var host = new ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var frames = new MvvmFrameDriver();
+            frames.Attach(runtime);
+            var ui = new UIContext(host, new Loader(), host);
+            var assets = new Assets();
+            ui.ConfigureMvvm(runtime, assets: assets);
+            var calls = new List<(string Step, int Thread)>();
+            var node = new DisposingNode(() => calls.Add(("node", Environment.CurrentManagedThreadId)));
+            await node.AttachAsync(ui.Root, "Order");
+            var dialog = node.CreateViewModel<ClosingVm>("Dialog");
+            node.CreateViewModel<OwnedVm>("Asset");
+            var pending = new TaskCompletionSource(disposeContext
+                ? TaskCreationOptions.RunContinuationsAsynchronously : TaskCreationOptions.None);
+            assets.Disposing = () => new ValueTask(pending.Task);
+            assets.Releasing = () => calls.Add(("asset", Environment.CurrentManagedThreadId));
+            dialog.Release = () =>
+            {
+                calls.Add(("dialog", Environment.CurrentManagedThreadId));
+                return Task.CompletedTask;
+            };
+
+            var close = (disposeContext ? ui.DisposeAsync() : node.DisposeAsync()).AsTask();
+            var failure = new IOException("asset cleanup");
+            var worker = new Thread(() =>
+            {
+                if (fail) pending.SetException(failure);
+                else pending.SetResult();
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.Empty(calls);
+            Assert.False(close.IsCompleted);
+
+            // A frame can run under a different context than the original disposal request.
+            SynchronizationContext.SetSynchronizationContext(new InlineContext());
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                frames.Tick();
+                if (disposeContext) host.Pump();
+                return close.IsCompleted;
+            }, TimeSpan.FromSeconds(3)));
+            Assert.Equal(new[] { ("asset", host.ThreadId), ("dialog", host.ThreadId), ("node", host.ThreadId) }, calls);
+            if (fail)
+            {
+                Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => close));
+                Assert.Contains(failure, host.Errors);
+            }
+            else
+            {
+                await close;
+                Assert.Empty(host.Errors);
+            }
+            Assert.Equal(NodeState.Disposed, node.State);
+            Assert.Null(node.Parent);
+            // A failed scope must already be unregistered when its context shuts down.
+            if (!disposeContext) await ui.DisposeAsync();
+            Assert.True(runtime.IsDisposed);
+            Assert.Single(assets.Released);
+            Assert.Equal(1, dialog.Disposals);
         }
         finally
         {

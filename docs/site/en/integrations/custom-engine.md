@@ -54,6 +54,14 @@ await ui.DisposeAsync();
 
 host, loader, logger and mountElement are project implementations.
 
+## Deliver asynchronous results
+
+If asynchronous work can finish on a worker and there is no UI `SynchronizationContext`, your host must implement `IUIFrameHost` because `IUIHost` alone cannot dispatch callbacks to the UI thread.
+
+In `IUIFrameHost.Observe`, deliver the completion callback on the UI thread that created the `UIContext` even if the task fails or is canceled. Run the wake callback from `RegisterCancellation` on that thread too. The framework handles the result and [invokes subsequent lifecycle callbacks](../manual/async-and-errors.md#resuming-on-the-ui-thread) there.
+
+Without a `SynchronizationContext`, keep processing callbacks from **the same host** on that thread during waits and shutdown until cleanup finishes. If MVVM is enabled, keep calling `frames.Tick()` as shown below. Blocking the UI thread can stall cleanup.
+
 ## Drive the optional MVVM module
 
 Choose one UI-thread point after game logic and before UI layout. In this example the engine exposes a `BeforeUILayout` event that also runs while the pause menu is open. Register one driver per engine loop.

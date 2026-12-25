@@ -424,20 +424,23 @@ public class UINode : IUINode
         try
         {
             Exception? first = null;
-            async Task Attempt(Func<Task> action)
+            Action<Exception> failed = ex =>
             {
-                try { await action(); }
-                catch (Exception ex)
-                {
-                    Context.Report(ex, $"Dispose {GetType().Name}/{Name} ({Id})");
-                    if (first == null) first = ex; else UIFailure.AddSecondary(first, ex);
-                }
+                Context.Report(ex, $"Dispose {GetType().Name}/{Name} ({Id})");
+                if (first == null) first = ex; else UIFailure.AddSecondary(first, ex);
+            };
+            UIContext.CleanupTask Attempt(Func<Task> action)
+            {
+                Task task;
+                try { task = action(); }
+                catch (Exception error) { failed(error); task = Task.CompletedTask; }
+                return new UIContext.CleanupTask(Context.Host, task, failed);
             }
             await Attempt(() => { if (this is IDialogResult dialog) dialog.EndSession(); _lifetime.Cancel(); return Task.CompletedTask; });
-            if (_busy != 0 && _idle != null) await _idle.Task;
+            if (_busy != 0 && _idle != null) await new UIContext.CleanupTask(Context.Host, _idle.Task);
             if (this == Context.Root) await Attempt(Context.ShutdownKernelAsync);
             await Attempt(WaitForOperationsAsync);
-            if (_transitionParticipants != 0) await _transitionsIdle!.Task;
+            if (_transitionParticipants != 0) await new UIContext.CleanupTask(Context.Host, _transitionsIdle!.Task);
             await Attempt(() =>
             {
                 SetLocalState(false, false);
@@ -449,13 +452,13 @@ public class UINode : IUINode
                 return Task.CompletedTask;
             });
             foreach (var child in Enumerable.Reverse(_children.ToArray()))
-                await Attempt(async () => await child.DisposeAsync());
+                await Attempt(() => child.DisposeAsync().AsTask());
             foreach (var extension in _initializedExtensions.AsEnumerable().Reverse())
-                await Attempt(async () => await extension.DisposeAsync(this));
+                await Attempt(() => extension.DisposeAsync(this).AsTask());
             await Attempt(OnDisposeAsync);
             foreach (var handler in _initializedHandlers.AsEnumerable().Reverse())
                 await Attempt(() => handler.DisposeAsync(Owner));
-            if (Element != null) await Attempt(async () => await Element.DisposeAsync());
+            if (Element != null) await Attempt(() => Element.DisposeAsync().AsTask());
             await Attempt(() => { ResourceLease?.Dispose(); ResourceLease = null; return Task.CompletedTask; });
             var formerParent = Parent;
             await Attempt(() =>
