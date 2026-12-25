@@ -23,7 +23,8 @@ internal sealed partial class WindowRequest
     private List<IUIElement>? _preview;
     internal bool Playing => _playback != null;
     internal bool Previewing => _preview != null;
-    internal bool Stopping => Revoked || _playbackFailure != null || _playback!.IsCancellationRequested;
+    private bool LostSource => StackReturn && _source?.State != NodeState.Ready;
+    internal bool Stopping => Revoked || LostSource || _playbackFailure != null || _playback!.IsCancellationRequested;
 
     private IUITransition? Choose(CancellationToken token)
     {
@@ -31,7 +32,7 @@ internal sealed partial class WindowRequest
             return null;
         _source = Current as PageView;
         if (_source?.IsVisible != true) _source = null;
-        if (_source == Next) return null;
+        if (_source == Next || LostSource) return null;
         _closing = Reason is LifecycleReason.Return or LifecycleReason.Close or LifecycleReason.Hide;
         if (!_closing) _from = (_source as WindowViewBase)?.Self;
         else if (_source is WindowViewBase source && Reason != LifecycleReason.Hide &&
@@ -82,6 +83,12 @@ internal sealed partial class WindowRequest
     internal void RestorePreview()
     {
         if (_preview == null) return;
+        // A destroyed destination owns teardown of its entire display tree.
+        if (StackReturn && Next?.State != NodeState.Ready)
+        {
+            _preview = null;
+            return;
+        }
         Exception? first = null;
         for (int i = _preview.Count - 1; i >= 0; i--)
         {
@@ -170,7 +177,7 @@ internal sealed partial class WindowRequest
     internal void StartPlayback(UIKernel.Receipt wake, CancellationToken token)
     {
         var recipe = _recipe;
-        if (recipe == null || recipe is InstantTransition) return;
+        if (recipe == null || recipe is InstantTransition || LostSource) return;
         _wake = wake;
         _operationToken = token;
         _playback = new CancellationTokenSource();

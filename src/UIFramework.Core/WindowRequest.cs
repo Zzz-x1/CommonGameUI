@@ -28,6 +28,14 @@ internal sealed partial class WindowRequest
     internal PageView? Next;
     internal LifecycleReason Reason;
     internal bool Returning => Action == WindowAction.Pop;
+    private bool StackReturn => Action == WindowAction.PopTo && Owner is StackContainerNode;
+    internal bool Revoked
+    {
+        // A preceding close retires the opening normally. Only external loss cancels a live target.
+        get => field || StackReturn && (Owner.State != NodeState.Ready ||
+            Opening is { Closed: false } && View is { State: not NodeState.Ready });
+        set;
+    }
     internal WindowRef? Opening;
     internal WindowViewBase? View;
     internal bool NewOpening;
@@ -77,7 +85,7 @@ internal sealed partial class WindowRequest
         Owner = owner;
         Action = action;
         Opening = window;
-        View = window.Instance;
+        View = StackReturn && window.Instance?.State != NodeState.Ready ? null : window.Instance;
     }
 
     internal WindowRequest(ContainerNode stack, WindowAction action = WindowAction.Pop)
@@ -180,7 +188,8 @@ internal sealed partial class WindowRequest
                 foreach (var page in _pages)
                     if (page.View?.State is NodeState.Disposing or NodeState.Disposed) return false;
             }
-            if (_source != null && _source.State != NodeState.Ready || Next != null && Next.State != NodeState.Ready) return false;
+            if (!StackReturn && _source != null && _source.State != NodeState.Ready) return false;
+            if (Next != null && Next.State != NodeState.Ready) return false;
             if (Owner is EmbeddedTabs tabs)
                 return !Revoked && _parent is { Published: true } && tabs.ParentView.Window == _parent.Instance &&
                     (_page?.View == null || _page.View.State is NodeState.Ready or NodeState.Initializing);
@@ -241,6 +250,13 @@ internal sealed partial class WindowRequest
         if (Action != WindowAction.Open)
         {
             if (Action == WindowAction.Expire) return true;
+            if (StackReturn)
+            {
+                // Keep the exact destination. Covered pages can disappear during playback.
+                Next = View;
+                Reason = View!.IsVisible ? LifecycleReason.Show : LifecycleReason.Return;
+                return true;
+            }
             if (Owner is StackContainerNode or ModalContainerNode)
             {
                 if (Action == WindowAction.Close && Opening != Owner.Top)
@@ -347,6 +363,23 @@ internal sealed partial class WindowRequest
             }
         }
         if (Owner is EmbeddedTabs group && !Warm) group.Selected = _page;
+        if (StackReturn)
+        {
+            // Snapshot surviving entries only after the whole batch's native writes succeeded.
+            var history = Owner.Openings;
+            for (int i = history.Count - 1; i >= 0 && history[i] != Opening; i--)
+            {
+                var entry = history[i];
+                if (entry.Instance!.State == NodeState.Ready)
+                    (_removed ??= new()).Add(entry);
+                else
+                {
+                    // Unpublish the singleton now. Its ongoing disposal owns OnClose and release.
+                    entry.Closed = true;
+                    Owner.RemoveOpening(entry);
+                }
+            }
+        }
         if (_removed != null)
         {
             foreach (var entry in _removed)

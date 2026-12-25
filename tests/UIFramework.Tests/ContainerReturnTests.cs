@@ -89,28 +89,190 @@ public class ContainerReturnTests
     });
 
     [Fact]
-    public Task DestroyingAnIntermediatePageCancelsThePreparedReturn() => FrameTest.Run(async () =>
+    public Task QueuedPopToCancelsOnlyWhenItsLiveTargetWasExternallyDestroyed()
     {
-        var (ui, _) = Create(); await using var scope = ui;
-        var stack = await Attach<StackContainerNode>(ui);
-        var target = await stack.PushAsync<CounterView>();
-        var middle = await stack.PushAsync<CounterView>();
-        var top = await stack.PushAsync<CounterView>();
-        var gate = new ExitGate();
-        top.Transition = gate;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        var returning = stack.PopToAsync(target, cancellationToken: timeout.Token);
-        await gate.Started.Task.WaitAsync(timeout.Token);
-        Assert.Equal(new IUINode[] { target, middle, top }, stack.History);
-        await middle.DisposeAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => returning);
-        Assert.False(timeout.IsCancellationRequested);
-        Assert.Equal(new IUINode[] { target, top }, stack.History);
-        Assert.True(top.IsVisible && top.IsInteractive);
-        Assert.False(target.IsVisible);
-        await stack.PopAsync(playAnimation: false);
-        Assert.Same(target, stack.Current);
-    });
+        return FrameTest.Run(async () =>
+        {
+            var (ui, _) = Create();
+            await using var scope = ui;
+            var stack = await Attach<StackContainerNode>(ui);
+            var target = await stack.PushAsync<CounterView>();
+            var top = await stack.PushAsync<CounterView>();
+            var pending = stack.PopToAsync(target);
+            await target.DisposeAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Same(top, stack.Current);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopToAsync(target));
+
+            var pop = stack.PopAsync(playAnimation: false);
+            var expired = stack.PopToAsync(top);
+            await pop;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => expired);
+        });
+    }
+
+    [Theory]
+    [InlineData("normal")]
+    [InlineData("destroyed")]
+    [InlineData("disposing")]
+    public Task PopToKeepsPlayingWhenAnIntermediatePageDisappears(string scenario)
+    {
+        return FrameTest.Run(async () =>
+        {
+            var (ui, host) = Create();
+            await using var scope = ui;
+            var stack = await Attach<StackContainerNode>(ui);
+            var target = await stack.PushAsync<CounterView>();
+            var middle = new ArgumentView();
+            var record = new RecordingLifecycle();
+            var disposal = new GatedDispose();
+            middle.AddLifecycle(record);
+            if (scenario == "disposing") middle.AddLifecycle(disposal);
+            ui.Register(() => middle, "Details", cacheMode: NodeCacheMode.KeepAlive);
+            await stack.PushAsync<ArgumentView>("Details");
+            var top = await stack.PushAsync<CounterView>();
+            record.Events.Clear();
+
+            var end = new TaskCompletionSource<bool>();
+            int starts = 0;
+            CancellationToken playback = default;
+            top.Transition = Transitions.Async(context =>
+            {
+                starts++;
+                playback = context.CancellationToken;
+                return end.Task.WaitAsync(playback);
+            });
+            var returning = stack.PopToAsync(target);
+            FrameTest.Tick();
+            Assert.Equal(1, starts);
+            var removed = scenario == "normal" ? Task.CompletedTask : middle.DisposeAsync().AsTask();
+            try
+            {
+                Assert.False(playback.IsCancellationRequested);
+                Assert.False(returning.IsCompleted);
+                Assert.Same(top, stack.Current);
+                Assert.False(top.IsInteractive);
+                end.SetResult(true);
+                await returning.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Same(target, Assert.Single(stack.History));
+                Assert.True(target.IsInteractive);
+                Assert.Equal(1, starts);
+                Assert.False(playback.IsCancellationRequested);
+                Assert.Equal(1, top.Exited);
+                Assert.Equal(1, host.Loaded[2].Disposals);
+                Assert.Equal(scenario == "normal", middle.IsCached);
+            }
+            finally
+            {
+                disposal.Gate.TrySetResult(true);
+                await removed;
+            }
+            if (scenario != "normal")
+            {
+                Assert.Equal(new[] { "dispose" }, record.Events);
+                Assert.Equal(1, host.Loaded[1].Disposals);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("middle")]
+    [InlineData("source")]
+    [InlineData("target")]
+    [InlineData("rollback")]
+    public Task PopToValidatesTheSurvivingStackBeforePublishingTheBatch(string scenario)
+    {
+        return FrameTest.Run(async () =>
+        {
+            var (ui, _) = Create();
+            await using var scope = ui;
+            var stack = await Attach<StackContainerNode>(ui);
+            var target = await stack.PushAsync<CounterView>();
+            var middle = await stack.PushAsync<CounterView>();
+            var top = await stack.PushAsync<CounterView>();
+            var other = new StackContainerNode();
+            await other.AttachAsync(ui.Root, "Other");
+            var lost = scenario switch { "source" => top, "target" => target, _ => middle };
+            var error = new IOException("Failed input write");
+            other.DefaultTransition = Transitions.Async(async context =>
+            {
+                await lost.DisposeAsync();
+                ((MemoryElement)lost.Element!).EnableFailure = new IOException("Enabled expired page");
+                if (scenario == "rollback") ((MemoryElement)context.Node.Element!).EnableFailure = error;
+            });
+            var returning = stack.PopToAsync(target);
+            var opening = other.PushAsync<CounterView>();
+            if (scenario == "rollback")
+            {
+                Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => opening));
+                Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => returning));
+                Assert.Equal(new[] { target, top }, stack.History);
+                Assert.True(top.IsInteractive);
+                Assert.Null(other.Current);
+                return;
+            }
+            await opening;
+            if (scenario == "target")
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => returning);
+                Assert.Equal(new[] { middle, top }, stack.History);
+                Assert.True(top.IsInteractive);
+                return;
+            }
+            await returning.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Same(target, Assert.Single(stack.History));
+            Assert.True(target.IsInteractive);
+        });
+    }
+
+    [Theory]
+    [InlineData("source")]
+    [InlineData("sourceAndMiddle")]
+    [InlineData("sourceThenCancel")]
+    [InlineData("target")]
+    [InlineData("stack")]
+    [InlineData("cancel")]
+    public Task PopToPreservesOriginalDestinationWhenPlaybackIsInterrupted(string reason)
+    {
+        return FrameTest.Run(async () =>
+        {
+            var (ui, host) = Create();
+            await using var scope = ui;
+            var stack = await Attach<StackContainerNode>(ui);
+            var target = await stack.PushAsync<CounterView>();
+            var middle = await stack.PushAsync<CounterView>();
+            var top = await stack.PushAsync<CounterView>();
+            var gate = new ExitGate();
+            top.Transition = gate;
+            middle.Transition = new FailureTransition(new IOException("Unexpected second playback"));
+            using var cancel = new CancellationTokenSource();
+            var returning = stack.PopToAsync(target, cancellationToken: cancel.Token);
+            await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (reason == "sourceAndMiddle") await middle.DisposeAsync();
+            var sourceLost = reason is "source" or "sourceAndMiddle" or "sourceThenCancel";
+            var disposal = reason switch
+            {
+                "target" => target.DisposeAsync(),
+                "stack" => stack.DisposeAsync(),
+                _ when sourceLost => top.DisposeAsync(),
+                _ => default
+            };
+            if (reason is "cancel" or "sourceThenCancel") cancel.Cancel();
+            await disposal;
+            if (reason is "source" or "sourceAndMiddle")
+            {
+                await returning;
+                Assert.Same(target, Assert.Single(stack.History));
+                Assert.True(target.IsInteractive);
+                Assert.Empty(host.Errors);
+                return;
+            }
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => returning);
+            if (reason == "stack") return;
+            Assert.Same(sourceLost ? middle : top, stack.Current);
+            Assert.True(stack.Current!.IsInteractive);
+        });
+    }
 
     [Theory]
     [InlineData(ModalBackdropMode.Shared)]

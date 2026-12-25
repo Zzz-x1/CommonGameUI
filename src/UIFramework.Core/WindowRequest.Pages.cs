@@ -7,7 +7,7 @@ internal sealed partial class WindowRequest
     private List<EmbeddedTabs.Page>? _pages;
     private int _prepared;
     internal readonly bool Warm;
-    internal bool Demanded, Revoked, BudgetPaused;
+    internal bool Demanded, BudgetPaused;
 
     internal WindowRequest(EmbeddedTabs group, EmbeddedTabs.Page? page, bool warm)
     {

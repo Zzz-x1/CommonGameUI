@@ -57,7 +57,13 @@ await pages.PushAsync<ItemDetailsView>(new ItemArgs("sword-01"));
 await pages.PopToAsync(lobby);
 ```
 
-`PopToAsync` cleans all windows above the target and restores the original lobby without showing intermediate windows. Pass a concrete instance still in this stack’s history; targeting the current window completes without changes.
+`PopToAsync` cleans all windows above the target and restores the original lobby without showing intermediate windows. Passing a stale target or one from another stack is an error. If the target is already current when the request runs, the return succeeds without changes.
+
+Both the typed and registered APIs keep the original destination. If the engine destroys the lobby before the first tick, while the request is queued, or during playback, the return is canceled. Reopening the lobby cannot redirect the request.
+
+If the scene destroys the inventory during playback, the transition from item details to the lobby continues uninterrupted. The return succeeds with only the lobby left in the stack and input restored. The framework sends no further lifecycle notifications to the inventory and releases it only once.
+
+If the scene destroys item details, the stack uses the surviving history to return to the original lobby. Destroying the stack or withdrawing the request before the final commit check cancels the return. Requests such as `CloseAsync` still go through the queue.
 
 ## Avoid duplicate pages
 
@@ -82,7 +88,7 @@ same is the original inventory; details is closed. Supplying creation arguments 
 | Current | Current window; null when the stack is empty |
 | History | Instances from the earliest to the current window, including the current one |
 
-- When the top page is destroyed with its bound game object or scene, the stack reveals the previous instance and publishes changes in visibility and activation. This restoration skips return animations and the `OnEnteringAsync`/`OnEntered` pair. Use `OnActivated` for work that must run whenever a page becomes active again. Destroying a middle entry only removes that entry. Parent teardown does not reactivate pages.
+- When no return is in progress, destroying the top page’s bound game object or scene reveals the previous page. The stack publishes changes in visibility and activation. This restoration skips return animations and the `OnEnteringAsync`/`OnEntered` pair. Use `OnActivated` for work that must run whenever a page becomes active again. Destroying a middle entry only removes that entry. Parent teardown does not reactivate pages.
 - Only the current window is visible in a stable state; transitions may show both windows. Pass `playAnimation: false` to Push/Pop when no switching animation is needed.
 - `PopAsync` can remove the last window, leaving an empty stack. Popping an empty stack succeeds. Two submitted Pop requests return two steps in order; they are not merged. Back from the first window of a modal menu usually closes the whole flow; see [Stack inside Modal](modals-and-dialogs.md#one-window-with-multiple-menu-levels-modal--stack).
 - Popped windows are destroyed by default; KeepAlive enables [closed-instance caching](resources.md#closed-instance-caching). Cached windows are not history entries.

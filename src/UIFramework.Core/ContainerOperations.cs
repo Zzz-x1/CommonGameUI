@@ -6,14 +6,17 @@ internal class PresentationSession(ContainerNode container, UINode node)
 {
     internal readonly Guid ContainerId = container.Id;
     internal readonly UINode Node = node;
-    internal bool Ended;
+    internal bool Ended => EndTask != null;
+    internal bool Destroyed;
     internal Task? EndTask;
     private readonly TaskCompletionSource<Task> _closed = new();
 
     internal void End(Task completion)
     {
         if (Ended) return;
-        Ended = true; EndTask = completion;
+        // Normal navigation ends the opening before disposal. A lifetime loss ends it during disposal.
+        Destroyed = Node.State == NodeState.Disposing;
+        EndTask = completion;
         _closed.SetResult(completion);
     }
 
@@ -109,6 +112,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     private int _admitted;
     private Request? _active;
     private CancellationTokenSource? _execution;
+    private CancellationToken _commitLifetime;
     private TaskCompletionSource<bool>? _resume, _commit, _notify, _idle;
     private Exception? _failure, _error;
     private bool _stopping, _restart, _validated, _published, _finished, _advancing, _pendingCancellation;
@@ -364,11 +368,16 @@ internal sealed class ContainerOperations(ContainerNode owner)
         finally { _advancing = false; }
     }
 
-    internal Task ResumeOnFrame(bool afterInputLock = false)
+    internal Task ResumeOnFrame()
     {
-        if (_advancing && !afterInputLock || _stopping) return Task.CompletedTask;
+        return _advancing ? Task.CompletedTask : AwaitPreparation(nextFrame: true);
+    }
+
+    internal Task AwaitPreparation(bool nextFrame)
+    {
+        if (_stopping) return Task.CompletedTask;
         _resume = new TaskCompletionSource<bool>();
-        if (!_advancing) Wake();
+        if (nextFrame) Wake();
         return _resume.Task;
     }
 
@@ -379,10 +388,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
         resume?.TrySetResult(true);
     }
 
-    internal Task ReadyToCommit(UINode? target = null)
+    internal Task ReadyToCommit(UINode? target = null, CancellationToken lifetime = default)
     {
         if (_stopping) throw new OperationCanceledException();
         Entering = target;
+        _commitLifetime = lifetime;
         _commit = new TaskCompletionSource<bool>();
         if (!_advancing) Wake();
         return _commit.Task;
@@ -400,7 +410,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal void Validate()
     {
         if (_commit == null || _stopping) return;
-        _validated = Reconcile();
+        _validated = Reconcile() && !_commitLifetime.IsCancellationRequested;
     }
 
     internal void Publish(ExceptionDispatchInfo? failure = null)
@@ -409,6 +419,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         var commit = _commit;
         _commit = null;
         Entering = null;
+        _commitLifetime = default;
         _advancing = true;
         try
         {

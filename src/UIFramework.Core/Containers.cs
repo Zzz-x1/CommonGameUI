@@ -5,7 +5,7 @@ public abstract partial class ContainerNode : UINode
     private readonly Dictionary<Type, UINode> _cache = new();
     private protected object? FocusBeforeOperation { get; private set; }
     private ContainerOperations? _operations;
-    private ContainerOperations Operations { get { VerifyAccess(); return _operations ??= new ContainerOperations(this); } }
+    private protected ContainerOperations Operations { get { VerifyAccess(); return _operations ??= new ContainerOperations(this); } }
     internal Task ResumeOnFrame()
     {
         return Operations.ResumeOnFrame();
@@ -68,10 +68,12 @@ public abstract partial class ContainerNode : UINode
     {
         VerifyAccess();
         var session = (owner ?? throw new ArgumentNullException(nameof(owner))).Node.Presentation;
+        var liveReturn = this is StackContainerNode && session is { Ended: false };
         return Operations.Enqueue(operation, ct =>
         {
             if (session == null || session.ContainerId != Id)
                 throw new InvalidOperationException("The instance does not belong to this container.");
+            if (liveReturn && session.Destroyed) throw new OperationCanceledException();
             RequireOpening(session.Node, session);
             return ExecuteOperationAsync(operation, cancellation => action(session.Node, cancellation), ct, null, false);
         }, token, false, session, intent);
@@ -191,7 +193,7 @@ public abstract partial class ContainerNode : UINode
                 beforeLock?.Invoke();
                 if (Context.InputOwnerNode is { } modal) Context.RememberFocus(modal, FocusBeforeOperation);
                 LockOperation(true);
-                await Operations.ResumeOnFrame(afterInputLock: true);
+                await Operations.AwaitPreparation(nextFrame: false);
                 ct.ThrowIfCancellationRequested();
                 try { result = await action(ct); }
                 finally { await WaitForNotificationAsync(); }
@@ -298,7 +300,7 @@ public abstract partial class ContainerNode : UINode
         {
             await TransitionFlow.PrepareAsync(this, exit, enter, direction, playAnimation, lifetime.Token, accompanyingAnimation);
             lifetime.Token.ThrowIfCancellationRequested();
-            await Operations.ReadyToCommit(incoming ?? exit?.Target?.Node);
+            await Operations.ReadyToCommit(incoming ?? exit?.Target?.Node, lifetime.Token);
             lifetime.Token.ThrowIfCancellationRequested();
         }
         catch (Exception error)
@@ -479,22 +481,52 @@ public partial class StackContainerNode : ContainerNode
         if (target.Parent != this || target.State != NodeState.Ready || index < 0)
             throw new InvalidOperationException("Target must be a live instance in this stack's history.");
         if (index == _history.Count - 1) return true;
-        await ReturnCoreAsync(index, playAnimation, ct);
+        await ReturnCoreAsync(index, playAnimation, ct, followTarget: true);
         return true;
     }, cancellationToken);
 
-    private async Task ReturnCoreAsync(int targetIndex, bool playAnimation, CancellationToken ct)
+    private async Task ReturnCoreAsync(int targetIndex, bool playAnimation, CancellationToken ct, bool followTarget = false)
     {
-        var current = CurrentNode!;
-        var previous = targetIndex < 0 ? null : _history[targetIndex].Node;
-        var removed = _history.Skip(targetIndex + 1).Reverse().ToArray();
-        var exit = Describe(current, LifecycleReason.Close, current, previous);
-        var enter = previous == null ? null : Describe(previous, LifecycleReason.Return, current, previous);
-        using var participants = CancellationTokenSource.CreateLinkedTokenSource(removed.Select(entry => entry.Node.Lifetime).Append(ct).ToArray());
-        await PrepareChangeAsync(exit, enter, participants.Token, playAnimation, TransitionDirection.Backward);
-        // Removing an unrelated earlier page during preparation can shift the target index.
-        _history.RemoveRange(_history.Count - removed.Length, removed.Length);
-        foreach (var entry in removed) MarkClosed(entry.Node);
+        var target = targetIndex < 0 ? null : _history[targetIndex];
+        var previous = target?.Node;
+        UINode current;
+        LifecycleContext exit;
+        LifecycleContext? enter;
+        while (true)
+        {
+            var source = _history[^1];
+            current = source.Node;
+            exit = Describe(current, LifecycleReason.Close, current, previous);
+            enter = previous == null ? null : Describe(previous, LifecycleReason.Return, current, previous);
+            try
+            {
+                // Only the two endpoints own the transition.
+                await PrepareChangeAsync(exit, enter, ct, playAnimation, TransitionDirection.Backward);
+                break;
+            }
+            catch (OperationCanceledException) when (followTarget && source.Ended && !ct.IsCancellationRequested && !target!.Ended)
+            {
+                // External removal reveals the next survivor. Keep the original opening and input lock.
+                do
+                {
+                    await source.EndTask!;
+                    await Operations.AwaitPreparation(nextFrame: true);
+                    ct.ThrowIfCancellationRequested();
+                    if (target.Ended) throw;
+                    source = _history[^1];
+                } while (source.Ended);
+                if (source == target) return;
+                playAnimation = false;
+            }
+        }
+
+        // A removed sibling can shift the target or shrink the range. External disposal owns its cleanup.
+        int keep = target == null ? 0 : _history.IndexOf(target) + 1;
+        var removed = _history.GetRange(keep, _history.Count - keep);
+        _history.RemoveRange(keep, removed.Count);
+        removed.Reverse();
+        foreach (var entry in removed)
+            if (!entry.Ended) MarkClosed(entry.Node);
         Exception? first = null;
         try
         {
@@ -504,6 +536,7 @@ public partial class StackContainerNode : ContainerNode
         catch (Exception ex) { Context.Report(ex, "Return completion"); first = ex; }
         foreach (var entry in removed)
         {
+            if (entry.Node.State != NodeState.Ready) continue;
             try { await ReleaseClosedAsync(entry.Node, first == null); }
             catch (Exception ex)
             {

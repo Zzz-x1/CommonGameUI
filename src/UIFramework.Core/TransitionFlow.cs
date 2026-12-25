@@ -15,6 +15,12 @@ internal static class TransitionFlow
         var items = new[] { exitContext, enterContext }.Where(item => item != null).Cast<TransitionContext>().ToArray();
         var sourceOrder = exit?.Node.TransitionOrder ?? 0;
         var targetOrder = enter?.Node.TransitionOrder ?? 0;
+        bool raiseSource = exit != null && enter != null && sourceOrder != targetOrder
+            ? sourceOrder > targetOrder
+            : direction == TransitionDirection.Backward;
+        var raised = (raiseSource ? exit : enter)?.Node;
+        bool stackReturn = container is StackContainerNode && direction == TransitionDirection.Backward;
+        int? front = null;
         IUITransition Resolve(TransitionContext item) => context.Query(
             () => Transitions.Resolve(context.DefaultEffect(container, item.Node), item),
             $"Select transition {item.Node.GetType().Name}/{item.Node.Name} ({item.Node.Id}) {item.Phase}");
@@ -52,8 +58,19 @@ internal static class TransitionFlow
                     if (failure == null) failure = ex; else if (!ReferenceEquals(ex, failure)) UIFailure.AddSecondary(failure, ex);
                 }
             }
+            // A native sibling may be gone before its disposal removes the logical entry.
+            // Measure the shift before the effect removes its own temporary visuals.
+            int shift = 0;
+            if (front is int before && raised?.State == NodeState.Ready)
+                Attempt(() => shift = (int)raised.Element!.CaptureOrder() - before);
+            front = null;
             while (restoreCount < runs.Count) Attempt(runs[restoreCount++].Restore);
-            foreach (var order in orders) Attempt(() => order.Element.RestoreOrder(order.Order));
+            foreach (var order in orders)
+            {
+                if (stackReturn && raised?.State != NodeState.Ready) continue;
+                var position = shift == 0 ? order.Order : (int)order.Order + shift;
+                Attempt(() => order.Element.RestoreOrder(position));
+            }
             orders.Clear();
             if (primary == null && failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
@@ -94,7 +111,11 @@ internal static class TransitionFlow
                 return;
             }
             foreach (var node in new[] { exit?.Node, enter?.Node })
-                if (node?.Element is { } element) orders.Add((element, element.CaptureOrder()));
+            {
+                if (stackReturn && node != raised) continue;
+                if (node?.Element is not { } element) continue;
+                orders.Add((element, element.CaptureOrder()));
+            }
             if (exit != null) runs.Add(exitRecipe!.Create(exitContext!)
                 ?? throw new InvalidOperationException("Transition factory returned null."));
             if (enter != null)
@@ -103,13 +124,9 @@ internal static class TransitionFlow
                     ?? throw new InvalidOperationException("Transition factory returned null."));
                 enter.Node.Node.StageVisibility(true);
             }
-            if (exit != null && enter != null && sourceOrder != targetOrder)
-            {
-                if (sourceOrder > targetOrder) exit.Node.Element?.BringToFront();
-                else enter.Node.Element?.BringToFront();
-            }
-            else if (direction == TransitionDirection.Backward) exit?.Node.Element?.BringToFront();
-            else enter?.Node.Element?.BringToFront();
+            raised?.Element?.BringToFront();
+            if (stackReturn && raiseSource && raised?.State == NodeState.Ready && orders.Count != 0 && orders[0].Order is int)
+                front = (int)raised.Element!.CaptureOrder();
 
             foreach (var item in items)
             {
@@ -129,6 +146,11 @@ internal static class TransitionFlow
             async Task Play(Func<CancellationToken, Task> play)
             {
                 try { await play(cancel.Token); }
+                catch (OperationCanceledException) when (stackReturn && cancel.IsCancellationRequested &&
+                    exit?.Node.State == NodeState.Disposing)
+                {
+                    // A lost source stops its playback. Recheck cancellation after all runs settle.
+                }
                 catch (Exception ex)
                 {
                     context.Report(ex, "Play transition");

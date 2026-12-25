@@ -32,7 +32,13 @@ public class AnimationCapabilityTests
     {
         public int Captures, Fronts;
         public new void BringToFront() { Fronts++; siblings.Remove(this); siblings.Add(this); }
-        public new object CaptureOrder() { Captures++; return siblings.IndexOf(this); }
+        public new object CaptureOrder()
+        {
+            Captures++;
+            var index = siblings.IndexOf(this);
+            if (index < 0) throw new ObjectDisposedException(nameof(OrderedElement));
+            return index;
+        }
         public new void RestoreOrder(object order) { siblings.Remove(this); siblings.Insert((int)order, this); }
         public new ValueTask DisposeAsync() { siblings.Remove(this); return base.DisposeAsync(); }
     }
@@ -181,6 +187,58 @@ public class AnimationCapabilityTests
         Assert.Equal(new[] { first.Element, second.Element }, loader.Siblings.Cast<IUIElement>());
         await stack.PopAsync(playAnimation: true); Assert.Single(loader.Siblings); Assert.Same(first.Element, loader.Siblings[0]);
     });
+
+    [Theory]
+    [InlineData(false, false, "success")]
+    [InlineData(false, true, "cancel")]
+    [InlineData(true, true, "cancel")]
+    [InlineData(false, true, "target")]
+    [InlineData(true, true, "target")]
+    [InlineData(false, false, "nativeTarget")]
+    [InlineData(false, true, "nativeTarget")]
+    [InlineData(true, true, "nativeTarget")]
+    public Task PopToRestoresTheRaisedSiblingAmongSurvivingPages(bool raiseTarget, bool overlay, string outcome)
+    {
+        return FrameTest.Run(async () =>
+        {
+            var host = new TestHost();
+            var loader = new Loader();
+            await using var ui = new UIContext(host, loader, host);
+            var stack = await Attach<StackContainerNode>(ui.Root);
+            ui.Register(() => new CounterView(), "page", windowMode: WindowInstanceMode.Multiple);
+            var target = await stack.PushAsync<CounterView>();
+            var middle = await stack.PushAsync<CounterView>();
+            var top = await stack.PushAsync<CounterView>();
+            if (raiseTarget) target.TransitionOrder = 1;
+            if (overlay) loader.Siblings.Add(new OrderedElement(loader.Siblings));
+            var expected = loader.Siblings.ToList();
+            var end = new TaskCompletionSource<bool>();
+            top.Transition = Transitions.Async(context => end.Task.WaitAsync(context.CancellationToken));
+            using var cancel = new CancellationTokenSource();
+            var returning = stack.PopToAsync(target, cancellationToken: cancel.Token);
+            FrameTest.Tick();
+            Assert.Same(raiseTarget ? target.Element : top.Element, loader.Siblings[^1]);
+            var lost = outcome is "target" or "nativeTarget" ? target : middle;
+            var display = (OrderedElement)lost.Element!;
+            expected.Remove(display);
+            if (outcome == "nativeTarget") loader.Siblings.Remove(display);
+            await lost.DisposeAsync();
+            if (outcome == "cancel") cancel.Cancel();
+            if (outcome == "success")
+            {
+                end.SetResult(true);
+                await returning;
+                expected.Remove((OrderedElement)top.Element!);
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => returning);
+            }
+            Assert.Equal(expected, loader.Siblings);
+            Assert.All(host.Errors, error => Assert.IsAssignableFrom<OperationCanceledException>(error));
+            if (outcome != "success") await stack.PopAsync(playAnimation: false);
+        });
+    }
 
     [Fact] public Task InstantSwitchDoesNotCaptureOrChangeTemporaryDrawingOrder() => FrameTest.Run(async () =>
     {

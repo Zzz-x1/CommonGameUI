@@ -257,7 +257,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 if (request.Revoked || request is { Action: WindowAction.Close, Opening.Closed: true }) return;
                 if (request.Owner.State != NodeState.Ready || request.Owner.IsCached)
                     throw new InvalidOperationException("Unavailable window container.");
-                if (request.Opening is { } opening && (!opening.Published || opening.Channel?.Owner != request.Owner))
+                if (request.Opening is { } opening && (!opening.Published || opening.Channel?.Owner != request.Owner || request.View == null))
                     throw new InvalidOperationException("Expected a live opening in this container.");
                 if (request.Owner is EmbeddedTabs tabs && !request.Warm && (!tabs.IsVisible || IsExiting(tabs.ParentView)))
                     throw new InvalidOperationException("Only an open, visible page can switch tabs.");

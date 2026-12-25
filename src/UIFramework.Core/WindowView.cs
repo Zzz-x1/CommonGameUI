@@ -377,7 +377,8 @@ public abstract class WindowViewBase : PageView
                     Context.Kernel.Enqueue(new WindowRequest(stack, WindowAction.Restore), new UIOperation(), default);
             }
             opening.Published = false;
-            End(published);
+            // PopTo can unpublish this opening while an extension is still disposing it.
+            End(published || opening.Closed);
             opening.Detach();
         }
     }
