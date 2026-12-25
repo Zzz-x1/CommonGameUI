@@ -426,6 +426,8 @@ node scripts/Check-Docs.mjs
 
 **场景。** 商店内嵌确认框时，购买按钮必须停用，确认框和遮罩仍能响应。详情换参期间，显示的物品和待交付的参数可能不同，暂停该页的新操作。隐藏一个独立窗口时，其他窗口仍能使用。完整规则见[输入保护](design-decisions.md#输入保护)。
 
+**跨容器验收。** 商店打开确认框后隐藏。没有其他弹窗时，重新显示商店应恢复原确认框的输入与焦点。若根容器已打开重连提示，Esc 和遮罩点击只交给重连提示。分别在商店隐藏和重新显示后取消未作答的确认框，清理后等待方应收到 `OperationCanceledException`，重连提示保留输入与焦点。验证两套接口仍拒绝在未激活或其他容器占用输入时打开新弹窗，已有弹窗的 `CloseAsync`、取消、过期和销毁仍遵守栈顺序和生命周期，且不会激活隐藏的容器。
+
 - [x] **Core。** 公开的 `IsInteractive` 表示节点自己的控件能否响应。内部 `CanRouteInput` 保留通往子页的原生输入通路。隐藏父窗口时保留未作答的弹窗，同时释放输入。重新显示时尊重当前弹窗归属。已覆盖[嵌套弹窗、遮罩和原生恢复失败](../tests/UIFramework.Tests/ModalKernelTests.cs)。
 - [x] **View 与 MVVM。** 普通点击、命令和双向编辑共用 `IsInteractive`。删除 `AllowsControlInput()` 及换参期间的输入例外。保留预览、隐藏和行复用检查。需要接收输入的测试节点显式显示，同时验证[隐藏节点拒绝输入](../tests/UIFramework.Mvvm.Tests/ModalInputTests.cs)。
 - [x] **操作边界。** 换参期间拒绝新命令和编辑。失败或取消时，在[原生输入恢复前还原参数](../tests/UIFramework.Tests/TypedContainerTests.cs)。注册式窗口只保护目标实例，[同级窗口可发起关闭](../tests/UIFramework.Tests/OperationQueueTests.cs)。已有操作、按钮组和弹窗作答按原有时序结束。

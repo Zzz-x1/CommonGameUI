@@ -4,7 +4,8 @@ internal sealed partial class UIKernel
 {
     private readonly List<ModalContainerNode> _promote = new();
     private readonly List<(UINode Node, bool Active)> _activation = new();
-    private Slot? _modal, _inputChange;
+    private readonly List<Slot> _modalChanges = new();
+    private Slot? _inputChange;
     private UINode? _previousOwner, _nextOwner;
     internal bool Delivering { get; private set; }
 
@@ -43,10 +44,9 @@ internal sealed partial class UIKernel
         if (slot.Token.IsCancellationRequested) return;
         try
         {
-            modal.VerifyModal();
-            if (slot.Window!.Action != WindowAction.Open) return;
-            modal.VerifyActiveForOpen();
-            if (modal.Top != null || ui.PendingModal != null) return;
+            var opening = slot.Window!.Action == WindowAction.Open;
+            modal.VerifyModal(opening);
+            if (!opening || modal.Top != null || ui.PendingModal != null) return;
             ui.PendingModal = modal;
             BlockBackground(ui.Root);
         }
@@ -68,13 +68,20 @@ internal sealed partial class UIKernel
         return true;
     }
 
+    private Slot? ModalChange(ModalContainerNode modal)
+    {
+        foreach (var slot in _modalChanges)
+            if (slot.Key == modal && slot.Failure == null) return slot;
+        return null;
+    }
+
     // Resolve retained dialogs against the pending panel visibility without
     // mutating any node before the batch's native writes have succeeded.
     internal UINode? ProjectedTop(ModalContainerNode modal)
     {
-        var changing = modal == _modal?.Key;
-        var top = changing ? _modal!.Window!.Next : modal.Current?.Node;
-        if (top?.State != NodeState.Ready || !changing && !top.LocallyVisible) return null;
+        var change = ModalChange(modal);
+        var top = change != null ? change.Window!.Next : modal.Current?.Node;
+        if (top?.State != NodeState.Ready || change == null && !top.LocallyVisible) return null;
         for (UINode? node = modal; node != null; node = node.Parent)
         {
             var visible = node.LocallyVisible;
@@ -127,13 +134,13 @@ internal sealed partial class UIKernel
             {
                 if (entry.Backdrop == null) continue;
                 if (modal.BackdropMode == ModalBackdropMode.Shared && (next != null || entry != prior)) continue;
-                if (entry == prior) WriteBackdrop(entry.Backdrop, true, true);
-                WriteBackdrop(entry.Backdrop, false, true);
+                if (entry.Instance == _previousOwner) WriteBackdrop(entry.Backdrop, true, true);
+                if (entry.Instance!.IsVisible) WriteBackdrop(entry.Backdrop, false, true);
             }
         }
         if (prior != next)
         {
-            if (prior?.Backdrop != null && (request.NewOpening || prior.Backdrop == next?.Backdrop))
+            if (prior?.Backdrop != null && prior.Instance == _previousOwner && (request.NewOpening || prior.Backdrop == next?.Backdrop))
                 WriteBackdrop(prior.Backdrop, true, true);
             if (next?.Backdrop is { } backdrop)
             {
@@ -143,8 +150,6 @@ internal sealed partial class UIKernel
                 if (!request.NewOpening) Raise(next.Instance!.Element!);
             }
         }
-        if (_previousOwner != _nextOwner || ui.PendingModal != null || request.Action != WindowAction.Expire || prior?.Instance?.InputUnlocked == false)
-            StageInput(ui.Root, true, !WaitingForFirst(slot));
     }
 
     // Only a change of modal ownership can affect otherwise untouched branches.
@@ -155,8 +160,10 @@ internal sealed partial class UIKernel
         foreach (var change in _changes)
             if (change.Old == node || change.Next == node) return;
         active &= node.LocallyActive && UIContext.AllowsInput(node, _nextOwner);
-        enabled &= active && (node == _modal?.Window?.Next ? node.ButtonLocks == 0 && !_modal.ProtectNext : node.InputUnlocked);
-        if (node is ModalContainerNode retained && retained != _modal?.Key && retained.CurrentBackdrop is { } mask)
+        var changeSlot = node.Parent is ModalContainerNode parent ? ModalChange(parent) : null;
+        enabled &= active && (node == changeSlot?.Window?.Next ? node.ButtonLocks == 0 && !changeSlot.ProtectNext : node.InputUnlocked);
+        if (node is ModalContainerNode retained && retained.CurrentBackdrop is { } mask &&
+            (ModalChange(retained) is not { } update || update.Window!.Next == retained.Current?.Node))
         {
             var owned = retained == _previousOwner?.Parent;
             if (owned != (retained == _nextOwner?.Parent)) WriteBackdrop(mask, true, owned);
@@ -179,7 +186,7 @@ internal sealed partial class UIKernel
     private void PublishModal(Slot slot)
     {
         var modal = (ModalContainerNode)slot.Key;
-        ui.PendingModal = WaitingForFirst(slot) ? modal : null;
+        if (slot == _inputChange) ui.PendingModal = WaitingForFirst(slot) ? modal : null;
         if (slot.Window!.NewOpening && modal.Openings.Count == 1) ui.TrackModal(modal, true);
         if (modal.Top == null) ui.TrackModal(modal, false);
         if (_previousOwner?.Parent == modal) _previousOwner.ProtectInput(false);

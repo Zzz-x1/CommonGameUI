@@ -1,8 +1,16 @@
 # ModalContainerNode: modals and result dialogs
 
-Use it for windows that temporarily block background input, such as purchase confirmation over product details or quit confirmation. The top modal owns input. When another modal opens, **lower modals retain their instances and remain visible**. Closing it restores input to the previous modal.
+Use modals to block background input during a purchase or quit confirmation. In the container that owns input, the top modal receives input and **lower modals retain their instances and remain visible**.
 
-Use `await` to let the parent panel finish showing or the tab finish switching before opening a modal. If the container's `IsActive` is `false`, the open operation fails with `InvalidOperationException`. `EnqueueDialogAsync` checks this when the request reaches the front of the queue. Closing or canceling an existing dialog skips this check.
+Use `await` to let the parent panel finish showing or the tab finish switching before opening a modal. Opening fails with `InvalidOperationException` if the container's `IsActive` is `false` or another modal container owns input. `EnqueueDialogAsync` checks when the request reaches the front of the queue.
+
+## Closing a dialog after it loses input
+
+Hiding the shop, covering it with another page or switching tabs keeps the purchase dialog open and releases input. Returning to the shop restores input and focus to the same dialog. If another modal owns input, the purchase dialog waits until that modal closes. Canceling a hide or switch preserves the original focus.
+
+You can call `CloseAsync` on the top of the shop's modal stack even while the shop is hidden or another container owns input. Cancellation, expiry and disposal still follow the normal lifecycle. Cleanup never shows a hidden shop or takes input or focus from another modal.
+
+For example, open a purchase dialog, hide the shop, then show a reconnect prompt in the root container. Before the player answers, cancel the token you passed to `ShowDialogAsync`. The caller receives `OperationCanceledException` after cleanup. The reconnect prompt keeps input and focus even if you show the shop again before cancellation.
 
 ## Typed dialogs on the UI thread
 
@@ -51,8 +59,6 @@ The remaining examples use the registered API and its own session and focus rule
 
 Use [Stack](stacks.md) for one current window with stepwise history. Combine one Modal shell with an internal Stack when you need both a backdrop and history, as shown below.
 
-A confirmation dialog inside the shop releases input when its panel is hidden, another page covers it, or its tab switches away. Returning to the shop restores input and focus to the same dialog. If another modal, such as a reconnect prompt, already has input, it keeps focus until it closes. Canceling a hide or switch preserves the original focus.
-
 ## Resources and backdrops
 
 Put window content in the resource. The container creates the backdrop; do not recreate it inside each window. modals is a mounted `ModalContainerNode`; `Observe` is the project's asynchronous task observer.
@@ -100,7 +106,7 @@ await modals.CloseCurrentAsync(playAnimation: true); // AdvancedGraphics → Gra
 await modals.CloseCurrentAsync(playAnimation: true); // Graphics → Settings
 ```
 
-Each call awaits the exit animation and release according to the cache policy, restoring input and focus to the next lower window. Closing the last modal leaves the container empty; calling this method on an empty container throws. Normal closure does not replay the lower window's entry animation.
+Each call awaits the exit animation and release according to the cache policy. If the closing modal owned input, the lower modal regains input and focus. Closing the last modal leaves the container empty. Calling this method on an empty container throws. Normal closure does not replay the lower window's entry animation.
 
 ## One window with multiple menu levels: Modal + Stack
 

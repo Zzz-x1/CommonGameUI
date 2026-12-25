@@ -243,7 +243,7 @@ Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken =
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 
-`CloseCurrentAsync` 关闭并销毁当前顶层，恢复下层的输入与焦点；最后一层关闭后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
+`CloseCurrentAsync` 关闭并销毁本容器的栈顶弹窗。若它持有输入，下层弹窗恢复输入与焦点。其他容器持有的输入与焦点不变。关闭最后一层后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
 
 ### `DialogNode<TResult>`
 
