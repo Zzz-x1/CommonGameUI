@@ -14,6 +14,10 @@ public sealed class EmbeddedPageTests
         }
     }
 
+    private sealed class Details : WindowView
+    {
+    }
+
     private sealed class WindowViewForClock : WindowView
     {
     }
@@ -182,6 +186,11 @@ public sealed class EmbeddedPageTests
         internal EmbeddedTabs Tabs = null!;
         internal string Initial = "Equipment";
         internal Action<EmbeddedTabs>? Configure;
+
+        internal UIOperation Close()
+        {
+            return CloseSelfAsync();
+        }
 
         protected override void OnCreate()
         {
@@ -576,6 +585,177 @@ public sealed class EmbeddedPageTests
             close.GetResult();
             Assert.False(root.Visible || equipment.Visible || head.Visible);
         }
+    }
+
+    // Public switches are blocked during exit. Inject a real child operation
+    // at the queue boundary to exercise final validation independently.
+    private static UIOperation QueueChildExit(UIContext ui, EmbeddedTabs tabs, Task writer,
+        Action<CancellationToken>? started = null, Action? cleanup = null)
+    {
+        var child = new UIOperation();
+        ui.Kernel.Enqueue(new WindowRequest(tabs, null)
+        {
+            Transition = Transitions.Async(context =>
+            {
+                started?.Invoke(context.CancellationToken);
+                return writer;
+            }, _ => cleanup?.Invoke())
+        }, child, default);
+        return child;
+    }
+
+    [Theory]
+    [InlineData("panel")]
+    [InlineData("self")]
+    [InlineData("pop")]
+    [InlineData("popTo")]
+    [InlineData("reuse")]
+    [InlineData("modal")]
+    public async Task FinalRemovalWaitsForAWriterAfterTheEarlyExitCheck(string action)
+    {
+        await using var ui = await Create();
+        var panel = new PanelContainerNode();
+        var dialogs = new ModalContainerNode();
+        await panel.AttachAsync(ui.Root, "Panel");
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.DisableBackdrop();
+        var home = new Window<WindowViewForClock>("Home");
+        root.Resources["Home"] = new Display();
+        root.Resources["Notice"] = new Display();
+        var first = stack.PushAsync(home);
+        host.Tick();
+        var target = first.GetResult();
+        if (action is "popTo" or "reuse")
+        {
+            root.Resources["Middle"] = new Display();
+            var middle = stack.PushAsync(new Window<Details>("Middle"));
+            host.Tick();
+            middle.GetResult();
+        }
+        var exit = new TaskCompletionSource<bool>();
+        int plays = 0;
+        var transition = Transitions.Async(_ =>
+        {
+            plays++;
+            return exit.Task;
+        });
+        var open = action switch
+        {
+            "panel" or "self" => panel.OpenAsync(bag, transition: Transitions.Pair(Transitions.None, transition)),
+            "modal" => dialogs.OpenAsync(bag),
+            _ => stack.PushAsync(bag)
+        };
+        host.Tick();
+        var current = open.GetResult();
+        var page = (Category)view.Tabs.GetChild("Equipment");
+        UIOperation close = action switch
+        {
+            "panel" => panel.CloseAsync(current, transition: transition),
+            "self" => view.Close(),
+            "modal" => dialogs.CloseAsync(current, transition: transition),
+            "popTo" => stack.PopToAsync(target, transition: transition),
+            "reuse" => stack.PushAsync(home, transition: transition),
+            _ => stack.PopAsync(transition: transition)
+        };
+        host.Tick();
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        int cleanups = 0;
+        var child = QueueChildExit(ui, view.Tabs, writer.Task, token => stop = token, () => cleanups++);
+        host.Tick();
+        exit.SetResult(true);
+        var notice = panel.OpenAsync(new Window<WindowViewForClock>("Notice"));
+        host.Tick();
+        var before = (stop.IsCancellationRequested, close.IsCompleted, view.IsCached,
+            page.Closes, cleanups, notice.IsCompleted);
+        writer.SetResult(true);
+        host.Tick();
+        host.Tick();
+        Assert.Equal((true, false, false, 0, 0, true), before);
+        Assert.Throws<OperationCanceledException>(child.GetResult);
+        notice.GetResult();
+        close.GetResult();
+        Assert.True(view.IsCached);
+        Assert.Equal((1, 1, 1), (page.Closes, cleanups, plays));
+        Assert.Same(target.View, Assert.Single(stack.History));
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CloseToWaitsForBothRemovedWritersAndLeavesTheTargetRunning(bool topFirst)
+    {
+        await using var ui = await Create();
+        var dialogs = new ModalContainerNode();
+        await dialogs.AttachAsync(ui.Root, "Dialogs");
+        dialogs.DisableBackdrop();
+        var retained = dialogs.OpenAsync(bag);
+        host.Tick();
+        var target = retained.GetResult();
+        var retainedWriter = new TaskCompletionSource<bool>();
+        CancellationToken retainedStop = default;
+        var selection = view.Tabs.SwitchAsync("Materials", transition: Transitions.Async(context =>
+        {
+            retainedStop = context.CancellationToken;
+            return retainedWriter.Task;
+        }));
+        host.Tick();
+        var middle = new TabbedQuestion();
+        var top = new Confirmation();
+        foreach (var name in new[] { "Invite", "Confirm" })
+        {
+            var display = root.Resources[name] = new Display();
+            display.Add("Equipment");
+            display.Add("Materials");
+        }
+        var invite = dialogs.ShowDialogAsync(new Window<TabbedQuestion, ValueTuple, bool>(
+            "Invite", () => middle, cacheMode: NodeCacheMode.KeepAlive));
+        host.Tick();
+        var confirm = dialogs.ShowDialogAsync(new Window<Confirmation, ValueTuple, bool>(
+            "Confirm", () => top, cacheMode: NodeCacheMode.KeepAlive));
+        host.Tick();
+        int plays = 0;
+        var exit = new TaskCompletionSource<bool>();
+        var close = dialogs.CloseToAsync(target, transition: Transitions.Async(_ =>
+        {
+            plays++;
+            return exit.Task;
+        }));
+        host.Tick();
+        var first = new TaskCompletionSource<bool>();
+        var second = new TaskCompletionSource<bool>();
+        CancellationToken upperStop = default, lowerStop = default;
+        var upper = QueueChildExit(ui, top.Tabs, topFirst ? first.Task : second.Task, token => upperStop = token);
+        var lower = QueueChildExit(ui, middle.Tabs, topFirst ? second.Task : first.Task, token => lowerStop = token);
+        host.Tick();
+        exit.SetResult(true);
+        host.Tick();
+        bool bothCancelled = upperStop.IsCancellationRequested && lowerStop.IsCancellationRequested;
+        first.SetResult(true);
+        host.Tick();
+        host.Tick();
+        bool early = close.IsCompleted || invite.IsCompleted || confirm.IsCompleted ||
+            top.IsCached || middle.IsCached || middle.Closes != 0;
+        second.SetResult(true);
+        host.Tick();
+        host.Tick();
+        bool retainedPending = !selection.IsCompleted && !retainedStop.IsCancellationRequested;
+        retainedWriter.SetResult(true);
+        host.Tick();
+        Assert.True(bothCancelled);
+        Assert.False(early);
+        Assert.True(retainedPending);
+        close.GetResult();
+        selection.GetResult();
+        Assert.Throws<OperationCanceledException>(lower.GetResult);
+        Assert.Throws<OperationCanceledException>(upper.GetResult);
+        Assert.Throws<OperationCanceledException>(() => invite.GetResult());
+        Assert.Throws<OperationCanceledException>(() => confirm.GetResult());
+        Assert.True(top.IsCached && middle.IsCached);
+        Assert.Equal((1, 1), (plays, middle.Closes));
+        Assert.Equal("Materials", view.Tabs.CurrentName);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]

@@ -26,6 +26,7 @@ public sealed class ModalKernelTests
         internal TaskCompletionSource<bool> Saving = new();
         internal int Leaves, Inspected, Activations, Closes;
         internal bool Page;
+        internal bool? ExitReuse;
 
         protected override void OnCreate()
         {
@@ -52,6 +53,11 @@ public sealed class ModalKernelTests
         protected override void OnActivated(StateChangeContext context)
         {
             Activations++;
+        }
+
+        protected override void OnExited(LifecycleContext operation)
+        {
+            ExitReuse = operation.IsCacheReuse;
         }
 
         protected override void OnClose()
@@ -366,6 +372,40 @@ public sealed class ModalKernelTests
         Assert.All(masks.Made, mask => Assert.Equal(1, mask.Disposals));
         host.Tick();
         Assert.Equal("Later", Current.Parameters);
+    }
+
+    [Fact]
+    public async Task CachedOpeningFinishesReuseWhenItAlsoRemovesAnExpiredInvitation()
+    {
+        await using var ui = await Create();
+        var cached = Open();
+        var close = modal.CloseCurrentAsync();
+        host.Tick();
+        close.GetResult();
+        Assert.True(cached.IsCached);
+
+        using var expiry = new CancellationTokenSource();
+        var invite = modal.ShowDialogAsync(question, "Invite", expiry.Token);
+        host.Tick();
+        var covered = Current;
+        var other = modal.ShowDialogAsync(prompt, 1);
+        host.Tick();
+        var reopen = modal.OpenAsync(settings, transition: Transitions.Async(_ =>
+        {
+            expiry.Cancel();
+            return Task.CompletedTask;
+        }));
+        host.Tick();
+        Assert.Same(cached, reopen.GetResult().View);
+        Assert.Throws<OperationCanceledException>(() => invite.GetResult());
+        Assert.Equal(1, covered.Closes);
+        Assert.False(other.IsCompleted);
+        Assert.True(cached.IsInteractive);
+        var leave = modal.CloseCurrentAsync();
+        host.Tick();
+        leave.GetResult();
+        Assert.Equal(2, cached.Closes);
+        Assert.False(cached.ExitReuse);
     }
 
     [Fact]
