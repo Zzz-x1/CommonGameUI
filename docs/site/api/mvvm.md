@@ -8,7 +8,11 @@
 
 `WindowView<TArgs>` 只公开 `Parameters` 一个参数属性，准备期间可见本次候选值。播放入场动画前，进入页、选中的子页及其行绑定通过 `this.ArgsSource()` 读取本次参数。外部绑定和可见窗口的原位更新在整批提交后切换新的标量及嵌套 VM。命令和双向输入在入场期间保持禁用。
 
-一并更新 Core、MVVM、Weaver 和生成器，重新编译使用它们的程序集。每个使用结构体参数 `ArgsSource()` 的程序集都需要生成器。生成的来源和扩展只在本程序集可见，多个模块可以共用一个参数类型。仅定义结构体的程序集无需引用 MVVM。
+结构体的 `ArgsSource()` 由声明该类型的程序集生成。以共享类库 `Contracts` 中的 `PriceArgs` 为例，升级时按以下顺序操作。
+
+1. 一并更新 Core、MVVM、Weaver 和生成器。如果需要参数绑定，在 `Contracts` 中引用 MVVM、启用生成器，并给非泛型结构体 `PriceArgs` 添加 `[ViewModel]`。只通过 `Parameters` 或 `OnSetArgs` 读取的普通参数可保持原样。
+2. 先编译 `Contracts`。生成的 `PriceArgsSource` 和 `ArgsSource()` 扩展位于参数类型的命名空间。跨程序集调用时，参数类型和外层类型都要公开。仅程序集内可见的类型生成内部来源，私有和文件局部类型不生成来源。
+3. 在各窗口项目引用 `Contracts`，导入参数类型的命名空间，再重新编译。仅调用共享扩展无需在调用方运行生成器。要在本地生成 `Bind`、VM 来源或适配器，仍需启用生成器。
 
 `Binder.Apply(target, source1, …, handler, timing)` 接收一至三个 `PropertyRef<TOwner, TValue>`。处理函数依次接收目标和强类型值。默认在 `EndOfFrame` 合并刷新，`Immediate` 同步处理。提前释放返回的句柄可解除监听。`Binder.Command(target, command, parameter)` 接受 `ICommandTarget` 和生成的 `CommandRef<TVm>`。引擎扩展 `Text`、`Visible` 和 `Value` 转发到 Apply。参见[强类型报价](../manual/mvvm.md)。
 
@@ -111,7 +115,7 @@ IDisposable BindTwoWay<T1, T2, T3, TEdit>(this IUINode node, string path1, strin
 
 | 标记 | 作用 |
 |---|---|
-| `[ViewModel]` | 明确指定需织入的类 |
+| `[ViewModel]` | 类 VM 参与织入。非泛型参数结构体生成只读窗口来源，保留嵌套类 VM 的通知和写入能力 |
 | `[FieldNotify]` | 实际值改变即通知，写入后抛错仍通知并传播原始异常 |
 | `[FieldNotify(nameof(Gold))]` | 计算属性依赖，支持传递依赖 |
 | `[Command(CanExecute = nameof(CanBuy))]` | 业务方法及标有 `[FieldNotify]` 的公开布尔资格属性 |

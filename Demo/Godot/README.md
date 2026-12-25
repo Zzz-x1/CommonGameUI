@@ -122,4 +122,4 @@ SelfTest 使用隔离档案，VerifySave 在独立进程检查重启状态。Cap
 
 等待本次窗口关闭：打开返回后调用 `await window.WaitForCloseAsync(token)`。返回或关闭完成（包括进入缓存）后继续，隐藏／覆盖不结束等待；取消等待不关闭窗口。
 
-物品详情通过 `vm.AsSource()` 生成的成员绑定标题和说明。打开背包并选择另一件物品，可检查详情是否随当前数据更新。对比卡使用 `this.ArgsSource()` 读取一次提交的物品与位置。
+物品详情通过 `vm.AsSource()` 生成的成员绑定标题和说明。打开背包并选择另一件物品，可检查详情是否随当前数据更新。对比卡的 `CompareArgs` 是标有 `[ViewModel]` 的只读结构体。每张卡通过 `this.ArgsSource()` 绑定自己的物品和位置。只在 `OnSetArgs` 中读取的参数无需标记。

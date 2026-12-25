@@ -12,6 +12,7 @@ public class WalletVm
     [FieldNotify] public int Gold { get; set; }
 }
 
+[ViewModel]
 public readonly struct PriceArgs
 {
     public readonly WalletVm Player;
@@ -39,7 +40,9 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 在顶层 `partial` 窗口中可用生成的 `Bind`。其他 View 使用 `this.GetBinder()`。固定玩家用 `player.AsSource()`，业务选择用 `new BindingSource<WalletVm>()` 的 `AsSource()`，设置 `Value` 后首次显示。来源类型保留完整的 VM 名，例如 `WalletVm` 生成 `WalletVmSource`。直接接收 VM 的窗口使用 `this.ArgsSource().Gold`。VM 由提供者释放。
 
-结构体参数无需标记。在 `OnSetArgs` 和 `OnOpen` 中通过 `Parameters` 读取本次参数。异步准备完成后，即将入场的页面通过 `ArgsSource()` 显示新值，再布局、播放动画。缓存的详情页从盾牌换成剑，第一帧就显示剑。提交时不会为这次交付再画一次。
+需要通过 `ArgsSource()` 绑定时，给非泛型参数结构体加上 `[ViewModel]`。生成器把公开的实例字段和可读属性作为只读快照成员。`args.Price` 随窗口换参更新，不能双向写入。引用的类 VM 保留通知、可写属性和命令，因此修改 `Player.Gold` 仍可直接刷新报价。结构体本身不织入通知或命令，也没有 `AsSource()` 和 `BindingSource<T>` 入口。
+
+只用 `Parameters` 或 `OnSetArgs` 接收参数的窗口可以继续使用未标记的结构体，纯 Core 项目无需引入 MVVM。在 `OnSetArgs` 和 `OnOpen` 中通过 `Parameters` 读取本次参数。异步准备完成后，即将入场的页面通过 `ArgsSource()` 显示新值，再布局、播放动画。缓存的详情页从盾牌换成剑，第一帧就显示剑。提交时不会为这次交付再画一次。
 
 其他页面观察这个窗口时，整批提交后才看到新参数。原位更新可见 Panel 也遵守这条规则，每次成功换参只刷新一次相关绑定，即使值相同。取消或失败会还原 `Parameters` 并丢弃本次入场显示。显示回调可能在提交前执行，请在 `OnEntered` 中处理需要成功进入的业务。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
 
@@ -413,7 +416,7 @@ Godot 的声明方式相同。内置 `Range.Value` 绑定以 `float` 读写，�
 
 ### 构建与注册
 
-Roslyn 生成可补全的 C# 入口及强类型属性 Provider，Cecil 织入 VM 访问和 Provider 的注册入口。两者都是构建工具。Unity 的 MVVM UPM 包内含标记为 `RoslynAnalyzer` 的生成器。Godot／.NET 的入口项目和每个声明适配或 Provider 的类库都要导入 `build/UIFramework.Mvvm.targets`；类库作为随项目复制的引用交付，启动和预览时会自动注册。
+Roslyn 生成可补全的 C# 入口及强类型属性 Provider，Cecil 织入 VM 访问和 Provider 的注册入口。两者都是构建工具。Unity 的 MVVM UPM 包内含标记为 `RoslynAnalyzer` 的生成器。Godot／.NET 在入口项目和声明 VM、标记参数结构体、适配或 Provider 的类库中导入 `build/UIFramework.Mvvm.targets`。类库作为随项目复制的引用交付，启动和预览时会自动注册。共用参数的项目请参阅[程序集迁移步骤](../api/mvvm.md#生成的绑定成员)。
 
 运行时才能确定成员名时，使用引擎适配层的 `BindingTargets.Property(control, member)`。手工实现的 `IBindingTargetProvider` 也可向同一注册表提供定义。代码绑定、属性选择器和预览复用定义，每个控件实例独立持有订阅。
 
