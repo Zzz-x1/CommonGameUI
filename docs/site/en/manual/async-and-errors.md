@@ -1,6 +1,12 @@
 # Async, cancellation and errors
 
-Await opening, transitions, answers and closure. Keep registration, queries and configuration synchronous.
+Await opening, transitions, answers and closure. Registration, queries and configuration are synchronous.
+
+## When requests run
+
+Calling `OpenAsync`, `CloseAsync`, `SwitchAsync` or a return method only queues the request. Even with cached resources the call itself leaves animation, input and the current page untouched. The Unity and Godot adapters advance the kernel on the UI thread. Once per frame the kernel collects requests, starts eligible work in order and protects the affected input. Requests made from callbacks during that update can start on the next frame. Use [button protection](input-and-focus.md) to block repeated actions before then.
+
+Each call has its own token and result. If two callers request the same close, the exit plays once. Before the final commit check, either caller can cancel while the other still closes the window. If both cancel, the kernel stops the exit, restores the window and input, and skips `OnClose()`. Cancellation after the check cannot undo the commit. Dropping an awaitable leaves the request active.
 
 ## Usage
 
@@ -35,7 +41,7 @@ Wait from an external flow, not from the window's own, ancestor or descendant ac
 
 ## Submit several close requests
 
-Leaving equipment details closes both comparison windows. Requests queue immediately and close in order; `WhenAll` observes all outcomes.
+When leaving equipment details, request both registered comparison windows to close and use `WhenAll` to observe both tasks.
 
 ```csharp
 var closeLeft = windows.CloseAsync(left);
@@ -45,9 +51,9 @@ await Task.WhenAll(closeLeft, closeRight);
 
 ## Key points
 
-- Structural operations use FIFO within each container; different containers can run independently. Each task waits for its own animation and cleanup.
+- Conflicting requests in a container run in submission order. Independent containers can progress separately. Each request waits for its own outcome and required cleanup.
 - Requesting the active operation’s container or an ancestor from its lifecycle still fails. Initializing and awaiting child containers is allowed.
-- Cancellation before execution removes the request from execution. Active cancellation waits for restoration and cleanup. Parent disposal cancels and drains the queue.
+- Requests canceled in the queue never start. If the last request is withdrawn during an exit, let playback stop and the window recover. Disposing a parent still cleans up its subtree.
 - Ordinary failures affect only their request. Failed restoration of presentation, input, or ordering blocks further operations; explicitly dispose the container.
 - Pre-commit failures restore old state; post-commit notification/cleanup failures retain committed state.
 - Original errors are logged and propagated. UIFailure exposes secondary cleanup errors; cancellation stays cancellation.

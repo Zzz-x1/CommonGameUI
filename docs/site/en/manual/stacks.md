@@ -61,7 +61,7 @@ await pages.PopToAsync(lobby);
 
 ## Avoid duplicate pages
 
-Registration defaults to `Single`. Each registered type has one open instance per container. Pushing the current instance returns it immediately. Pushing a type already in history follows `PopToAsync`, closing pages above it without inserting another history entry.
+Registration defaults to `Single`. Each registered type has one open instance per container. The kernel reuses an instance already at the top when the request runs. Pushing a type already in history follows `PopToAsync`, closing pages above it without inserting another history entry.
 
 ```csharp
 ui.Register<InventoryView>("inventory-resource");

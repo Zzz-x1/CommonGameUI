@@ -140,7 +140,9 @@ protected Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? ente
 
 ## Containers and result dialogs
 
-WindowInstanceMode applies to Panel, Stack and Modal, defaults to Single, and deduplicates by registered type within one container. Panel restores hidden items; an existing Stack or Modal item follows PopTo or CloseTo. A current item returns immediately without replaying entry. Open Single instances reject new creation arguments; Multiple creates independent entries. Close/Pop destroy by default or cache with KeepAlive. Tab retains bound controls. Modal allows top-layer input. PopTo/CloseTo take live instances in their container; the current target completes without changes. ShowDialog waits for answer and cleanup; unanswered external closure cancels. RequestDismiss returns false when no handler is configured.
+Navigation calls queue requests on the UI thread. The Unity and Godot adapters drive the frame loop. A custom host implements `IUIFrameHost` and calls `Clock.Advance(deltaSeconds)` once per frame on the UI thread. Input protection begins when the kernel starts the operation. See [when requests run](../manual/async-and-errors.md#when-requests-run).
+
+WindowInstanceMode applies to Panel, Stack and Modal, defaults to Single, and deduplicates by registered type within one container. Panel restores hidden items; an existing Stack or Modal item follows PopTo or CloseTo. If the item is current when scheduled, the kernel reuses it without replaying entry. Open Single instances reject new creation arguments; Multiple creates independent entries. Close/Pop destroy by default or cache with KeepAlive. Tab retains bound controls. Modal allows top-layer input. PopTo/CloseTo take live instances in their container; the current target completes without changes. ShowDialog waits for answer and cleanup; unanswered external closure cancels. RequestDismiss returns false when no handler is configured.
 
 ### `ContainerNode : UINode`
 

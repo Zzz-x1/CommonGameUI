@@ -43,7 +43,7 @@ await windows.CloseAsync(item);
 
 首次打开依次执行 `OnCreate()`、写入 `Parameters`、`OnSetArgs` 和 `OnOpen()`。无参页跳过参数交付。两个同步回调都返回后，才应用 `Prepare(load, apply)` 的结果。有入场动画时，框架先用本次参数刷新进入页的绑定，再准备布局并播放动画。播放成功后提交窗口，按输入保护状态开放交互。需要显示成功后的状态时使用 `OnEntered`。
 
-同一 Panel 按 View 类型复用当前打开。第二次传参只触发 `OnSetArgs`，保留 `Self` 和 `OpenLifetime`。更新失败或取消会还原 `Parameters`，业务已写入的控件不会自动还原。可通过 `item.View` 访问打开的实例。真正关闭后引用失效，令牌取消，再执行一次 `OnClose()`。窗口内可在 `OnCreate` 中用 `BindClick(button, CloseSelfAsync)` 绑定 `IWindowButton`。已受理的定向关闭只执行一次，取消只结束各自的等待。
+同一 Panel 按 View 类型复用当前打开。第二次传参只触发 `OnSetArgs`，保留 `Self` 和 `OpenLifetime`。更新失败或取消会还原 `Parameters`，业务已写入的控件不会自动还原。可通过 `item.View` 访问打开的实例。真正关闭后引用失效，令牌取消，再执行一次 `OnClose()`。窗口内可在 `OnCreate` 中用 `BindClick(button, CloseSelfAsync)` 绑定 `IWindowButton`。针对同一次打开的多个关闭请求各自取得结果。若在最终复核通过前全部撤回，原窗口和 `Self` 仍然有效。
 
 ## 同时对比两件装备
 
@@ -108,7 +108,7 @@ CompareView 继承 `UINode<ItemArgs>`，每张卡接收自己的装备 ID。
 - Hide／Show：保留实例并切换显隐。Close：默认销毁；KeepAlive 退出窗口列表并缓存。
 - TryGet 包含隐藏项；多个匹配实例会报歧义。
 - 已隐藏再 Hide、已显示再 Show 正常完成，不重播生命周期或动画；其他容器的节点仍报错。窗口数量上限由项目控制。
-- 同一次打开的重复 Close 共享一次执行；正常关闭后再次 Close 成功。首个请求决定动画和执行取消，后续取消只停止自己的等待。关闭失败原样传播，不视为已关闭。
+- 同一次打开的多个关闭请求共用一次退场。每条请求可独立取消。全部在最终复核通过前取消时恢复原窗口。正常关闭后再次请求关闭原引用仍成功。关闭失败会传播原始错误。
 - 多级菜单的自动隐藏和逐级返回使用 [Stack](stacks.md)；阻挡背景输入的确认窗口使用 [Modal](modals-and-dialogs.md)。Panel 不自动恢复“上一个窗口”的输入或焦点。
 
 [容器选择](concepts.md#按流程选择容器) · [资源](resources.md) · [游戏场景](../samples/game-ui-recipes.md)

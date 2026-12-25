@@ -61,7 +61,7 @@ await pages.PopToAsync(lobby);
 
 ## 避免重复页面
 
-注册默认 `Single`。同一容器、同一种注册类型只保留一个已打开实例：位于栈顶时直接返回；位于历史中时按 `PopToAsync` 返回，关闭它上面的页面，不重复插入历史。
+注册默认 `Single`。同一容器、同一种注册类型只保留一个已打开实例。内核调度时，目标已在栈顶则沿用当前实例。位于历史中时按 `PopToAsync` 返回，关闭它上面的页面，不重复插入历史。
 
 ```csharp
 ui.Register<InventoryView>("inventory-resource");
