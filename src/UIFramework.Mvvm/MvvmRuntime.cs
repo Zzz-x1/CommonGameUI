@@ -19,7 +19,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         }
     }
 
-    private readonly struct UiTask(Task action, MvvmRuntime runtime) : INotifyCompletion
+    internal readonly struct UiTask(Task action, MvvmRuntime runtime) : INotifyCompletion
     {
         public bool IsCompleted => action.IsCompleted;
 
@@ -43,6 +43,26 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         public void GetResult()
         {
             action.GetAwaiter().GetResult();
+        }
+    }
+
+    internal readonly struct UiResult(Task<Exception?> result, MvvmRuntime runtime) : INotifyCompletion
+    {
+        public bool IsCompleted => result.IsCompleted;
+
+        public UiResult GetAwaiter()
+        {
+            return this;
+        }
+
+        public void OnCompleted(Action continuation)
+        {
+            new UiTask(result, runtime).OnCompleted(continuation);
+        }
+
+        public Exception? GetResult()
+        {
+            return result.GetAwaiter().GetResult();
         }
     }
 
@@ -107,10 +127,10 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     public async Task WhenIdleAsync()
     {
         ResumePending();
-        var first = await DrainTasksAsync();
+        var first = await new UiResult(DrainTasksAsync(), this);
         if (first != null) Failure(ref _idleFailure, first);
         if (_dispose != null)
-            try { await _dispose; } catch (Exception error) { Failure(ref first, error); }
+            try { await new UiTask(_dispose, this); } catch (Exception error) { Failure(ref first, error); }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
     private async Task<Exception?> DrainTasksAsync(Exception? first = null)
@@ -216,7 +236,14 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     {
         _scopes.Remove(scope);
     }
-    internal async ValueTask Release(object value, IViewModelAssets? assets)
+    // A plain await of an inner cleanup can still switch threads when the host pumps
+    // under a different SynchronizationContext. Keep the caller on this runtime too.
+    internal UiTask Release(object value, IViewModelAssets? assets)
+    {
+        return new UiTask(ReleaseCoreAsync(value, assets), this);
+    }
+
+    private async Task ReleaseCoreAsync(object value, IViewModelAssets? assets)
     {
         Exception? first = null;
         try
@@ -342,23 +369,28 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         foreach (var command in _commands.Where(command => !command.IsCaller).ToArray())
             try { command.Cancel(); } catch (Exception error) { Failure(ref first, error); }
         foreach (var scope in _scopes.ToArray())
-            try { await scope.DisposeAsync(); } catch (Exception error) { Failure(ref first, error); }
+            try { await new UiTask(scope.DisposeAsync().AsTask(), this); } catch (Exception error) { Failure(ref first, error); }
         var callers = new HashSet<Task>(_commands.Where(command => command.IsCaller).Select(command => command.Completion));
-        first = await WaitForTasksAsync(
-            _tasks.Select(entry => entry.Task).Where(task => !callers.Contains(task) && !_releases.Contains(task)), first, this);
+        first = await WaitOnUiAsync(
+            _tasks.Select(entry => entry.Task).Where(task => !callers.Contains(task) && !_releases.Contains(task)), first);
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
     private async Task DisposeCoreAsync()
     {
         Exception? first = null;
         try { await new UiTask(_close!, this); } catch (Exception error) { Failure(ref first, error); }
-        first = await DrainTasksAsync(first);
+        first = await new UiResult(DrainTasksAsync(first), this);
         foreach (var owned in _owned.AsEnumerable().Reverse())
             try { await Release(owned.Value, owned.Assets); } catch (Exception error) { Report(error, "MVVM shared VM release"); Failure(ref first, error); }
         _owned.Clear(); _shared.Clear(); _globals.Clear(); _commands.Clear(); _releases.Clear(); _tasks.Clear();
         Plans.Clear();
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
+    internal UiResult WaitOnUiAsync(IEnumerable<Task> tasks, Exception? first = null)
+    {
+        return new UiResult(WaitForTasksAsync(tasks, first, this), this);
+    }
+
     // A canceled Task can synthesize a new TaskCanceledException on every await.
     private static readonly ConditionalWeakTable<Task, OperationCanceledException> Cancellations = new();
     internal static async Task<Exception?> WaitForTasksAsync(IEnumerable<Task> tasks, Exception? first = null,

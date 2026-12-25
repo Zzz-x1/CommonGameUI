@@ -266,18 +266,19 @@ internal sealed partial class BindingScope : IAsyncDisposable
         var others = _commands.Where(command => !command.IsCaller).ToArray();
         foreach (var command in others)
             try { command.Cancel(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-        first = await MvvmRuntime.WaitForTasksAsync(
-            _deferCommands ? _tasks : others.Select(command => command.Completion).Concat(_tasks), first, _runtime);
+        first = await _runtime.WaitOnUiAsync(
+            _deferCommands ? _tasks : others.Select(command => command.Completion).Concat(_tasks), first);
         _sources.Clear(); _bindings.Clear();
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
     private async Task ReleaseAsync()
     {
         Exception? first = null;
-        try { await _dispose!; } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
-        first = await MvvmRuntime.WaitForTasksAsync(_commands.Select(command => command.Completion), first, _runtime);
+        try { await new MvvmRuntime.UiTask(_dispose!, _runtime); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
+        first = await _runtime.WaitOnUiAsync(_commands.Select(command => command.Completion), first);
         foreach (var value in _owned.AsEnumerable().Reverse())
-            try { await _runtime.Release(value.Value, value.Assets); } catch (Exception error) { _runtime.Report(error, "MVVM VM release"); MvvmRuntime.Failure(ref first, error); }
+            try { await _runtime.Release(value.Value, value.Assets); }
+            catch (Exception error) { _runtime.Report(error, "MVVM VM release"); MvvmRuntime.Failure(ref first, error); }
         _runtime.Remove(this); _owned.Clear(); _commands.Clear(); _tasks.Clear(); _initialCollections.Clear();
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }

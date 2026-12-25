@@ -54,6 +54,14 @@ await ui.DisposeAsync();
 
 host、loader、logger、mountElement 是项目实现。
 
+## 转交异步结果
+
+如果异步工作可能在工作线程完成，且没有 UI 线程的 `SynchronizationContext`，宿主必须实现 `IUIFrameHost`，因为仅靠 `IUIHost` 无法将回调送回 UI 线程。
+
+通过 `IUIFrameHost.Observe` 将任务完成回调交回创建 `UIContext` 的 UI 线程，成功、失败和取消都要转交。`RegisterCancellation` 的唤醒回调也在该线程执行。框架在此处理结果并[继续调用生命周期回调](../manual/async-and-errors.md#在-ui-线程继续执行)。
+
+没有 `SynchronizationContext` 时，等待或关闭期间仍要在该线程处理**同一宿主**的回调，直到清理结束。启用 MVVM 后也要继续调用下方的 `frames.Tick()`。同步阻塞该线程会使清理无法继续。
+
 ## 驱动可选的 MVVM 模块
 
 宿主接入 MVVM 时，在游戏逻辑更新后、UI 布局前提供一个固定提交点。下面的 `BeforeUILayout` 是示例引擎的主线程事件，暂停菜单打开时也应触发。为该引擎循环注册一次驱动。

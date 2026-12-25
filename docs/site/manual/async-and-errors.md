@@ -15,6 +15,12 @@ await ui.DisposeAsync();
 // IReadOnlyList<Exception> secondary = UIFailure.GetSecondaryExceptions(error);
 ```
 
+## 在 UI 线程继续执行
+
+框架只在所属 UI 线程修改状态和调用生命周期回调。外部任务可以在工作线程完成。无论成功、失败还是取消，框架都会通过宿主回到 UI 线程，再处理结果、清理资源或调用下一个回调。
+
+在自己的异步方法中，若 `await` 后在工作线程继续执行，请先切回 UI 线程，再访问控件、已绑定的 VM 或框架 API。例如，后台保存完成后要先切回 UI 线程才能调用 `CloseSelfAsync()`。
+
 ## 打开页面，等待关闭后继续
 
 例如玩家关闭背包后，调用方继续刷新大厅。`OpenAsync／PushAsync` 只等待打开；`WaitForCloseAsync` 等待玩家或其他代码结束这次打开：
