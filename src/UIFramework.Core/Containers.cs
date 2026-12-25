@@ -256,8 +256,12 @@ public abstract partial class ContainerNode : UINode
         await ReleaseClosedAsync(node);
     }
 
-    protected async Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? enter, CancellationToken token, bool playAnimation,
+    protected Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? enter, CancellationToken token, bool playAnimation,
         TransitionDirection direction = TransitionDirection.None, Func<CancellationToken, Task>? accompanyingAnimation = null)
+        => PrepareChangeAsync(exit, enter, token, playAnimation, direction, accompanyingAnimation, null);
+
+    private protected async Task PrepareChangeAsync(LifecycleContext? exit, LifecycleContext? enter, CancellationToken token,
+        bool playAnimation, TransitionDirection direction, Func<CancellationToken, Task>? accompanyingAnimation, Action? recoverAnimation)
     {
         var outgoing = exit?.Node.Node;
         var incoming = enter?.Node.Node;
@@ -267,7 +271,8 @@ public abstract partial class ContainerNode : UINode
             outgoing?.Lifetime ?? default, incoming?.Lifetime ?? default);
         try
         {
-            await TransitionFlow.PrepareAsync(this, exit, enter, direction, playAnimation, lifetime.Token, accompanyingAnimation);
+            await TransitionFlow.PrepareAsync(this, exit, enter, direction, playAnimation, lifetime,
+                accompanyingAnimation, recoverAnimation);
             lifetime.Token.ThrowIfCancellationRequested();
         }
         catch (Exception error)
@@ -767,7 +772,8 @@ public partial class ModalContainerNode : ContainerNode
                 }
                 participants.Token.ThrowIfCancellationRequested();
                 await PrepareChangeAsync(null, enter, participants.Token, playAnimation, TransitionDirection.None,
-                    createdBackdrop ? token => backdrop!.ShowAsync(playAnimation, token) : null);
+                    createdBackdrop ? token => backdrop!.ShowAsync(playAnimation, token) : null,
+                    createdBackdrop ? () => RestoreBackdrop(backdrop!, true) : null);
                 node.Element?.BringToFront();
                 participants.Token.ThrowIfCancellationRequested();
                 if (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this)
@@ -856,7 +862,8 @@ public partial class ModalContainerNode : ContainerNode
                 UpdateBackdropInput();
                 var backdrop = BackdropMode == ModalBackdropMode.PerModal || target == null ? CurrentBackdrop : null;
                 await PrepareChangeAsync(exit, null, participants.Token, playAnimation, TransitionDirection.None,
-                    backdrop == null ? null : ct => backdrop.HideAsync(playAnimation, ct));
+                    backdrop == null ? null : ct => backdrop.HideAsync(playAnimation, ct),
+                    backdrop == null ? null : () => RestoreBackdrop(backdrop, false));
                 participants.Token.ThrowIfCancellationRequested();
             }
             catch (Exception ex)
