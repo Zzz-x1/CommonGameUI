@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using UIFramework.Mvvm;
+using UIFramework.Tests;
 using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
@@ -36,6 +38,51 @@ public class ClosingVm : IDisposable, IAsyncDisposable
 
 public class RuntimeTests
 {
+    private sealed class DisposingNode(Action disposing) : UINode
+    {
+        protected override Task OnDisposeAsync()
+        {
+            disposing();
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class HeldPosts(BlockingCollection<Action> posts) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            posts.Add(() => callback(state));
+        }
+    }
+
+    private sealed class InlineContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            callback(state);
+        }
+    }
+
+    private sealed class RecordingButton : ICommandTarget
+    {
+        internal readonly List<(bool Enabled, int Thread)> Changes = new();
+        public event Action? Invoked;
+
+        public void Press()
+        {
+            Invoked!();
+        }
+
+        public void SetEnabled(bool enabled)
+        {
+            Changes.Add((enabled, Environment.CurrentManagedThreadId));
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     private sealed class EqualOrder : ClosingVm
     {
         public override bool Equals(object? other)
@@ -67,7 +114,14 @@ public class RuntimeTests
     private sealed class Assets : IViewModelAssets, IViewModelAssetLifecycle
     {
         public readonly List<object> Initialized = new();
-        public ValueTask DisposeAsync(object instance) { ((OwnedVm)instance).Dispose(); return default; }
+        public Func<ValueTask>? Disposing;
+        public Action? Releasing;
+
+        public ValueTask DisposeAsync(object instance)
+        {
+            ((OwnedVm)instance).Dispose();
+            return Disposing?.Invoke() ?? default;
+        }
         public Action<OwnedVm>? Initializer;
         public void Initialize(object instance) { Initialized.Add(instance); Initializer?.Invoke((OwnedVm)instance); }
         public bool CanCreate(Type type) => false;
@@ -78,7 +132,12 @@ public class RuntimeTests
         public void Remap(object template, object instance, Func<object, object> resolve)
         { var source = (OwnedVm)template; var clone = (OwnedVm)instance; clone.Other = source.Other == null ? null : (OwnedVm)resolve(source.Other); clone.Items = new(source.Items.Select(item => (OwnedVm)resolve(item))); }
         public Exception? ReleaseError;
-        public void Release(object value) { Released.Add(value); if (ReleaseError != null) throw ReleaseError; }
+        public void Release(object value)
+        {
+            Releasing?.Invoke();
+            Released.Add(value);
+            if (ReleaseError != null) throw ReleaseError;
+        }
     }
     private sealed class Click : ICommandTarget
     { public bool Enabled; public event Action? Invoked; public void SetEnabled(bool value) => Enabled = value; public void Press() => Invoked!(); public void Dispose() { } }
@@ -237,37 +296,40 @@ public class RuntimeTests
     }
 
     [Fact]
-    public async Task ClosingAndReopeningWithAnEqualVmIsolatesCommandCompletion()
+    public Task ClosingAndReopeningWithAnEqualVmIsolatesCommandCompletion()
     {
-        await using var runtime = new MvvmRuntime();
-        await using var ui = Context(runtime);
-        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
-        var windows = new PanelContainerNode();
-        await windows.AttachAsync(ui.Root, "Orders");
-        var node = await windows.OpenAsync<UINode>();
-        var first = new TaskCompletionSource();
-        var second = new TaskCompletionSource();
-        var old = new EqualOrder { Action = _ => first.Task };
-        var current = new EqualOrder { Action = _ => second.Task };
-        node.SetViewModel("Order", old);
-        var button = new Click();
-        node.BindCommand("Order.Close", button);
-        button.Press();
-        Assert.False(button.Enabled);
-        await windows.CloseAsync(node);
-        node.SetViewModel("Order", current);
-        Assert.Same(node, await windows.OpenAsync<UINode>());
-        Assert.True(button.Enabled);
-        button.Press();
-        Assert.False(button.Enabled);
-        first.SetResult();
-        await Task.Yield();
-        runtime.ObserveTasks();
-        Assert.False(button.Enabled);
-        second.SetResult();
-        await runtime.WhenIdleAsync();
-        Assert.True(button.Enabled);
-        Assert.Equal(0, old.Disposals + current.Disposals);
+        return UiPump.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime();
+            await using var ui = Context(runtime);
+            ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+            var windows = new PanelContainerNode();
+            await windows.AttachAsync(ui.Root, "Orders");
+            var node = await windows.OpenAsync<UINode>();
+            var first = new TaskCompletionSource();
+            var second = new TaskCompletionSource();
+            var old = new EqualOrder { Action = _ => first.Task };
+            var current = new EqualOrder { Action = _ => second.Task };
+            node.SetViewModel("Order", old);
+            var button = new Click();
+            node.BindCommand("Order.Close", button);
+            button.Press();
+            Assert.False(button.Enabled);
+            await windows.CloseAsync(node);
+            node.SetViewModel("Order", current);
+            Assert.Same(node, await windows.OpenAsync<UINode>());
+            Assert.True(button.Enabled);
+            button.Press();
+            Assert.False(button.Enabled);
+            first.SetResult();
+            await Task.Yield();
+            runtime.ObserveTasks();
+            Assert.False(button.Enabled);
+            second.SetResult();
+            await runtime.WhenIdleAsync();
+            Assert.True(button.Enabled);
+            Assert.Equal(0, old.Disposals + current.Disposals);
+        });
     }
 
     [Fact]
@@ -354,11 +416,14 @@ public class RuntimeTests
         Assert.Equal(0, vm.Disposals);
     }
 
-    [Fact] public async Task SharedCommandDisablesAllButtonsUntilCompletion()
+    [Fact] public Task SharedCommandDisablesAllButtonsUntilCompletion()
     {
-        await using var runtime = new MvvmRuntime(); await using var ui = Context(runtime); var a = await Node(ui, "A"); var b = await Node(ui, "B"); var vm = new OwnedVm(); a.SetViewModel("Player", vm); b.SetViewModel("Player", vm);
-        var first = new Click(); var second = new Click(); a.BindCommand("Player.Wait", first); b.BindCommand("Player.Wait", second); first.Press(); await vm.Started.Task;
-        Assert.False(first.Enabled); Assert.False(second.Enabled); vm.Finish.SetResult(); await Task.Yield(); runtime.ObserveTasks(); Assert.True(first.Enabled); Assert.True(second.Enabled);
+        return UiPump.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime(); await using var ui = Context(runtime); var a = await Node(ui, "A"); var b = await Node(ui, "B"); var vm = new OwnedVm(); a.SetViewModel("Player", vm); b.SetViewModel("Player", vm);
+            var first = new Click(); var second = new Click(); a.BindCommand("Player.Wait", first); b.BindCommand("Player.Wait", second); first.Press(); await vm.Started.Task;
+            Assert.False(first.Enabled); Assert.False(second.Enabled); vm.Finish.SetResult(); await Task.Yield(); runtime.ObserveTasks(); Assert.True(first.Enabled); Assert.True(second.Enabled);
+        });
     }
     [Theory]
     [InlineData("idle")]
@@ -496,30 +561,33 @@ public class RuntimeTests
     [InlineData("node", false)] [InlineData("node", true)]
     [InlineData("ancestor", false)] [InlineData("context", true)]
     [InlineData("runtime", false)] [InlineData("runtime", true)]
-    public async Task CommandCanAwaitClosureAndVmLivesUntilCommandFinishes(string owner, bool yieldFirst)
+    public Task CommandCanAwaitClosureAndVmLivesUntilCommandFinishes(string owner, bool yieldFirst)
     {
-        var runtime = new MvvmRuntime(new Log()); var ui = Context(runtime);
-        var parent = await Node(ui, "Parent"); var node = new UINode(); await node.AttachAsync(parent, "Window", initiallyVisible: true);
-        var vm = node.CreateViewModel<ClosingVm>("Dialog");
-        var closed = new TaskCompletionSource(); var finish = new TaskCompletionSource();
-        vm.Action = async token =>
+        return UiPump.Run(async () =>
         {
-            if (yieldFirst) await Task.Yield();
-            if (owner == "node") await node.DisposeAsync();
-            else if (owner == "ancestor") await parent.DisposeAsync();
-            else if (owner == "context") await ui.DisposeAsync();
-            else await runtime.DisposeAsync();
-            Assert.Equal(0, vm.Disposals); Assert.False(token.IsCancellationRequested);
-            closed.SetResult(); await finish.Task;
-        };
-        var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
-        await closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal(0, vm.Disposals);
-        var idle = runtime.WhenIdleAsync(); Assert.False(idle.IsCompleted);
-        var disposal = runtime.DisposeAsync().AsTask(); Assert.False(disposal.IsCompleted);
-        finish.SetResult(); await disposal.WaitAsync(TimeSpan.FromSeconds(3)); await idle;
-        Assert.Equal(1, vm.Disposals); Assert.True(runtime.IsDisposed);
-        await ui.DisposeAsync();
+            var runtime = new MvvmRuntime(new Log()); var ui = Context(runtime);
+            var parent = await Node(ui, "Parent"); var node = new UINode(); await node.AttachAsync(parent, "Window", initiallyVisible: true);
+            var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            var closed = new TaskCompletionSource(); var finish = new TaskCompletionSource();
+            vm.Action = async token =>
+            {
+                if (yieldFirst) await Task.Yield();
+                if (owner == "node") await node.DisposeAsync();
+                else if (owner == "ancestor") await parent.DisposeAsync();
+                else if (owner == "context") await ui.DisposeAsync();
+                else await runtime.DisposeAsync();
+                Assert.Equal(0, vm.Disposals); Assert.False(token.IsCancellationRequested);
+                closed.SetResult(); await finish.Task;
+            };
+            var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(0, vm.Disposals);
+            var idle = runtime.WhenIdleAsync(); Assert.False(idle.IsCompleted);
+            var disposal = runtime.DisposeAsync().AsTask(); Assert.False(disposal.IsCompleted);
+            finish.SetResult(); await disposal.WaitAsync(TimeSpan.FromSeconds(3)); await idle;
+            Assert.Equal(1, vm.Disposals); Assert.True(runtime.IsDisposed);
+            await ui.DisposeAsync();
+        });
     }
     private sealed class QueuedCloseGate : IUITransition, IUITransitionRun
     {
@@ -528,22 +596,25 @@ public class RuntimeTests
         public Task PlayAsync(CancellationToken token) => Finish.Task.WaitAsync(token);
         public void Restore() { }
     }
-    [Fact] public async Task CommandCanAwaitSelfCloseQueuedBehindAnotherWindowOperation()
+    [Fact] public Task CommandCanAwaitSelfCloseQueuedBehindAnotherWindowOperation()
     {
-        await using var runtime = new MvvmRuntime(new Log()); await using var ui = Context(runtime);
-        ui.Register(() => new UINode(), windowMode: WindowInstanceMode.Multiple);
-        var panels = new PanelContainerNode(); await panels.AttachAsync(ui.Root, "Windows");
-        var blocker = await panels.OpenAsync<UINode>(); var node = await panels.OpenAsync<UINode>();
-        var gate = new QueuedCloseGate(); blocker.Transition = gate;
-        var blocking = panels.HideAsync(blocker);
-        var duringHide = (blocker.IsInteractive, node.IsInteractive);
-        var vm = node.CreateViewModel<ClosingVm>("Dialog");
-        vm.Action = async token => { await panels.CloseAsync(node); Assert.False(token.IsCancellationRequested); Assert.Equal(0, vm.Disposals); };
-        var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
-        Assert.Equal(NodeState.Ready, node.State); gate.Finish.SetResult(); await blocking;
-        await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal((false, true), duringHide);
-        Assert.Equal(NodeState.Disposed, node.State); Assert.Equal(1, vm.Disposals);
+        return UiPump.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime(new Log()); await using var ui = Context(runtime);
+            ui.Register(() => new UINode(), windowMode: WindowInstanceMode.Multiple);
+            var panels = new PanelContainerNode(); await panels.AttachAsync(ui.Root, "Windows");
+            var blocker = await panels.OpenAsync<UINode>(); var node = await panels.OpenAsync<UINode>();
+            var gate = new QueuedCloseGate(); blocker.Transition = gate;
+            var blocking = panels.HideAsync(blocker);
+            var duringHide = (blocker.IsInteractive, node.IsInteractive);
+            var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            vm.Action = async token => { await panels.CloseAsync(node); Assert.False(token.IsCancellationRequested); Assert.Equal(0, vm.Disposals); };
+            var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
+            Assert.Equal(NodeState.Ready, node.State); gate.Finish.SetResult(); await blocking;
+            await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal((false, true), duringHide);
+            Assert.Equal(NodeState.Disposed, node.State); Assert.Equal(1, vm.Disposals);
+        });
     }
 
     [Fact] public async Task ExternalCloseCancelsCommandAndWaitsBeforeReleasingVm()
@@ -561,15 +632,18 @@ public class RuntimeTests
         finish.SetResult(); await close.WaitAsync(TimeSpan.FromSeconds(3)); Assert.Equal(1, vm.Disposals);
         await runtime.DisposeAsync(); await ui.DisposeAsync();
     }
-    [Fact] public async Task SelfCloseStillCancelsOtherCommandsAndWaitsForThem()
+    [Fact] public Task SelfCloseStillCancelsOtherCommandsAndWaitsForThem()
     {
-        await using var runtime = new MvvmRuntime(new Log()); await using var ui = Context(runtime); var node = await Node(ui, "Window");
-        var vm = node.CreateViewModel<ClosingVm>("Dialog"); var cancelled = new TaskCompletionSource(); var finish = new TaskCompletionSource(); var closed = false;
-        vm.OtherAction = async token => { using var registration = token.Register(() => cancelled.SetResult()); await finish.Task; };
-        vm.Action = async token => { await node.DisposeAsync(); Assert.False(token.IsCancellationRequested); closed = true; };
-        var other = new Click(); var close = new Click(); node.BindCommand("Dialog.Other", other); node.BindCommand("Dialog.Close", close);
-        other.Press(); close.Press(); await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3)); Assert.False(closed); Assert.Equal(0, vm.Disposals);
-        finish.SetResult(); await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3)); Assert.True(closed); Assert.Equal(1, vm.Disposals);
+        return UiPump.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime(new Log()); await using var ui = Context(runtime); var node = await Node(ui, "Window");
+            var vm = node.CreateViewModel<ClosingVm>("Dialog"); var cancelled = new TaskCompletionSource(); var finish = new TaskCompletionSource(); var closed = false;
+            vm.OtherAction = async token => { using var registration = token.Register(() => cancelled.SetResult()); await finish.Task; };
+            vm.Action = async token => { await node.DisposeAsync(); Assert.False(token.IsCancellationRequested); closed = true; };
+            var other = new Click(); var close = new Click(); node.BindCommand("Dialog.Other", other); node.BindCommand("Dialog.Close", close);
+            other.Press(); close.Press(); await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3)); Assert.False(closed); Assert.Equal(0, vm.Disposals);
+            finish.SetResult(); await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3)); Assert.True(closed); Assert.Equal(1, vm.Disposals);
+        });
     }
     [Fact] public async Task FailureAfterSelfCloseAndDeferredReleaseKeepsOriginalException()
     {
@@ -610,17 +684,406 @@ public class RuntimeTests
         runtime.ObserveTasks(); Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
     }
 
-    [Fact] public async Task AncestorCancellationReachesItsCommandBeforeWaitingForChildren()
+    [Fact]
+    public Task AncestorCancellationReachesItsCommandBeforeWaitingForChildren()
     {
-        await using var runtime = new MvvmRuntime(new Log()); await using var ui = Context(runtime);
-        var parent = await Node(ui, "Parent"); var child = new UINode(); await child.AttachAsync(parent, "Child", initiallyVisible: true);
-        var parentVm = parent.CreateViewModel<ClosingVm>("Dialog"); var childVm = child.CreateViewModel<ClosingVm>("Dialog");
-        var parentCancelled = new TaskCompletionSource();
-        parentVm.Action = async token => { using var registration = token.Register(() => parentCancelled.SetResult()); await parentCancelled.Task; };
-        childVm.Action = _ => parentCancelled.Task;
-        var parentButton = new Click(); var childButton = new Click(); parent.BindCommand("Dialog.Close", parentButton); child.BindCommand("Dialog.Close", childButton);
-        parentButton.Press(); childButton.Press(); await parent.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal(1, parentVm.Disposals); Assert.Equal(1, childVm.Disposals);
+        return UiPump.Run(async () =>
+        {
+            var host = new ManualHost();
+            await using var runtime = new MvvmRuntime(host);
+            await using var ui = new UIContext(host, new Loader(), host);
+            ui.ConfigureMvvm(runtime);
+            var parent = await Node(ui, "Parent");
+            var child = new UINode();
+            await child.AttachAsync(parent, "Child", initiallyVisible: true);
+            var parentVm = parent.CreateViewModel<ClosingVm>("Dialog");
+            var childVm = child.CreateViewModel<ClosingVm>("Dialog");
+            var parentCancelled = new TaskCompletionSource();
+            parentVm.Action = async token =>
+            {
+                using var registration = token.Register(() => parentCancelled.SetResult());
+                await parentCancelled.Task;
+            };
+            childVm.Action = _ => parentCancelled.Task;
+            var parentButton = new Click();
+            var childButton = new Click();
+            parent.BindCommand("Dialog.Close", parentButton);
+            child.BindCommand("Dialog.Close", childButton);
+            parentButton.Press();
+            childButton.Press();
+            await parent.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(1, parentVm.Disposals);
+            Assert.Equal(1, childVm.Disposals);
+            Assert.Empty(host.Errors);
+        });
+    }
+
+    [Theory]
+    [InlineData("success", false)]
+    [InlineData("fault", false)]
+    [InlineData("cancel", false)]
+    [InlineData("success", true)]
+    public async Task WorkerCompletionWaitsForUiObservation(string result, bool inlinePosts)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(inlinePosts ? new InlineContext() : null);
+        try
+        {
+            var host = new ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var frames = new MvvmFrameDriver();
+            frames.Attach(runtime);
+            var ui = new UIContext(host, new Loader(), host);
+            ui.ConfigureMvvm(runtime);
+            var node = await Node(ui, "Order");
+            var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            var action = new TaskCompletionSource();
+            var failure = new IOException("payment failed");
+            var canceled = new CancellationToken(canceled: true);
+            CancellationToken lifetime = default;
+            vm.Action = token =>
+            {
+                lifetime = token;
+                return action.Task;
+            };
+            var button = new RecordingButton();
+            node.BindCommand("Dialog.Close", button);
+            button.Press();
+            var idle = result == "success" ? runtime.WhenIdleAsync() : null;
+            Exception? offThread = null;
+            var worker = new Thread(() =>
+            {
+                if (result == "cancel") action.SetCanceled(canceled);
+                else if (result == "fault") action.SetException(failure);
+                else action.SetResult();
+                offThread = Record.Exception(runtime.ObserveTasks);
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+
+            Assert.IsType<InvalidOperationException>(offThread);
+            if (idle != null) Assert.False(idle.IsCompleted);
+            var model = (IMvvmObject)vm;
+            Assert.True(runtime.IsRunning(model, "Close"));
+            Assert.Equal(2, button.Changes.Count);
+            Assert.Empty(host.Errors);
+            Assert.Equal(1, runtime.PendingTaskCount);
+            Assert.NotNull(lifetime.WaitHandle);
+
+            var error = Record.Exception(frames.Tick);
+            if (idle != null) Assert.True(idle.IsCompletedSuccessfully);
+            if (result == "cancel")
+                Assert.Equal(canceled, Assert.IsAssignableFrom<OperationCanceledException>(error).CancellationToken);
+            else if (result == "fault") Assert.Same(failure, error);
+            else Assert.Null(error);
+            if (error != null) Assert.Same(error, Assert.Single(host.Errors));
+            Assert.False(runtime.IsRunning(model, "Close"));
+            Assert.Equal(new[] { (true, host.ThreadId), (false, host.ThreadId), (true, host.ThreadId) }, button.Changes);
+            Assert.Throws<ObjectDisposedException>(() => lifetime.WaitHandle);
+            Assert.Equal(0, runtime.PendingTaskCount);
+            frames.Tick();
+            await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            var cleanup = await Record.ExceptionAsync(() => ui.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Same(error, cleanup);
+            Assert.Equal(1, vm.Disposals);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommandDrainsOnUiWhenUnrelatedWorkerFinishesLast(bool closeNode)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var host = new ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var ui = new UIContext(host, new Loader(), host);
+            ui.ConfigureMvvm(runtime);
+            var node = await Node(ui, "Order");
+            var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            var action = new TaskCompletionSource();
+            vm.Action = _ => action.Task;
+            var receipt = MvvmExtensions.Scope(node).Run((IMvvmObject)vm, "Close", null);
+            var other = new TaskCompletionSource();
+            node.ObserveMvvmTask(other.Task);
+            var waiting = closeNode ? node.DisposeAsync().AsTask() : runtime.WhenIdleAsync();
+            var failure = new IOException("order");
+            action.SetException(failure);
+            Assert.True(receipt.IsFaulted);
+            var worker = new Thread(other.SetResult);
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.False(waiting.IsCompleted);
+            var observed = Record.Exception(runtime.ObserveTasks);
+            if (closeNode) Assert.Same(failure, observed);
+            else Assert.Null(observed);
+            Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(3))));
+            Assert.Equal(0, runtime.PendingTaskCount);
+            if (closeNode) await ui.DisposeAsync();
+            else Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
+            Assert.Equal(1, vm.Disposals);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FrameDriverKeepsDisposedRuntimeUntilLastIdleCallbackArrives(bool fail)
+    {
+        var previous = SynchronizationContext.Current;
+        using var posts = new BlockingCollection<Action>();
+        SynchronizationContext.SetSynchronizationContext(new HeldPosts(posts));
+        try
+        {
+            var runtime = new MvvmRuntime();
+            var driver = new MvvmFrameDriver();
+            driver.Attach(runtime);
+            var task = new TaskCompletionSource();
+            runtime.Observe(task.Task);
+            var first = runtime.WhenIdleAsync();
+            var second = runtime.WhenIdleAsync();
+            var failure = new IOException("order");
+            var worker = new Thread(() =>
+            {
+                if (fail) task.SetException(failure);
+                else task.SetResult();
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+
+            // Observation and shutdown finish before either posted waiter reaches the UI queue.
+            var observed = Record.Exception(driver.Tick);
+            if (fail) Assert.Same(failure, observed);
+            else Assert.Null(observed);
+            Assert.Equal(0, runtime.PendingTaskCount);
+            Assert.True(runtime.DisposeAsync().IsCompletedSuccessfully);
+            driver.Tick();
+            Assert.True(runtime.IsDisposed);
+            Assert.False(driver.IsEmpty);
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+
+            for (int delivered = 1; delivered <= 2; delivered++)
+            {
+                Assert.True(posts.TryTake(out var callback, TimeSpan.FromSeconds(3)));
+                var dispatch = new Thread(callback.Invoke);
+                dispatch.Start();
+                Assert.True(dispatch.Join(TimeSpan.FromSeconds(3)));
+                driver.Tick();
+                Assert.Equal(delivered, (first.IsCompleted ? 1 : 0) + (second.IsCompleted ? 1 : 0));
+                Assert.Equal(delivered == 2, driver.IsEmpty);
+            }
+            foreach (var idle in new[] { first, second })
+            {
+                if (fail) Assert.Same(failure, idle.Exception!.InnerException);
+                else Assert.True(idle.IsCompletedSuccessfully);
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkerDisposalResumesAssetAndVmCleanupOnUi(bool assetFirst)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var host = new ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var ui = new UIContext(host, new Loader(), host);
+            var assets = new Assets();
+            ui.ConfigureMvvm(runtime, assets: assets);
+            var node = await Node(ui, "Order");
+            // The scope releases its two owned models in reverse creation order.
+            if (!assetFirst) node.CreateViewModel<OwnedVm>("Asset");
+            var dialog = node.CreateViewModel<ClosingVm>("Dialog");
+            if (assetFirst) node.CreateViewModel<OwnedVm>("Asset");
+
+            var calls = new List<(string Step, int Thread)>();
+            var pending = new TaskCompletionSource();
+            assets.Disposing = () =>
+            {
+                calls.Add(("dispose asset", Environment.CurrentManagedThreadId));
+                return assetFirst ? new ValueTask(pending.Task) : default;
+            };
+            assets.Releasing = () =>
+            {
+                calls.Add(("release asset", Environment.CurrentManagedThreadId));
+            };
+            dialog.Release = () =>
+            {
+                calls.Add(("dispose dialog", Environment.CurrentManagedThreadId));
+                return assetFirst ? Task.CompletedTask : pending.Task;
+            };
+            var original = new IOException("order");
+            var cleanup = new InvalidOperationException("cleanup");
+            dialog.Action = async _ =>
+            {
+                await node.DisposeAsync();
+                throw original;
+            };
+            var button = new Click();
+            node.BindCommand("Dialog.Close", button);
+            button.Press();
+            var idle = runtime.WhenIdleAsync();
+            Assert.Single(calls);
+            var worker = new Thread(() => pending.SetException(cleanup));
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.Single(calls);
+            Assert.Empty(assets.Released);
+            Assert.False(idle.IsCompleted);
+
+            runtime.ObserveTasks();
+            Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => idle.WaitAsync(TimeSpan.FromSeconds(3))));
+            Assert.Same(cleanup, Assert.Single(UIFailure.GetSecondaryExceptions(original)));
+            Assert.Equal(new Exception[] { original, cleanup }, host.Errors);
+            var disposeAsset = ("dispose asset", host.ThreadId);
+            var releaseAsset = ("release asset", host.ThreadId);
+            var disposeDialog = ("dispose dialog", host.ThreadId);
+            Assert.Equal(assetFirst
+                ? new[] { disposeAsset, releaseAsset, disposeDialog }
+                : new[] { disposeDialog, disposeAsset, releaseAsset }, calls);
+            Assert.Single(assets.Released);
+            Assert.Equal(0, runtime.PendingTaskCount);
+            Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task WorkerAssetCleanupReturnsToUiForTheNextVmAndNode(bool fail, bool disposeContext)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var host = new ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var frames = new MvvmFrameDriver();
+            frames.Attach(runtime);
+            var ui = new UIContext(host, new Loader(), host);
+            var assets = new Assets();
+            ui.ConfigureMvvm(runtime, assets: assets);
+            var calls = new List<(string Step, int Thread)>();
+            var node = new DisposingNode(() => calls.Add(("node", Environment.CurrentManagedThreadId)));
+            await node.AttachAsync(ui.Root, "Order");
+            var dialog = node.CreateViewModel<ClosingVm>("Dialog");
+            node.CreateViewModel<OwnedVm>("Asset");
+            var pending = new TaskCompletionSource(disposeContext
+                ? TaskCreationOptions.RunContinuationsAsynchronously : TaskCreationOptions.None);
+            assets.Disposing = () => new ValueTask(pending.Task);
+            assets.Releasing = () => calls.Add(("asset", Environment.CurrentManagedThreadId));
+            dialog.Release = () =>
+            {
+                calls.Add(("dialog", Environment.CurrentManagedThreadId));
+                return Task.CompletedTask;
+            };
+
+            var close = (disposeContext ? ui.DisposeAsync() : node.DisposeAsync()).AsTask();
+            var failure = new IOException("asset cleanup");
+            var worker = new Thread(() =>
+            {
+                if (fail) pending.SetException(failure);
+                else pending.SetResult();
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.Empty(calls);
+            Assert.False(close.IsCompleted);
+
+            // A frame can run under a different context than the original disposal request.
+            SynchronizationContext.SetSynchronizationContext(new InlineContext());
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                frames.Tick();
+                if (disposeContext) host.Pump();
+                return close.IsCompleted;
+            }, TimeSpan.FromSeconds(3)));
+            Assert.Equal(new[] { ("asset", host.ThreadId), ("dialog", host.ThreadId), ("node", host.ThreadId) }, calls);
+            if (fail)
+            {
+                Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => close));
+                Assert.Contains(failure, host.Errors);
+            }
+            else
+            {
+                await close;
+                Assert.Empty(host.Errors);
+            }
+            Assert.Equal(NodeState.Disposed, node.State);
+            Assert.Null(node.Parent);
+            // A failed scope must already be unregistered when its context shuts down.
+            if (!disposeContext) await ui.DisposeAsync();
+            Assert.True(runtime.IsDisposed);
+            Assert.Single(assets.Released);
+            Assert.Equal(1, dialog.Disposals);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Fact]
+    public Task WorkerCompletionUnblocksCloseAndIdleOnUiPump()
+    {
+        return UiPump.Run(async () =>
+        {
+            var host = new ManualHost();
+            await using var runtime = new MvvmRuntime(host);
+            await using var ui = new UIContext(host, new Loader(), host);
+            ui.ConfigureMvvm(runtime);
+            var node = await Node(ui, "Order");
+            var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            var action = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken lifetime = default;
+            vm.Action = token =>
+            {
+                lifetime = token;
+                return action.Task;
+            };
+            var button = new Click();
+            node.BindCommand("Dialog.Close", button);
+            button.Press();
+            var idle = runtime.WhenIdleAsync();
+            var closing = node.DisposeAsync().AsTask();
+            Assert.True(lifetime.IsCancellationRequested);
+            var worker = new Thread(action.SetResult);
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.False(closing.IsCompleted);
+            Assert.False(idle.IsCompleted);
+            Assert.Equal(0, vm.Disposals);
+            await Task.WhenAll(closing, idle).WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(0, runtime.PendingTaskCount);
+            Assert.Equal(1, vm.Disposals);
+            Assert.Empty(host.Errors);
+        });
     }
 
     [Fact] public async Task ContextAutomaticallyInitializesAndReleasesMvvm()

@@ -26,6 +26,52 @@ public class WeaverTests
     private static ViewModelWeaver Weaver(ModuleDefinition module, out ModuleDefinition runtime)
     { runtime = ModuleDefinition.ReadModule(typeof(ViewModelAttribute).Assembly.Location); return new(module, runtime); }
     [Fact]
+    public void SnapshotArgumentsStayUnwovenEvenWhenUsedByAClassModel()
+    {
+        using var module = Compile("""
+            [ViewModel] public struct Args
+            {
+                [FieldNotify] public int Id { get; set; }
+                [Command] public void Ignore() { }
+            }
+            [ViewModel] public class Item
+            {
+                [FieldNotify] public Args Snapshot { get; set; }
+            }
+            """);
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            Assert.Equal(1, weaver.Process());
+            Assert.Equal(0, weaver.Process());
+            var snapshot = module.GetType("Args");
+            Assert.Empty(snapshot.Interfaces);
+            Assert.Empty(snapshot.Events);
+            Assert.DoesNotContain(snapshot.CustomAttributes, a => a.AttributeType.Name == nameof(WovenViewModelAttribute));
+            Assert.Contains(module.GetType("Item").Interfaces, i => i.InterfaceType.Name == nameof(IMvvmObject));
+        }
+    }
+
+    [Fact]
+    public void AStructCannotSupplyAnObservableDependencyPath()
+    {
+        using var module = Compile("""
+            [ViewModel] public struct Args { [FieldNotify] public int Id { get; set; } }
+            [ViewModel] public class Item
+            {
+                [FieldNotify] public Args Snapshot { get; set; }
+                [FieldNotify("Snapshot.Id")] public int Selected => Snapshot.Id;
+            }
+            """);
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => weaver.Process());
+            Assert.Contains("Dependency requires a ViewModel", error.Message);
+        }
+    }
+
+    [Fact]
     public void UnusedProviderAssemblyIsRegisteredExactlyOnceAfterReweaving()
     {
         using var library = ModuleDefinition.ReadModule(typeof(ProviderFixture.WalletVm).Assembly.Location);

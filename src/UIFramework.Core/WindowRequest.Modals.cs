@@ -5,19 +5,8 @@ namespace UIFramework;
 internal sealed partial class WindowRequest
 {
     internal DialogSession? Dialog;
-    internal IReadOnlyList<WindowRef>? Removed => _removed;
     internal WindowRef? Destination;
     private Task<IUIBackdrop>? _backdrop;
-    internal bool WaitingForExpiredPages;
-
-    internal UIOperation? RevokeExpiredPages()
-    {
-        UIOperation? pending = null;
-        foreach (var entry in Owner.Openings)
-            if (entry.Dialog?.Expired == true)
-                pending = Context.Kernel.CancelPages(entry.Instance!) ?? pending;
-        return pending;
-    }
 
     private bool PrepareBackdrop(ModalContainerNode modal, CancellationToken token)
     {
@@ -46,24 +35,32 @@ internal sealed partial class WindowRequest
         return true;
     }
 
-    // Final validation may discover that the recovery target expired while the
-    // upper modal was preparing to leave. Skip it without an intermediate enter.
-    internal void ResolveModal()
+    // Explicit returns already own the suffix. Only the surviving prefix can
+    // contribute additional expired dialogs or a destination.
+    private WindowRef? ResolveModal(int returning)
     {
         var history = Owner.Openings;
-        int keep = history.Count - (_removed?.Count ?? 0);
-        for (int i = keep - 1; i >= 0; i--)
+        WindowRef? destination = null;
+        for (int i = history.Count - returning - 1; i >= 0; i--)
         {
             var entry = history[i];
-            if (entry.Dialog?.Expired == true)
+            if (entry.Dialog?.Expired != true)
             {
-                entry.Dialog.Cancelled = true;
-                (_removed ??= new()).Add(entry);
+                destination ??= entry;
+                continue;
             }
-            else Destination ??= entry;
+            // A covered expiry must leave the top to its own close. If the
+            // covering view was lost, promote the pending expiry to a close.
+            if (Action == WindowAction.Expire && entry == Owner.Top)
+            {
+                if (entry.Dialog.Cancelled && entry.Closing == null)
+                    _ = Context.Kernel.Close(entry, default);
+                destination = entry;
+                continue;
+            }
+            (_removed ??= new()).Add(entry);
         }
-        if (NewOpening) Destination = Opening;
-        Next = Destination?.Instance;
+        return NewOpening ? Opening : destination;
     }
 
     internal static ValueTask ReleaseBackdrop(WindowRef entry)
@@ -90,10 +87,11 @@ internal sealed partial class WindowRequest
     {
         var modal = (ModalContainerNode)Owner;
         if (!published) Dialog?.Finish(failure, delivery);
-        if (_removed != null)
+        // A rolled-back return leaves covered dialogs to their own expiry request.
+        if (_removed != null && (published || Action == WindowAction.Expire))
         {
             foreach (var entry in _removed)
-                if (published || entry.Dialog?.Settled == true) entry.Dialog?.Finish(failure, delivery);
+                entry.Dialog?.Finish(failure, delivery);
         }
 
         modal.Outstanding--;

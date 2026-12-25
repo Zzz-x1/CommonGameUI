@@ -12,6 +12,7 @@ public class WalletVm
     [FieldNotify] public int Gold { get; set; }
 }
 
+[ViewModel]
 public readonly struct PriceArgs
 {
     public readonly WalletVm Player;
@@ -39,9 +40,11 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 Top-level `partial` windows get a generated `Bind` property. Other views use `this.GetBinder()`. Use `player.AsSource()` for a fixed player or call `AsSource()` on a `new BindingSource<WalletVm>()` and set its `Value` for the first display. Generated sources keep the full model name, so `WalletVm` generates `WalletVmSource`. A window receiving a VM directly uses `this.ArgsSource().Gold`. The provider owns the VM.
 
-Plain argument structs need no attributes. Read this delivery through `Parameters` in `OnSetArgs` and `OnOpen`. Once asynchronous preparation finishes, the entering page uses `ArgsSource()` to draw the new values before layout and playback. A cached detail page switching from a shield to a sword shows the sword on the first frame. Commit skips a repeat draw for that delivery.
+Add `[ViewModel]` to a non-generic argument struct when binding it through `ArgsSource()`. The generator exposes public instance fields and readable properties as read-only snapshot members. A new window delivery updates `args.Price`. Two-way input cannot write it. A referenced class VM retains its notifications, writable properties and commands, so changes to `Player.Gold` still update the price display directly. The struct itself gets no notification or command weaving and has no `AsSource()` or `BindingSource<T>` entry point.
 
-Bindings on other pages see the new arguments only after the entire batch commits. The same rule applies to an in-place update of a visible Panel. Each successful replacement refreshes its argument bindings once, even for equal values. Failure or cancellation restores `Parameters` and discards the prepared display. Display callbacks can run before commit. Use `OnEntered` for work that requires a successful entry. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
+Windows using only `Parameters` or `OnSetArgs` can keep unmarked structs. Core-only projects need no MVVM reference. Read this delivery through `Parameters` in `OnSetArgs` and `OnOpen`. Once asynchronous preparation finishes, the entering page uses `ArgsSource()` to draw the new values before layout and playback. A cached detail page switching from a shield to a sword shows the sword on the first frame. Commit skips a repeat draw for that delivery.
+
+Bindings on other pages see the new arguments only after the entire batch commits. The same rule applies to an in-place update of a visible Panel. Each successful replacement refreshes its argument bindings once, even for equal values. If the window operation fails or is cancelled, the framework restores `Parameters` and discards the prepared display. A transition effect can fail while the window still commits the new arguments. Display callbacks can run before commit. Use `OnEntered` for work that requires a successful entry. Changing gold alone updates only dependent members. Use `args.Player.Gold.WhenNull(0)` for an optional intermediate VM. Computed properties can declare `[FieldNotify("Player.Gold", nameof(Price))]`. Mark each VM property along that path.
 
 ## Editing a price range
 
@@ -225,7 +228,7 @@ A two-way binding initially displays the VM value. Player input writes to the VM
 
 ### Choose when the control updates
 
-When a prewarmed tab first appears, `OneTime` reads the VM and `OneWayToViewModel` writes the initial control value to the VM. Reopening a cached page preserves these values and drafts after the initial sync. Calling `ResumeBinding` explicitly reads the latest VM value immediately. Subsequent property changes default to `EndOfFrame`. At the UI frame boundary each dirty binding reads its latest source values once and updates the control once. Manual notifications and the display of a value corrected by a setter use the same timing.
+When a tab first appears, `OneTime` reads the VM and `OneWayToViewModel` writes the initial control value to the VM. Reopening a cached page preserves these values and drafts after the initial sync. Calling `ResumeBinding` explicitly reads the latest VM value immediately. Subsequent property changes default to `EndOfFrame`. At the UI frame boundary each dirty binding reads its latest source values once and updates the control once. Manual notifications and the display of a value corrected by a setter use the same timing.
 
 Use `Immediate` when the control must be up to date before the current call returns, such as disabling order confirmation when the budget changes. Windows on the same UI thread display the final values after a synchronous edit completes, even across separate runtimes. The background keeps updating behind a modal. Both the background and pages being replaced or closed ignore late clicks and edits.
 
@@ -308,7 +311,7 @@ Use any participating path to pause the whole multi-source binding. It ignores i
 
 ### Virtualized cards
 
-Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` limits only the number of new physical rows per refresh. Existing rows move into place during the same refresh when you insert or move items. Before drawing, the host processes visible rows across lists first, then spends the remaining `Clock.PrewarmBudget` on buffered rows and tab prewarming.
+Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` limits only the number of new physical rows per refresh. Existing rows move into place during the same refresh when you insert or move items. Before drawing, the host processes visible rows across lists first, then spends the remaining `Clock.PrewarmBudget` on buffered rows. Lists on the same frame pump share this time budget (1 ms by default). Setting it to zero pauses buffer fills. Visible rows still follow each list’s `Budget`, and tab selection proceeds normally. `Clock.PrewarmOverruns` counts synchronous buffer creation steps that exhausted the remaining time.
 
 For this Unity example, mark both classes with `[ViewModel]`. Expose `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();` on InventoryVm. Each ItemVm has a stable unique Id, a [FieldNotify] Text property and a [Command] Select method. Call BindCards once on the UI thread.
 
@@ -415,7 +418,7 @@ Godot uses the same declarations. Its built-in `Range.Value` target exposes a `f
 
 ### Build and registration
 
-Roslyn generates the typed C# surface and a strongly typed property provider. Cecil weaves VM access and emits the provider registration entry points. Both are build tools. Unity includes the generator as a `RoslynAnalyzer` in the MVVM UPM package. Godot and .NET projects import `build/UIFramework.Mvvm.targets` in the application and in each library declaring adapters or providers. Reference these libraries as copy-local dependencies so their registrations are available at startup and in preview.
+Roslyn generates the typed C# surface and a strongly typed property provider. Cecil weaves VM access and emits the provider registration entry points. Both are build tools. Unity includes the generator as a `RoslynAnalyzer` in the MVVM UPM package. Godot and .NET projects import `build/UIFramework.Mvvm.targets` in the application and in each library declaring VMs, marked argument structs, adapters or providers. Reference these libraries as copy-local dependencies so their registrations are available at startup and in preview. For shared arguments, see the [assembly migration steps](../api/mvvm.md#generated-binding-members).
 
 For members known only at runtime, use the engine's `BindingTargets.Property(control, member)`. A handwritten `IBindingTargetProvider` can also supply definitions to the same registry. Code bindings, the property picker and preview share the resolved definition. Each control instance owns its subscription.
 

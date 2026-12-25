@@ -38,10 +38,10 @@ namespace UIFramework.Unity
         internal static void Cleanup(Exception primary, Action cleanup)
         {
             try { cleanup(); }
-            catch (Exception ex)
+            // Standalone failures propagate to the owning UIContext and its configured logger.
+            catch (Exception ex) when (primary != null)
             {
                 Report(ex, "Restore Unity display");
-                if (primary == null) throw;
                 AddSecondary(primary, ex);
             }
         }

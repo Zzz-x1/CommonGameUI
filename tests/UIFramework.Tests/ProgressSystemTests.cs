@@ -5,6 +5,14 @@ namespace UIFramework.Tests;
 
 public sealed class ProgressSystemTests(ITestOutputHelper output)
 {
+    private sealed class BrokenFactory(Exception error) : IUITransition
+    {
+        public IUITransitionRun Create(TransitionContext context)
+        {
+            throw error;
+        }
+    }
+
     private sealed class Card : WindowView
     {
         internal readonly List<float> Samples = new();
@@ -124,7 +132,8 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         host.Tick();
         if (step == "sample") card.SampleFailure = fault;
         host.Tick(1);
-        Assert.Same(fault, Assert.Throws<Exception>(() => first.GetResult()));
+        Assert.True(first.GetResult().View.IsInteractive);
+        Assert.Same(fault, Assert.Single(host.Errors));
         Assert.Equal(1, card.Cleanups);
         Assert.Equal(0, slide.Count);
         var another = new Card();
@@ -133,6 +142,121 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         host.Tick(1);
         Assert.Equal(new[] { 0f, 1f }, next.GetResult().View.Samples);
         Assert.Equal(1, another.Cleanups);
+    }
+
+    [Theory]
+    [InlineData("select")]
+    [InlineData("create")]
+    [InlineData("prepare")]
+    [InlineData("initial")]
+    [InlineData("progress")]
+    [InlineData("throw")]
+    [InlineData("async")]
+    [InlineData("self-cancel")]
+    public async Task OptionalFailureLeavesOtherWritersRunningUntilCleanup(string phase)
+    {
+        await using var ui = await Create();
+        var card = new Card { Entries = new() };
+        var error = new IOException(phase);
+        var stopped = new TaskCompletionSource<bool>();
+        var writer = new TaskCompletionSource<bool>();
+        int starts = 0, otherCleanups = 0, failedCleanups = 0;
+        CancellationToken token = default;
+        if (phase == "prepare") card.PrepareFailure = error;
+        if (phase == "initial") card.SampleFailure = error;
+        var broken = phase switch
+        {
+            "select" => Transitions.Select(_ => throw error),
+            "create" => new BrokenFactory(error),
+            "throw" => Transitions.Async(_ => throw error, _ => failedCleanups++),
+            "async" or "self-cancel" => Transitions.Async(_ => stopped.Task, _ => failedCleanups++),
+            _ => slide.WithArgs(new Timing(1))
+        };
+        var other = Transitions.Async(context =>
+        {
+            starts++;
+            token = context.CancellationToken;
+            return writer.Task;
+        }, _ => otherCleanups++);
+        var open = Open(card, Transitions.Group(enter: broken, shared: other));
+        try
+        {
+            host.Tick();
+            if (phase == "async") stopped.SetException(error);
+            if (phase == "self-cancel") stopped.SetCanceled();
+            if (phase == "progress") card.SampleFailure = error;
+            host.Tick(0.25f);
+            Assert.Equal(1, starts);
+            Assert.False(token.IsCancellationRequested || card.IsInteractive || open.IsCompleted);
+            Assert.Equal((0, 0, 0), (otherCleanups, failedCleanups, card.Cleanups));
+            Assert.Empty(card.Entries);
+            Assert.Equal(0, slide.ActiveCount);
+            if (phase == "self-cancel") Assert.IsType<TaskCanceledException>(Assert.Single(host.Errors));
+            else Assert.Same(error, Assert.Single(host.Errors));
+        }
+        finally
+        {
+            stopped.TrySetResult(true);
+            writer.TrySetResult(true);
+            host.Tick(1);
+        }
+        Assert.True(open.GetResult().View.IsInteractive);
+        Assert.Single(card.Entries);
+        Assert.Equal(1, otherCleanups);
+        Assert.Equal(phase is "throw" or "async" or "self-cancel" ? 1 : 0, failedCleanups);
+        Assert.Equal(phase is "prepare" or "initial" or "progress" ? 1 : 0, card.Cleanups);
+        Assert.Equal(0, slide.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TopSelectorFailureDoesNotReplayOnReturnOrLoseThePairedClose(bool paired)
+    {
+        await using var ui = await Create();
+        var failure = new IOException("select");
+        int calls = 0, closes = 0;
+        var selector = Transitions.Select(_ =>
+        {
+            calls++;
+            throw failure;
+        });
+        var effect = paired ? Transitions.Pair(selector, Transitions.Async(_ =>
+        {
+            closes++;
+            return Task.CompletedTask;
+        })) : selector;
+        var open = Open(new Card(), effect);
+        host.Tick();
+        var close = panel.CloseAsync(open.GetResult());
+        host.Tick();
+        close.GetResult();
+        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.Equal(1, calls);
+        Assert.Equal(paired ? 1 : 0, closes);
+    }
+
+    [Fact]
+    public async Task CancellationFromErrorReportingStopsEveryWriterAndPreventsNewPlayback()
+    {
+        await using var ui = await Create();
+        using var cancel = new CancellationTokenSource();
+        var failure = new IOException("start");
+        host.Reported = cancel.Cancel;
+        int starts = 0, cleanups = 0;
+        var effect = Transitions.Group(
+            enter: Transitions.Async(_ => throw failure, _ => cleanups++),
+            shared: Transitions.Async(_ =>
+            {
+                starts++;
+                return Task.CompletedTask;
+            }, _ => cleanups++));
+        var open = Open(new Card(), effect, cancel.Token);
+        host.Tick();
+        Assert.ThrowsAny<OperationCanceledException>(() => open.GetResult());
+        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.Equal(0, starts);
+        Assert.Equal(2, cleanups);
     }
 
     [Fact]
@@ -216,6 +340,7 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         Assert.False(open.IsCompleted);
         host.Tick(0.5f);
         Assert.Equal(3, attempts);
+        Assert.Empty(host.Errors);
         Assert.True(open.GetResult().View.IsInteractive);
     }
 
@@ -261,8 +386,10 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         Assert.Equal(0, slide.Count);
     }
 
-    [Fact]
-    public async Task AnotherContextCannotAdvanceAPlayingSystemThroughCallbackReentry()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnotherContextCannotAdvanceAPlayingSystemButCanPlayItsOwnEffect(bool reenter)
     {
         await using var first = await Create();
         var secondHost = new ManualHost();
@@ -272,19 +399,31 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         var effect = slide.WithArgs(new Timing(1));
         var firstCard = new Card();
         var secondCard = new Card();
-        var otherOpen = other.OpenAsync(new Window<Card>("Other", () => secondCard), transition: effect);
+        int shared = 0;
+        var otherOpen = other.OpenAsync(new Window<Card>("Other", () => secondCard),
+            transition: Transitions.Group(enter: effect, shared: Transitions.Async(_ =>
+            {
+                shared++;
+                return Task.CompletedTask;
+            })));
         firstCard.Sample = () =>
         {
             firstCard.Sample = null;
-            secondHost.Tick();
+            if (reenter) secondHost.Tick();
         };
         var open = Open(firstCard, effect);
         host.Tick();
-        Assert.Throws<InvalidOperationException>(() => otherOpen.GetResult());
+        if (!reenter) secondHost.Tick();
+        Assert.True(otherOpen.GetResult().View.IsInteractive);
+        Assert.IsType<InvalidOperationException>(Assert.Single(secondHost.Errors));
+        Assert.Equal(1, shared);
+        Assert.Equal(0, secondCard.Cleanups);
+        Assert.Equal(1, slide.ActiveCount);
         Assert.Empty(secondCard.Samples);
         host.Tick(1);
         Assert.True(open.GetResult().View.IsInteractive);
         Assert.Equal(1, firstCard.Cleanups);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]
@@ -330,8 +469,8 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         var effect = inGroup ? Transitions.Group(enter: nested) : Transitions.Pair(nested, Transitions.None);
         var open = panel.OpenAsync(new Window<Card>("Card"), transition: effect);
         host.Tick();
-        var error = Assert.Throws<ArgumentException>(() => open.GetResult());
-        Assert.Same(error, Assert.Single(host.Errors));
+        Assert.True(open.GetResult().View.IsInteractive);
+        Assert.IsType<ArgumentException>(Assert.Single(host.Errors));
     }
 
     [Fact]

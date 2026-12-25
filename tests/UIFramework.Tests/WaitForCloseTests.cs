@@ -19,12 +19,6 @@ public class WaitForCloseTests
         public readonly TaskCompletionSource<bool> Finish = new();
         protected override Task OnDisposeAsync() { Started.SetResult(true); return Finish.Task; }
     }
-    private sealed class BrokenTransition(Exception error) : IUITransition, IUITransitionRun
-    {
-        public IUITransitionRun Create(TransitionContext context) => this;
-        public Task PlayAsync(CancellationToken token) => Task.FromException(error);
-        public void Restore() { }
-    }
     private sealed class ExitGate : IUITransition, IUITransitionRun
     {
         public readonly TaskCompletionSource<bool> Finish = new();
@@ -146,10 +140,10 @@ public class WaitForCloseTests
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView());
         var panels = await Attach<PanelContainerNode>(ui); var window = await panels.OpenAsync<CounterView>();
         var waiting = window.WaitForCloseAsync(); var preparation = new IOException("exit");
-        window.Transition = new BrokenTransition(preparation);
+        window.ExitPreparation = Task.FromException(preparation);
         Assert.Same(preparation, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(window)));
         Assert.False(waiting.IsCompleted); Assert.True(window.IsInteractive);
-        window.Transition = null;
+        window.ExitPreparation = null;
         var cleanup = new IOException("cleanup"); window.DisposeFailure = cleanup;
         Assert.Same(cleanup, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(window)));
         Assert.Same(cleanup, await Assert.ThrowsAsync<IOException>(() => waiting));

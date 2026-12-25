@@ -186,7 +186,11 @@ Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken can
 
 ### `EmbeddedTabs`
 
+Call `BindView` in the parent’s `OnCreate` to register a factory for an existing child. Initial selection or the first switch request creates the View. See the [Tab guide](../manual/tabs.md).
+
 ```csharp
+string? CurrentName { get; }
+void BindView<TView>(string name) where TView : TabView, new()
 UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 ```
@@ -290,11 +294,11 @@ ValueTask DisposeAsync(UINode node)
 
 Select is synchronous/read-only; Create produces a run and Restore always executes after a run is successfully created. Progress is monotonic 0..1. UIResourceLease.Dispose releases ownership synchronously. Secondary failures do not wrap the primary. ConsoleUILog.Exception(Exception exception, string context) provides basic console logging.
 
-For typed windows and embedded tabs, each direction of a `Pair` accepts one effect or a `Group`. Each group segment accepts one effect. Invalid nesting throws `ArgumentException` at construction or when a `Select` branch returns an invalid combination.
+For typed windows and embedded tabs, each direction of a `Pair` accepts one effect or a `Group`. Each group segment accepts one effect. Invalid nesting throws `ArgumentException` at construction. If a `Select` branch returns an invalid combination at runtime, the framework logs the original exception and skips that branch.
 
 Selectors on a window or a direction of a pair run once after the window applies preparation results and before it refreshes incoming bindings. Selecting `None` skips animation preparation. Segment selectors can read controls after layout. `Source` and `Target` describe the actual pages. A configured `shared` segment runs even if one endpoint is absent. Supply project data with `WithArgs(in TArgs args)`. See the [transition guide](../manual/transitions.md).
 
-For both typed windows and registered nodes, the `play` callback of `Transitions.Async` receives the group’s playback cancellation signal through `context.CancellationToken`.
+For both typed windows and registered nodes, the `play` callback of `Transitions.Async` receives the group’s playback cancellation signal through `context.CancellationToken`. A failed effect leaves that signal unchanged. The framework reports effect errors through `IUILog.Exception` and commits the window when its requirements are met.
 
 ```csharp
 IUITransition? ContainerNode.DefaultTransition { get; set; }

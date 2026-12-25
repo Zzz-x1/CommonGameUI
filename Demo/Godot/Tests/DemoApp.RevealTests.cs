@@ -93,18 +93,11 @@ public partial class DemoApp
                     throw original;
             }
             node.TransitionChanged += Fail;
-            try
-            {
-                await tabs.SwitchAsync("Page");
-                throw new InvalidOperationException("Expected reveal failure.");
-            }
-            catch (IOException exception)
-            {
-                pass(ReferenceEquals(exception, original) && log.Errors.Contains(original)
-                    && page.Material == null && ReferenceEquals(child.Material, originalMaterial) && tabs.Current == null,
-                    $"reveal style {style} propagates original error and restores materials");
-            }
+            await tabs.SwitchAsync("Page");
             node.TransitionChanged -= Fail;
+            pass(log.Errors.Count(error => ReferenceEquals(error, original)) == 1 && page.Material == null
+                && ReferenceEquals(child.Material, originalMaterial) && tabs.Current == node && node.IsInteractive,
+                $"reveal style {style} logs the original error, restores materials and accepts input");
             await fixture.DisposeAsync();
             RemoveChild(mount);
             mount.QueueFree();

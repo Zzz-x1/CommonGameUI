@@ -520,7 +520,7 @@ public sealed class WindowKernelTests
     }
 
     [Fact]
-    public async Task FailedAndRetriedReturnReusesTheOpeningButCacheReopenUsesFreshConfiguration()
+    public async Task FailedExitEffectClosesOnceAndCacheReopenUsesFreshConfiguration()
     {
         await using var ui = await Create();
         var page = new Settings();
@@ -531,20 +531,17 @@ public sealed class WindowKernelTests
         var open = windows.OpenAsync(definition, transition: Transitions.Pair(Transitions.None, once));
         host.Tick();
         var original = open.GetResult();
-        var failed = windows.CloseAsync(original);
+        var close = windows.CloseAsync(original);
         host.Tick();
         var error = new Exception("failed exit");
         once.End.SetException(error);
         host.Tick();
-        Assert.Same(error, Assert.Throws<Exception>(failed.GetResult));
-        Assert.True(original.View.IsInteractive);
-        once.End = new();
-        var retry = windows.CloseAsync(original);
-        host.Tick();
-        once.End.SetResult(true);
-        host.Tick();
-        retry.GetResult();
-        Assert.Equal(2, once.Starts);
+        close.GetResult();
+        Assert.Same(error, Assert.Single(host.Errors));
+        Assert.True(page.IsCached);
+        Assert.Equal(1, page.Closes);
+        Assert.Equal(1, once.Starts);
+        Assert.Equal(1, once.Cleanups);
         var next = windows.OpenAsync(definition);
         host.Tick();
         Assert.Equal(1, configured.Starts);

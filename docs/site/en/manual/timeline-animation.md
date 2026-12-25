@@ -46,8 +46,8 @@ Timeline samples the initial state before its first wait and uses unscaled time.
 
 - Custom transitions await their engine Host.NextFrameAsync, then check the cancellation token. Do not attach frame waits to controls that may be destroyed.
 - The example restores white/unit scale. Capture actual authored values when they differ.
-- Apply the start before yielding; hide incoming presentation while awaiting layout to avoid flashing.
+- Apply the starting values before yielding. To avoid a flash while waiting for layout, start the incoming content at zero opacity.
 - Custom animations implement IUITransition/IUITransitionRun, capturing independent state per Create. Restore cleans synchronously after success or failure.
-- ReportProgress uses monotonic 0..1 time. Skip and Partner image transitions are project code; see the Demo.
+- ReportProgress uses monotonic 0..1 time. Projects implement skipping and cross-page icon animations. For temporary icon placement, see [What a custom transition can change](transitions.md#what-a-custom-transition-can-change).
 
 [Transitions](transitions.md) · [Samples](../samples/index.md)

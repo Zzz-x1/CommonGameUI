@@ -19,6 +19,10 @@ public partial class DemoApp
         var left = first.View;
         var right = second.View;
         pass(left.GetRoot().GetIndex() < right.GetRoot().GetIndex(), "comparison cards follow acceptance order");
+        pass(left.GetControl<Label>("Card/Info").Text.StartsWith(Catalog.Item("eq0").Name) &&
+            right.GetControl<Label>("Card/Info").Text.StartsWith(Catalog.Item("eq1").Name) &&
+            left.GetControl<Control>("Card").AnchorLeft < right.GetControl<Control>("Card").AnchorLeft,
+            "each comparison binds its own item and position");
         await Floating.HideAsync(first);
         pass(!left.IsVisible && right.IsInteractive, "hide only one comparison");
         await Floating.ShowAsync(first);
@@ -62,27 +66,27 @@ public partial class DemoApp
         inventory.TransitionChanged -= Hook;
         pass(canceledDetails!.State == NodeState.Disposed && stack.Current == inventory && sourceIcon.SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner entry cancellation restores retained icon");
         var original = new IOException("Expected partner observer failure.");
+        bool faulted = false;
+        void Fail(TransitionState state)
+        {
+            if (state.Stage != TransitionStage.Playing || state.Progress <= .2f) return;
+            faulted = true;
+            throw original;
+        }
         void FailHook(TransitionState state)
         {
-            if (state.Stage != TransitionStage.Preparing || state.Context.Target is not ItemDetailsView details)
-                return;
-            details.TransitionChanged += s => { if (s.Stage == TransitionStage.Playing && s.Progress > .2f) throw original; };
+            if (state.Stage == TransitionStage.Preparing && state.Context.Target is ItemDetailsView details)
+                details.TransitionChanged += Fail;
         }
+
         inventory.TransitionChanged += FailHook;
-        try
-        {
-            await stack.PushAsync<ItemDetailsView>(itemId);
-            throw new InvalidOperationException("Expected partner failure.");
-        }
-        catch (IOException ex)
-        {
-            pass(ReferenceEquals(ex, original) && stack.Current == inventory && sourceIcon.SelfModulate.A == 1 && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null, "partner raw failure restores source and cleans overlay");
-        }
-        finally
-        {
-            inventory.TransitionChanged -= FailHook;
-        }
         var retained = await stack.PushAsync<ItemDetailsView>(itemId);
+        inventory.TransitionChanged -= FailHook;
+        retained.TransitionChanged -= Fail;
+        pass(faulted && stack.Current == retained && retained.IsInteractive && sourceIcon.SelfModulate.A == 1
+            && retained.GetRoot().Modulate.A == 1 && retained.GetControl<TextureRect>("Icon").SelfModulate.A == 1
+            && stack.GetRoot().GetNodeOrNull("FlyingItemPortrait") == null,
+            "partner observer failure restores both icons, removes the overlay and commits entry");
         using var cancelReturn = new CancellationTokenSource();
         void CancelReturn(TransitionState state)
         {
@@ -266,7 +270,8 @@ public partial class DemoApp
         };
         AddChild(mount);
         mount.AddChild(page);
-        var ui = EngineUI.UI.Create(this, logger: new TestLog());
+        var log = new TestLog();
+        var ui = EngineUI.UI.Create(this, logger: log);
         try
         {
             Check(ui.Root.Children.Count == 0, "Adapter setup supplied project nodes.");
@@ -291,21 +296,18 @@ public partial class DemoApp
             canceled.Cancel();
             await ExpectCancellationAsync(ui.Root.CreateContainerAsync<PanelContainerNode>("Canceled", mount, canceled.Token));
             Check(ui.Root.Children.Count == 0, "Canceled helper left an attached container.");
-            var stack = await ui.Root.CreateContainerAsync<StackContainerNode>("TransitionRollback", mount);
+            var stack = await ui.Root.CreateContainerAsync<StackContainerNode>("TransitionFailure", mount);
             ui.Register(() => new AdapterFadeNode(), "res://Scenes/Client/Compare.tscn");
             var retained = await stack.PushAsync<AdapterFadeNode>();
-            var transitionFailure = new InvalidOperationException("Expected adapter transition rollback failure.");
+            var transitionFailure = new InvalidOperationException("Expected adapter transition failure.");
             ui.Register(() => new UINode { Transition = new AdapterFailingTransition(transitionFailure) }, "res://Scenes/Client/Compare.tscn");
-            try
-            {
-                await stack.PushAsync<UINode>();
-                throw new Exception("Transition should have failed.");
-            }
-            catch (InvalidOperationException ex)
-            {
-                Check(ReferenceEquals(ex, transitionFailure), "Transition replaced the original exception.");
-                Check(ReferenceEquals(stack.Current, retained) && retained.IsVisible && retained.GetRoot().Modulate.A == 1, "Rollback restored visibility but left the previous fade transparent.");
-            }
+            var entered = await stack.PushAsync<UINode>();
+            Check(log.Errors.Count(error => ReferenceEquals(error, transitionFailure)) == 1,
+                "Transition did not report the original exception exactly once.");
+            Check(stack.Current == entered && entered.IsInteractive && !retained.IsVisible && retained.GetRoot().Modulate.A == 1,
+                "Optional animation failure blocked entry or left the previous fade transparent.");
+            await stack.PopAsync(playAnimation: false);
+            Check(stack.Current == retained && retained.IsInteractive, "Previous page did not accept input on return.");
 
             await stack.DisposeAsync();
             // Godot frees QueueFree-owned scenes at frame end before this borrowed mount is rebound.

@@ -42,9 +42,9 @@ var confirm = new UIFramework.Window<ConfirmView, string, bool>("res://Confirm.t
 bool reset = await modals.ShowDialogAsync(confirm, "Restore defaults?", cancellationToken: token);
 ```
 
-使用 `protect: this` 时，当前弹窗的按钮回调仍可调用 `Complete` 作答。首次受理的答案属于本次打开。示例中 Esc 返回正常结果 `false`，点击遮罩继续等待。`Cancel()`、未作答就关闭或作答前取消都会在清理后以 `OperationCanceledException` 结束。作答后取消不会撤销答案。关闭或清理失败时交付原始异常。同一个操作可重复等待。重复直接发起同一单实例问题时，只拒绝新请求。
+使用 `protect: this` 时，当前弹窗的按钮回调仍可调用 `Complete` 作答。首次受理的答案属于本次打开。示例中 Esc 返回正常结果 `false`，点击遮罩继续等待。`Cancel()`、未作答就关闭或作答前取消都会在清理后以 `OperationCanceledException` 结束。作答后取消不会撤销答案。关闭操作或必要清理失败时交付原始异常。同一个操作可重复等待。重复直接发起同一单实例问题时，只拒绝新请求。
 
-独立邀请用 `EnqueueDialogAsync`，每次调用独享答案。尚未显示的请求不创建窗口，不占输入，可分别过期。已显示的邀请在被覆盖时取消，单独移除该层。容器清空、清理结束并恢复直接等待者后才复核队首。因此详情关闭后直接打开奖励，奖励会先于排队邀请出现。
+独立邀请用 `EnqueueDialogAsync`，每次调用独享答案。尚未显示的请求不创建窗口，不占输入，可分别过期。已显示的邀请在被覆盖时取消，单独移除该层。即使在最终校验期间才收到取消，框架也会先撤销相关子操作，等子页停写后再回收弹窗并交付结果。等待期间不重播上层退场。即使取消上层返回，过期邀请仍会独立移除。若单独移除时原生写入失败，框架销毁过期实例，等待方收到原始异常。容器清空、清理结束并恢复直接等待者后才复核队首。因此详情关闭后直接打开奖励，奖励会先于排队邀请出现。
 
 ```csharp
 var answer = modals.EnqueueDialogAsync(confirm, invite.Message, cancellationToken: invite.ExpirationToken);
@@ -90,7 +90,7 @@ modals.UseDefaultBackdrop(ModalBackdropMode.Shared);
 
 窗口初始化、遮罩创建和进入准备完成后，窗口与新遮罩的入场动画同时播放。关闭时，窗口和需要移除的遮罩也同时退出。整个操作等待两者结束后才提交交互／焦点或销毁资源。
 
-Shared 遮罩仍被下层弹窗使用时保留，不重新淡入／淡出。传 `playAnimation: false` 同时关闭窗口和遮罩动画。任一动画失败会取消另一侧，等待收尾后恢复状态并传播原异常。
+Shared 遮罩仍被下层弹窗使用时保留，不重新淡入／淡出。传 `playAnimation: false` 同时关闭窗口和遮罩动画。窗口动画与遮罩动画独立播放。动画出错时记录原异常，另一侧继续。遮罩动画出错时，框架会直接设置所需的显隐状态。若这一步失败，或禁用动画时无法显示或隐藏遮罩，窗口操作失败。
 
 窗口显示和内置动画起点与新遮罩在同一帧开始。这里的显示不等于交互激活：双方动画结束后才开放输入并提交焦点。Unity 基础转场同步刷新布局，不先等待一帧；自定义动画也应在首次等待前应用起点。
 

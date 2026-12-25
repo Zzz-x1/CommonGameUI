@@ -6,14 +6,12 @@ internal sealed partial class WindowRequest
     private readonly WindowRef? _parent;
     private List<EmbeddedTabs.Page>? _pages;
     private int _prepared;
-    internal readonly bool Warm;
-    internal bool Demanded, Revoked, BudgetPaused;
+    internal bool Revoked;
 
-    internal WindowRequest(EmbeddedTabs group, EmbeddedTabs.Page? page, bool warm)
+    internal WindowRequest(EmbeddedTabs group, EmbeddedTabs.Page? page)
     {
         Owner = group;
         _page = page;
-        Warm = warm;
         _parent = group.ParentView.Window.Self;
     }
 
@@ -24,29 +22,13 @@ internal sealed partial class WindowRequest
             Reason = LifecycleReason.Hide;
             return true;
         }
-        if (!Warm && _page.Warming is { } warm)
-        {
-            warm.Demanded = true;
-            var pending = _page.Result!;
-            pending.OnCompleted(() =>
-            {
-                if (_ended) return;
-                try { pending.GetResult(); }
-                catch (Exception error) { _failure = error; }
-                _wake.Complete(_failure);
-            });
-            return false;
-        }
         if (_page.View?.Opened != true)
         {
             _pages ??= new() { _page };
             if (!FinishPreparation(token)) return false;
         }
-        if (!Warm)
-        {
-            Next = _page.View;
-            Reason = _page == group.Selected ? LifecycleReason.Show : LifecycleReason.Switch;
-        }
+        Next = _page.View;
+        Reason = _page == group.Selected ? LifecycleReason.Show : LifecycleReason.Switch;
         return true;
     }
 
@@ -62,36 +44,25 @@ internal sealed partial class WindowRequest
     private bool FinishPreparation(CancellationToken token)
     {
         Check(token);
-        var budget = Warm && !Demanded ? ((IUIFrameHost)Context.Host).Clock : null;
-        BudgetPaused = false;
         while (_pages != null && _prepared < _pages.Count)
         {
-            if (budget != null && !budget.HasTime())
-            {
-                BudgetPaused = true;
-                return false;
-            }
             var page = _pages[_prepared];
-            try
+            if (page.View == null)
             {
-                if (page.View == null)
-                {
-                    var view = page.Create?.Invoke() ?? new TabView();
-                    view.RootWindow = page.Group.ParentView.Window;
-                    page.View = view;
-                    Observe(view.AttachAsync(page.Group, page.Name, page.Display, LoadToken, initiallyVisible: false));
-                    Check(token);
-                }
-                if (page.View.State == NodeState.Initializing) return false;
-                if (page.View.State != NodeState.Ready) throw new ObjectDisposedException(page.Name);
-                page.View.Preparing = this;
-                try { page.View.Open(); }
-                finally { page.View.Preparing = null; }
-                IncludeChildren(page.View);
-                _prepared++;
+                var view = page.Create?.Invoke() ?? new TabView();
+                view.RootWindow = page.Group.ParentView.Window;
+                page.View = view;
+                Observe(view.AttachAsync(page.Group, page.Name, page.Display, LoadToken, initiallyVisible: false));
                 Check(token);
             }
-            finally { budget?.EndStep(); }
+            if (page.View.State == NodeState.Initializing) return false;
+            if (page.View.State != NodeState.Ready) throw new ObjectDisposedException(page.Name);
+            page.View.Preparing = this;
+            try { page.View.Open(); }
+            finally { page.View.Preparing = null; }
+            IncludeChildren(page.View);
+            _prepared++;
+            Check(token);
         }
         if (_pending != 0) return false;
         if (_apply != null)
@@ -129,7 +100,7 @@ internal sealed partial class WindowRequest
     internal UIOperation? RevokeChildren()
     {
         if (Owner is EmbeddedTabs tabs)
-            return !Warm && tabs.Selected != _page && tabs.Selected?.View is { } current ? Revoke(current) : null;
+            return tabs.Selected != _page && tabs.Selected?.View is { } current ? Revoke(current) : null;
         if (Action is WindowAction.Show or WindowAction.Restore) return null;
         if (Owner is StackContainerNode or ModalContainerNode && Owner.Top is { } top)
         {

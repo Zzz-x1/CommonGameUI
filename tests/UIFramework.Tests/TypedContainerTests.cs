@@ -264,15 +264,15 @@ public sealed class TypedContainerTests
         if (outcome == "fail") playback.SetException(error);
         else playback.SetResult(true);
         host.Tick();
-        if (outcome == "complete")
+        if (outcome != "cancel")
         {
+            if (outcome == "fail") Assert.Same(error, Assert.Single(host.Errors));
             Assert.Same(upper, open.GetResult().View);
             Assert.Equal(shown, loader.Order);
         }
         else
         {
-            if (outcome == "fail") Assert.Same(error, Assert.Throws<IOException>(() => open.GetResult()));
-            else Assert.ThrowsAny<OperationCanceledException>(() => open.GetResult());
+            Assert.ThrowsAny<OperationCanceledException>(() => open.GetResult());
             Assert.Equal(new[] { mask, lower.Element }, loader.Order);
             Assert.True(lower.IsInteractive);
         }
@@ -349,6 +349,7 @@ public sealed class TypedContainerTests
         var other = pages.PopAsync();
         host.Tick();
         Assert.Same(error, Assert.Throws<IOException>(() => earlier.GetResult()));
+        Assert.Equal(new[] { error, restoreError }, host.Errors);
         Assert.Contains(restoreError, UIFailure.GetSecondaryExceptions(error));
         Assert.True(other.IsCompleted);
         Assert.Same(prior, pages.Current);
@@ -369,6 +370,7 @@ public sealed class TypedContainerTests
         load.SetResult(new Display(loader.Order));
         host.Tick();
         Assert.Same(error, Assert.Throws<IOException>(() => earlier.GetResult()));
+        Assert.Same(error, Assert.Single(host.Errors));
         Assert.Equal(new[] { later.View.Element, last.View.Element }, loader.Order);
         Assert.True(later.View.IsInteractive && last.View.IsInteractive);
     }
@@ -640,6 +642,7 @@ public sealed class TypedContainerTests
         var back = pages.PopAsync();
         host.Tick();
         back.GetResult();
+        Assert.Empty(host.Errors);
         Assert.Equal(2, fly.Cleanups);
         if (present) Assert.Equal((7, false), fly.Drawn[1]);
         else Assert.Single(fly.Drawn);
@@ -701,6 +704,7 @@ public sealed class TypedContainerTests
         var back = pages.PopToAsync(home);
         host.Tick();
         back.GetResult();
+        Assert.Empty(host.Errors);
         Assert.Same(home.View, observed!.Target);
         Assert.Equal(2, ((Item)observed.Source!).Parameters);
     }
@@ -728,17 +732,23 @@ public sealed class TypedContainerTests
             enter: Transitions.Async(_ => Task.FromException(first), _ => cleanups++));
         var open = pages.PushAsync(item, 1, transition: effects);
         host.Tick();
-        Assert.True(token.IsCancellationRequested);
-        Assert.False(open.IsCompleted || home.View.IsInteractive);
-        Assert.Equal(0, cleanups);
-        Assert.Equal(2, loader.Order.Count);
-        stop.SetResult(true);
-        host.Tick();
-        Assert.Same(first, Assert.Throws<Exception>(() => open.GetResult()));
-        Assert.Same(second, Assert.Single(UIFailure.GetSecondaryExceptions(first)));
+        try
+        {
+            Assert.False(token.IsCancellationRequested);
+            Assert.False(open.IsCompleted || home.View.IsInteractive);
+            Assert.Equal(0, cleanups);
+            Assert.Equal(2, loader.Order.Count);
+        }
+        finally
+        {
+            stop.TrySetResult(true);
+            host.Tick();
+        }
+        Assert.True(open.GetResult().View.IsInteractive);
+        Assert.Equal(new[] { first, second }, host.Errors);
         Assert.Equal(2, cleanups);
-        Assert.True(home.View.IsInteractive);
-        Assert.Single(loader.Order);
+        Assert.False(home.View.IsInteractive);
+        Assert.Equal(2, loader.Order.Count);
     }
 
     [Fact]
@@ -829,7 +839,7 @@ public sealed class TypedContainerTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AbortedCachedOpeningPreservesTheSurvivingOrder(bool cancel)
+    public async Task CachedOpeningAbortsOnlyForActualCancellation(bool cancel)
     {
         await using var ui = await Create();
         var old = Tick(pages.PushAsync(inventory));
@@ -852,11 +862,21 @@ public sealed class TypedContainerTests
         }
         else gate.SetException(failure);
         host.Tick();
-        if (cancel) Assert.Throws<OperationCanceledException>(() => pending.GetResult());
-        else Assert.Same(failure, Assert.Throws<IOException>(() => pending.GetResult()));
-        Assert.Equal(new[] { bottom.View.Element, top.View.Element }, loader.Order);
-        Assert.Same(top.View, pages.Current);
-        Assert.True(top.View.IsInteractive);
+        if (cancel)
+        {
+            Assert.Throws<OperationCanceledException>(() => pending.GetResult());
+            Assert.Equal(new[] { bottom.View.Element, top.View.Element }, loader.Order);
+            Assert.Same(top.View, pages.Current);
+            Assert.True(top.View.IsInteractive);
+        }
+        else
+        {
+            var current = pending.GetResult().View;
+            Assert.Same(failure, Assert.Single(host.Errors));
+            Assert.True(current.IsInteractive);
+            Assert.Same(current, pages.Current);
+            Assert.Equal(new[] { bottom.View.Element, top.View.Element, current.Element }, loader.Order);
+        }
         Assert.Same(cached, front);
     }
 }

@@ -14,7 +14,7 @@ public sealed partial class ViewModelWeaver
     private static bool Attribute(ICustomAttributeProvider member, string name) => member.CustomAttributes.Any(a => a.AttributeType.FullName == Prefix + name);
     private static bool IsViewModel(TypeDefinition type)
     {
-        if (type.FullName == "UIFramework.Mvvm.Unity.GlobalViewModel") return false;
+        if (type.IsValueType || type.FullName == "UIFramework.Mvvm.Unity.GlobalViewModel") return false;
         if (Attribute(type, "ViewModelAttribute")) return true;
         for (var parent = type.BaseType?.Resolve(); parent != null; parent = parent.BaseType?.Resolve())
             if (parent.FullName == "UIFramework.Mvvm.Unity.GlobalViewModel") return true;

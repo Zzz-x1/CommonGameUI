@@ -222,13 +222,25 @@ namespace StarCourt.UnityDemo.Tests
             node.TransitionChanged -= Cancel;
             Assert.That(rect.localScale, Is.EqualTo(scale)); Assert.That(rect.anchoredPosition, Is.EqualTo(position)); Assert.That(group.alpha, Is.EqualTo(.7f)); Assert.That(tabs.Current, Is.Null);
             var original = new IOException("Expected native observer failure.");
-            void Fail(TransitionState state) { if (state.Stage == TransitionStage.Playing && state.Progress > .2f) throw original; }
+            void Fail(TransitionState state)
+            {
+                if (state.Stage == TransitionStage.Playing && state.Progress > .2f) throw original;
+            }
             node.TransitionChanged += Fail;
-            try { await tabs.SwitchAsync("Item"); Assert.Fail("Expected failure."); }
-            catch (IOException ex) { Assert.That(ex, Is.SameAs(original)); Assert.That(_log.Errors, Does.Contain(original)); }
+            await tabs.SwitchAsync("Item");
             node.TransitionChanged -= Fail;
-            Assert.That(rect.localScale, Is.EqualTo(scale)); Assert.That(rect.anchoredPosition, Is.EqualTo(position)); Assert.That(group.alpha, Is.EqualTo(.7f));
-            await tabs.SwitchAsync("Item"); Assert.That(node.IsInteractive, Is.True);
+            Assert.That(_log.Errors.Count(error => ReferenceEquals(error, original)), Is.EqualTo(1));
+            Assert.That(tabs.Current, Is.SameAs(node));
+            Assert.That(node.IsInteractive, Is.True);
+            Assert.That(rect.localScale, Is.EqualTo(scale));
+            Assert.That(rect.anchoredPosition, Is.EqualTo(position));
+            Assert.That(group.alpha, Is.EqualTo(.7f));
+            var logged = _log.Errors.Count;
+            await tabs.HideAsync(false);
+            await tabs.SwitchAsync("Item");
+            Assert.That(node.IsInteractive, Is.True);
+            Assert.That(node.TransitionState.Stage, Is.EqualTo(TransitionStage.Completed));
+            Assert.That(_log.Errors.Count, Is.EqualTo(logged));
         }
         [UnityTest] public IEnumerator MissingPrefabAndThreadAccessFailExplicitly() => Await(ErrorsAsync());
         private async Task ErrorsAsync()
