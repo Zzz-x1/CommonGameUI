@@ -221,53 +221,56 @@ public sealed class TypedSourceTests
     }
 
     [Fact]
-    public async Task TwoCommandsAwaitOneCloseWhileVmReleaseWaitsForBoth()
+    public Task TwoCommandsAwaitOneCloseWhileVmReleaseWaitsForBoth()
     {
-        var host = new UIFramework.Tests.ManualHost();
-        var runtime = new MvvmRuntime(host);
-        var ui = new UIContext(host, new Loader(), host);
-        ui.ConfigureMvvm(runtime);
-        var panel = new PanelContainerNode();
-        await panel.AttachAsync(ui.Root, "Shop");
-        var vm = new PlayerVm();
-        var open = panel.OpenAsync(new Window<OfferView, OfferArgs>("Offer"), new OfferArgs(vm, vm, 1));
-        host.Tick();
-        var window = open.GetResult();
-        var view = window.View;
-        var model = view.CreateViewModel<ClosingVm>("Order");
-        var first = new Button();
-        var second = new Button();
-        view.BindCommand("Order.Close", first);
-        view.BindCommand("Order.Other", second);
-        UIOperation? close = null;
-        var release = new TaskCompletionSource();
-        var done = 0;
-        model.Action = _ =>
+        return UiPump.Run(async () =>
         {
-            // Both commands must already be running when the first close locks the page.
-            second.Click!();
-            return WaitForClose();
-        };
-        model.OtherAction = _ => WaitForClose();
-        async Task WaitForClose()
-        {
-            close ??= panel.CloseAsync(window);
-            await close;
-            done++;
-            await release.Task;
-        }
-        first.Click!();
-        host.Tick();
-        Assert.True(close!.IsCompleted);
-        close.GetResult();
-        Assert.Equal(2, done);
-        Assert.Equal(0, model.Disposals);
-        var shutdown = ui.DisposeAsync();
-        Assert.False(shutdown.IsCompleted);
-        release.SetResult();
-        await shutdown;
-        Assert.Equal(1, model.Disposals);
-        Assert.Equal(0, runtime.PendingTaskCount);
+            var host = new UIFramework.Tests.ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var ui = new UIContext(host, new Loader(), host);
+            ui.ConfigureMvvm(runtime);
+            var panel = new PanelContainerNode();
+            await panel.AttachAsync(ui.Root, "Shop");
+            var vm = new PlayerVm();
+            var open = panel.OpenAsync(new Window<OfferView, OfferArgs>("Offer"), new OfferArgs(vm, vm, 1));
+            host.Tick();
+            var window = open.GetResult();
+            var view = window.View;
+            var model = view.CreateViewModel<ClosingVm>("Order");
+            var first = new Button();
+            var second = new Button();
+            view.BindCommand("Order.Close", first);
+            view.BindCommand("Order.Other", second);
+            UIOperation? close = null;
+            var release = new TaskCompletionSource();
+            var done = 0;
+            model.Action = _ =>
+            {
+                // Both commands must already be running when the first close locks the page.
+                second.Click!();
+                return WaitForClose();
+            };
+            model.OtherAction = _ => WaitForClose();
+            async Task WaitForClose()
+            {
+                close ??= panel.CloseAsync(window);
+                await close;
+                done++;
+                await release.Task;
+            }
+            first.Click!();
+            host.Tick();
+            Assert.True(close!.IsCompleted);
+            close.GetResult();
+            Assert.Equal(2, done);
+            Assert.Equal(0, model.Disposals);
+            var shutdown = ui.DisposeAsync();
+            Assert.False(shutdown.IsCompleted);
+            release.SetResult();
+            await shutdown;
+            Assert.Equal(1, model.Disposals);
+            Assert.Equal(0, runtime.PendingTaskCount);
+        });
     }
 
     [Fact]

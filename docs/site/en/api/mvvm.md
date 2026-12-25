@@ -36,7 +36,7 @@ Engine frame observers call `ObserveTasks`, which rethrows completed failures un
 
 When a command awaits Runtime disposal, bindings end first and its VM remains alive until the command returns. External `DisposeAsync` awaits complete release; `IsDisposed` indicates that complete phase has ended.
 
-Unity and Godot advance bindings automatically. A custom host attaches each runtime to a `MvvmFrameDriver` using `Attach(runtime)` and calls `Tick()` once at its UI frame boundary. A headless test can call `runtime.FlushBindings()` to present pending properties. Delayed conversion and display errors propagate from the frame call after the remaining bindings run.
+Unity and Godot advance bindings automatically. A custom host attaches each runtime to a `MvvmFrameDriver` using `Attach(runtime)` and calls `Tick()` once at its UI frame boundary. While awaiting a command that can finish on a worker, including during shutdown, keep processing UI callbacks and calling `Tick()` on the UI thread. A headless test can call `runtime.FlushBindings()` to present pending properties. Delayed conversion and display errors propagate from the frame call after the remaining bindings run.
 
 ## Context and Node
 
