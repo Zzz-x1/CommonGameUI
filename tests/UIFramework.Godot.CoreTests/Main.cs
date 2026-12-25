@@ -129,6 +129,7 @@ public partial class Main : Control, IUILog
         var view = new ItemView();
         var item = new Window<ItemView, int>("res://Item.tscn", () => view);
         var open = windows.OpenAsync(item, 1001);
+        Check(loader.Loads == 0 && !open.IsCompleted, "Open loaded before the frame");
         while (view.Label == null && !open.IsCompleted)
             await host.NextFrameAsync();
         if (open.IsCompleted) open.GetResult();
@@ -144,8 +145,35 @@ public partial class Main : Control, IUILog
         var update = await windows.OpenAsync(item, 1002);
         Check(reference == update && view.Label.Text == "1002 Shield", "In-place update lost identity or data");
         Check(view.Closed == 0 && view.IsInteractive, "Update closed or locked the window");
-        view.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
-        Check(!view.IsInteractive, "Close button did not protect input before external close");
+        var close = view.GetControl<Button>("Close");
+        var mouse = close.MouseFilter;
+        using var cancel = new CancellationTokenSource();
+        var stop = new TaskCompletionSource<bool>();
+        bool playing = false;
+        var transition = UIFramework.Transitions.Async(_ =>
+        {
+            playing = true;
+            return stop.Task;
+        });
+        var closing = windows.CloseAsync(reference, cancel.Token, transition);
+        Check(!playing && !closing.IsCompleted && view.IsInteractive && close.MouseFilter == mouse, "Close changed input before scheduling");
+        while (!playing && !closing.IsCompleted)
+            await host.NextFrameAsync();
+        Check(playing && !view.IsInteractive && close.MouseFilter == MouseFilterEnum.Ignore, "Closing lost input protection");
+        cancel.Cancel();
+        stop.SetResult(true);
+        try
+        {
+            await closing;
+            throw new InvalidOperationException("Canceled close committed");
+        }
+        catch (OperationCanceledException)
+        {
+            Check(reference.View == view && view.Closed == 0 && loader.Releases == 0, "Canceled close lost its opening");
+            Check(view.IsInteractive && close.MouseFilter == mouse, "Canceled close did not restore input");
+        }
+        close.EmitSignal(BaseButton.SignalName.Pressed);
+        Check(view.IsInteractive && close.MouseFilter == MouseFilterEnum.Ignore, "Click binding must initially protect just the button");
         await windows.CloseAsync(reference);
         Check(view.Closed == 1 && loader.Releases == 1, "Close did not release once");
 
@@ -227,8 +255,9 @@ public partial class Main : Control, IUILog
         Check(!left.View.GetRoot().IsVisibleInTree() && right.View.IsInteractive, "Isolated input");
         await cards.ShowAsync(left);
         right.View.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
-        Check(!right.View.IsInteractive, "Targeted close did not protect input");
+        Check(right.View.IsInteractive, "Targeted close protected the window before scheduling");
         var closeRight = cards.CloseAsync(right);
+        Check(!closeRight.IsCompleted && right.View.IsInteractive, "Repeated close changed input before scheduling");
         await cards.CloseAsync(left);
         await closeRight;
         await pages.PopAsync();

@@ -316,8 +316,7 @@ public abstract class WindowViewBase : PageView
     protected UIOperation CloseSelfAsync()
     {
         var self = Self;
-        self.Channel!.Owner.VerifyOpening(self, closing: true);
-        return Context.Kernel.Close(self, default);
+        return self.Channel!.Owner.Target(self, WindowAction.Close, default, null);
     }
 
     internal void Begin(WindowRef opening)

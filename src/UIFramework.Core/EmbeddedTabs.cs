@@ -136,8 +136,6 @@ public sealed class EmbeddedTabs : ContainerNode
     private UIOperation Select(Page? page, CancellationToken token, IUITransition? transition)
     {
         VerifyWindowHost();
-        if (!IsVisible || ParentView.Window.Self.Closing != null || Context.Kernel.IsExiting(ParentView))
-            throw new InvalidOperationException("Only an open, visible page can switch tabs.");
         var result = new UIOperation();
         Context.Kernel.Enqueue(new WindowRequest(this, page, warm: false)
             { Transition = transition }, result, token);

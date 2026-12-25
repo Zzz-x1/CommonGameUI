@@ -29,7 +29,7 @@ public class ModalFocusChainTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ClosingLastDialogRestoresOriginalOpenerAfterCoveredDialogsEnd(bool oldestFirst)
+    public Task ClosingLastDialogRestoresOriginalOpenerAfterCoveredDialogsEnd(bool oldestFirst) => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var pages = await Attach<StackContainerNode>(ui);
@@ -46,10 +46,10 @@ public class ModalFocusChainTests
         Assert.Same(top.Element, host.Focus);
         await modals.CloseAsync(top);
         Assert.Same(opener, host.Focus);
-    }
+    });
 
     [Fact]
-    public async Task ExpiringDialogDoesNotReplaceAnUnrelatedFocusBookmark()
+    public Task ExpiringDialogDoesNotReplaceAnUnrelatedFocusBookmark() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var modals = await Attach<ModalContainerNode>(ui);
@@ -60,10 +60,10 @@ public class ModalFocusChainTests
         await first.DisposeAsync();
         await modals.CloseAsync(top);
         Assert.Same(other, host.Focus);
-    }
+    });
 
     [Fact]
-    public async Task LoadingDialogKeepsBackgroundBookmarkIfItsOpenerExpiresDuringLoad()
+    public Task LoadingDialogKeepsBackgroundBookmarkIfItsOpenerExpiresDuringLoad() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var pages = await Attach<StackContainerNode>(ui);
@@ -80,12 +80,12 @@ public class ModalFocusChainTests
         var top = await opening;
         await modals.CloseAsync(top);
         Assert.Same(opener, host.Focus);
-    }
+    });
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ReopeningCachedParentInvalidatesFocusFromItsRetainedTabOrInnerStack(bool useTab)
+    public Task ReopeningCachedParentInvalidatesFocusFromItsRetainedTabOrInnerStack(bool useTab) => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         ui.Register(() => new Inventory(), "inventory", cacheMode: NodeCacheMode.KeepAlive);
@@ -113,12 +113,12 @@ public class ModalFocusChainTests
         Assert.Same(inventory, await panels.OpenAsync<Inventory>());
         await modals.CloseAsync(dialog);
         Assert.Same(inventory.PreferredFocus, host.Focus);
-    }
+    });
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task CanceledPushFinishesForcedReturnsFocusAfterUnlockWithoutTakingHudFocus(bool focusWasInPage)
+    public Task CanceledPushFinishesForcedReturnsFocusAfterUnlockWithoutTakingHudFocus(bool focusWasInPage) => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var pages = await Attach<StackContainerNode>(ui);
@@ -131,6 +131,7 @@ public class ModalFocusChainTests
         host.LoadGate = new TaskCompletionSource<bool>();
         using var cancel = new CancellationTokenSource();
         var loading = pages.PushAsync<DelayedDialog>(cancellationToken: cancel.Token);
+        FrameTest.Tick();
         await details.DisposeAsync();
         Assert.False(lobby.IsInteractive);
         host.Focus = null; // Native controls may surrender selection while their container is locked.
@@ -138,5 +139,5 @@ public class ModalFocusChainTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loading);
         Assert.True(lobby.IsInteractive);
         Assert.Same(focusWasInPage ? lobbySelection : hud, host.Focus);
-    }
+    });
 }

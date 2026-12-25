@@ -1,0 +1,310 @@
+using Xunit;
+
+namespace UIFramework.Tests;
+
+public sealed class RegisteredSchedulingTests
+{
+    private sealed class Page : UINode
+    {
+        internal Action? Entered;
+        internal int Closed;
+
+        protected override void OnEntered(LifecycleContext context)
+        {
+            Entered?.Invoke();
+        }
+
+        protected override void OnExited(LifecycleContext context)
+        {
+            Closed++;
+        }
+    }
+
+    private sealed class TypedPage : WindowView
+    {
+        internal Exception? Failure;
+
+        protected override void OnOpen()
+        {
+            if (Failure != null) ((MemoryElement)Element!).EnableFailure = Failure;
+        }
+    }
+
+    private sealed class PendingTab(Task initialized) : UINode
+    {
+        protected override Task OnInitializeAsync(CancellationToken token)
+        {
+            return initialized;
+        }
+    }
+
+    private sealed class Animation : IUITransition, IUITransitionRun
+    {
+        internal readonly TaskCompletionSource<bool> End = new();
+        internal int Starts, Restores;
+        internal CancellationToken Playback;
+
+        public IUITransitionRun Create(TransitionContext context)
+        {
+            return this;
+        }
+
+        public Task PlayAsync(CancellationToken token)
+        {
+            Starts++;
+            Playback = token;
+            return End.Task;
+        }
+
+        public void Restore()
+        {
+            Restores++;
+        }
+    }
+
+    private readonly ManualHost host = new();
+    private readonly TestHost resources = new();
+
+    [Fact]
+    public async Task DuplicateBindWhileInitializingLeavesOnlyTheFirstChild()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var tabs = new TabContainerNode();
+        await tabs.AttachAsync(ui.Root, "Tabs");
+        var ready = new TaskCompletionSource<bool>();
+        var page = new PendingTab(ready.Task);
+        var first = tabs.BindAsync("Item", page);
+        var other = new Page();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => tabs.BindAsync("Item", other));
+        Assert.Equal(NodeState.Detached, other.State);
+        ready.SetResult(true);
+        await first;
+        Assert.Same(page, Assert.Single(tabs.Children));
+        Assert.Same(page, tabs.Items["Item"]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AFailedInputWriteRollsBackTheBatch(bool mixed, bool typedFailure)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var left = new StackContainerNode();
+        var right = new StackContainerNode();
+        await left.AttachAsync(ui.Root, "Left", new MemoryElement());
+        await right.AttachAsync(ui.Root, "Right", new MemoryElement());
+        var error = new IOException("Cannot enable input");
+        int entered = 0;
+        ui.Register(() => new Page { Entered = () => entered++ }, "Page", configure: node =>
+        {
+            if (!typedFailure) ((MemoryElement)node.Element!).EnableFailure = error;
+        });
+        ui.Register(() => new CounterView(), "Other");
+        var registered = mixed ? null : left.PushAsync<CounterView>();
+        var typed = mixed ? left.PushAsync(new Window<TypedPage>("Other",
+            () => new TypedPage { Failure = typedFailure ? error : null })) : null;
+        var second = right.PushAsync<Page>();
+        host.Tick();
+        Assert.True(second.IsFaulted);
+        Assert.Same(error, second.Exception!.InnerException);
+        if (registered != null) Assert.Same(error, registered.Exception!.InnerException);
+        if (typed != null) Assert.Same(error, Assert.Throws<IOException>(() => typed.GetResult()));
+        Assert.Null(left.Current);
+        Assert.Null(right.Current);
+        Assert.Equal(0, entered);
+        Assert.True(left.IsInteractive && right.IsInteractive);
+        Assert.All(resources.Loaded, display => Assert.False(display.Interactive));
+    }
+
+    [Fact]
+    public async Task NoSideEffectsUntilFrameAndShutdownNeedsNoFurtherTick()
+    {
+        var ui = new UIContext(host, resources, host);
+        var modal = new ModalContainerNode();
+        await modal.AttachAsync(ui.Root, "Modal", new MemoryElement());
+        int created = 0;
+        ui.Register(() =>
+        {
+            created++;
+            return new Page();
+        }, "Page");
+        using var cancel = new CancellationTokenSource();
+        var canceled = modal.OpenAsync<Page>(cancellationToken: cancel.Token);
+        cancel.Cancel();
+        Assert.False(canceled.IsCompleted);
+        host.Tick();
+        Assert.True(canceled.IsCanceled);
+        var pending = modal.OpenAsync<Page>();
+        Assert.False(pending.IsCompleted);
+        Assert.True(modal.IsInteractive);
+        Assert.Null(ui.InputOwner);
+        Assert.Empty(resources.Loaded);
+        Assert.Equal(0, created);
+        await ui.DisposeAsync();
+        Assert.True(pending.IsCanceled);
+        Assert.Empty(resources.Loaded);
+    }
+
+    [Fact]
+    public async Task ResourceCompletionAndCallbackRequestsWaitForAnotherFrame()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        Task? next = null;
+        var page = new Page();
+        page.Entered = () => next = panels.CloseAsync(page);
+        ui.Register(() => page, "Page");
+        resources.LoadGate = new();
+        var opened = panels.OpenAsync<Page>();
+        host.Tick();
+        Assert.False(panels.IsInteractive);
+        resources.LoadGate.SetResult(true);
+        Assert.Empty(resources.Loaded);
+        Assert.False(opened.IsCompleted);
+        host.Tick();
+        Assert.True(opened.IsCompletedSuccessfully);
+        Assert.Same(page, await opened);
+        Assert.True(page.IsInteractive);
+        Assert.NotNull(next);
+        Assert.False(next.IsCompleted);
+        host.Tick();
+        Assert.True(next.IsCompletedSuccessfully);
+        Assert.Equal(1, page.Closed);
+        var expired = panels.CloseAsync(page);
+        Assert.False(expired.IsCompleted);
+        host.Tick();
+        Assert.True(expired.IsCompletedSuccessfully);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MixedContainersPrepareInAcceptanceOrderAndSharePublication(bool typedFirst)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var left = new StackContainerNode();
+        var right = new StackContainerNode();
+        await left.AttachAsync(ui.Root, "Left", new MemoryElement());
+        await right.AttachAsync(ui.Root, "Right", new MemoryElement());
+        var trace = new List<string>();
+        bool published = false;
+        ui.Register(() =>
+        {
+            trace.Add("left");
+            return new Page { Entered = () => published = right.Current != null };
+        }, "Left");
+        var typed = new Window<TypedPage>("Right", () =>
+        {
+            trace.Add("right");
+            return new TypedPage();
+        });
+        var second = typedFirst ? right.PushAsync(typed) : null;
+        var first = left.PushAsync<Page>();
+        second ??= right.PushAsync(typed);
+        Assert.Empty(trace);
+        host.Tick();
+        Assert.Equal(typedFirst ? ["right", "left"] : new[] { "left", "right" }, trace);
+        Assert.True(first.IsCompletedSuccessfully);
+        Assert.True(second.IsCompleted);
+        Assert.True(published);
+        Assert.Same(second.GetResult().View, right.Current);
+    }
+
+    [Fact]
+    public async Task PreCanceledLeaderCannotSelectTheSurvivingCloseAnimation()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        ui.Register(() => new Page(), "Page");
+        var opening = panels.OpenAsync<Page>();
+        host.Tick();
+        var page = await opening;
+        var animation = new Animation();
+        page.Transition = animation;
+        var canceled = panels.CloseAsync(page, playAnimation: true, new CancellationToken(true));
+        var close = panels.CloseAsync(page, playAnimation: false);
+        Assert.True(page.IsInteractive);
+        host.Tick();
+        Assert.True(canceled.IsCanceled);
+        Assert.True(close.IsCompletedSuccessfully);
+        Assert.Equal(0, animation.Starts);
+        Assert.Equal(1, page.Closed);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public async Task ReturnAndTwoIndependentClosesResolveAfterPlaybackStops(int canceled)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var modals = new ModalContainerNode();
+        modals.DisableBackdrop();
+        await modals.AttachAsync(ui.Root, "Modal", new MemoryElement());
+        ui.Register(() => new Page(), "Page", windowMode: WindowInstanceMode.Multiple);
+        async Task<Page> Open()
+        {
+            var opening = modals.OpenAsync<Page>();
+            host.Tick();
+            Assert.True(opening.IsCompletedSuccessfully);
+            return await opening;
+        }
+        var a = await Open();
+        var b = await Open();
+        var c = await Open();
+        var animation = new Animation();
+        c.Transition = animation;
+        using var back = new CancellationTokenSource();
+        using var closeB = new CancellationTokenSource();
+        using var closeC = new CancellationTokenSource();
+        var returning = modals.CloseToAsync(a, cancellationToken: back.Token);
+        host.Tick();
+        var bRequest = modals.CloseAsync(b, cancellationToken: closeB.Token);
+        var cRequest = modals.CloseAsync(c, cancellationToken: closeC.Token);
+        Assert.Equal(1, animation.Starts);
+        if ((canceled & 1) != 0) back.Cancel();
+        host.Tick();
+        if ((canceled & 2) != 0) closeB.Cancel();
+        if ((canceled & 4) != 0) closeC.Cancel();
+        host.Tick();
+        if (canceled == 7)
+        {
+            Assert.True(animation.Playback.IsCancellationRequested);
+            Assert.False(bRequest.IsCompleted);
+            Assert.False(cRequest.IsCompleted);
+        }
+        animation.End.SetResult(true);
+        Assert.Same(c, modals.Current);
+        host.Tick();
+        host.Tick();
+        var expected = canceled switch { 3 => b, 5 or 7 => c, _ => a };
+        Assert.Same(expected, modals.Current);
+        Assert.Same(expected, ui.InputOwner);
+        Assert.True(expected.IsInteractive);
+        Assert.True(((MemoryElement)expected.Element!).Interactive);
+        Assert.Equal(0, a.Closed);
+        Assert.Equal(expected == c ? 0 : 1, c.Closed);
+        Assert.Equal(expected == a ? NodeState.Disposed : NodeState.Ready, b.State);
+        Assert.Equal(canceled == 3 ? 2 : 1, animation.Starts);
+        Assert.Equal(animation.Starts, animation.Restores);
+        var requests = new[] { returning, bRequest, cRequest };
+        for (int i = 0; i < requests.Length; i++)
+        {
+            var request = requests[i];
+            Assert.True(request.IsCompleted);
+            if ((canceled & (1 << i)) != 0)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+            else if (canceled == 5 && i == 1)
+                await Assert.ThrowsAsync<InvalidOperationException>(() => request);
+            else await request;
+        }
+    }
+}

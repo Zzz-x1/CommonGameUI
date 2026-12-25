@@ -116,7 +116,9 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         await pair.Tabs.AttachAsync(ui.Root, first);
         await pair.Tabs.BindAsync(first, pair.Old, pair.A);
         await pair.Tabs.BindAsync(next, pair.Target, pair.B);
-        await pair.Tabs.SwitchAsync(first, false);
+        var initial = pair.Tabs.SwitchAsync(first, false);
+        ((ManualHost)ui.Host).Tick();
+        await initial;
         pair.Old.Reads = pair.Target.Reads = 0;
         pair.A.Calls = pair.A.Changes = pair.B.Calls = pair.B.Changes = 0;
         return pair;
@@ -148,6 +150,8 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         b.Target.Enter = () => trace.Add($"enter {b.Tabs.CurrentName} {b.B.Input}");
         var first = k.SwitchAsync(a.Tabs, "Materials", prepare: r => left = r);
         var second = k.SwitchAsync(b.Tabs, "Graphics", prepare: r => right = r);
+        Assert.True(a.A.Input && b.A.Input && a.Old.IsInteractive && b.Old.IsInteractive);
+        k.Advance();
         Assert.False(a.A.Input || b.A.Input || a.Old.IsInteractive || b.Old.IsInteractive);
         Assert.Same(a.Old, a.Tabs.Current);
         Assert.Same(b.Old, b.Tabs.Current);
@@ -166,7 +170,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var two = Observe(second);
         k.Advance(() => trace.Add("refresh"));
         Assert.Equal(new[] { "write Equipment Audio True", "active", "exit Materials Graphics True", "enter", "handler",
-            "exit audio", "enter Graphics False", "resume True True", "resume True True", "refresh" }, trace);
+            "exit audio", "enter Graphics True", "resume True True", "resume True True", "refresh" }, trace);
         Assert.Equal(new[] { viewError, handlerError }, adapter.Errors);
         Assert.False(follow!.IsCompleted);
         k.Advance();
@@ -217,7 +221,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             frames.Add(-frame++);
         }
         k.Advance(Refresh);
-        Assert.Equal(new[] { "AFalseFalse", "BFalseTrue", "BTrueTrue", "CFalseFalse", "DFalseTrue", "DTrueTrue",
+        Assert.Equal(new[] { "ATrueFalse", "CTrueFalse", "AFalseFalse", "BFalseTrue", "BTrueTrue", "CFalseFalse", "DFalseTrue", "DTrueTrue",
             "DTrueFalse", "DFalseFalse", "CFalseTrue", "BTrueFalse", "BFalseFalse", "AFalseTrue", "ATrueTrue", "CTrueTrue" }, trace);
         Assert.Same(a.Old, a.Tabs.Current);
         Assert.Same(b.Old, b.Tabs.Current);
@@ -284,6 +288,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         UIKernel.Receipt stale = default, current = default, cleanup = default;
         var cancelled = k.SwitchAsync(a.Tabs, "Materials", before.Token, r => stale = r);
         var independent = k.SwitchAsync(b.Tabs, "Graphics");
+        k.Advance();
         before.Cancel();
         Assert.Equal(1, adapter.Pump());
         k.Advance();
@@ -341,7 +346,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             Assert.True(left.IsCompletedSuccessfully && right.IsCompletedSuccessfully);
             Assert.False(second!.IsCompleted);
             Assert.Same(a.Target, a.Tabs.Current);
-            Assert.False(a.B.Input);
+            Assert.True(a.B.Input);
             await saved;
             k.Advance();
             await second;
@@ -363,7 +368,8 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var second = k.SwitchAsync(a.Tabs, "Equipment");
         k.Advance();
         Assert.Same(a.Target, a.Tabs.Current);
-        Assert.False(a.B.Input || second.IsCompleted);
+        Assert.True(a.B.Input);
+        Assert.False(second.IsCompleted);
         k.Advance();
         await second;
         Assert.True(a.A.Input);
@@ -394,7 +400,8 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         Assert.Same(error, await Assert.ThrowsAsync<Exception>(async () => await first));
         Assert.Same(error, Assert.Single(adapter.Errors));
         Assert.Same(a.Target, a.Tabs.Current);
-        Assert.False(a.B.Input || a.Target.IsInteractive || follow!.IsCompleted);
+        Assert.True(a.B.Input && a.Target.IsInteractive);
+        Assert.False(follow!.IsCompleted);
         k.Advance();
         await follow;
         Assert.Same(a.Old, a.Tabs.Current);
@@ -410,6 +417,8 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var error = new Exception();
         var failed = ui.Kernel.SwitchAsync(a.Tabs, "Materials", prepare: r => r.Complete(error));
         var good = ui.Kernel.SwitchAsync(b.Tabs, "Graphics");
+        ui.Kernel.Advance();
+        Assert.False(failed.IsCompleted);
         ui.Kernel.Advance();
         Assert.Same(error, await Assert.ThrowsAsync<Exception>(async () => await failed));
         await good;
@@ -460,6 +469,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         Assert.Equal(0, pair.A.Calls + pair.B.Calls);
         UIKernel.Receipt prepare = default, cleanup = default;
         var op = k.SwitchAsync(tabs, "Materials", prepare: r => prepare = r, cleanup: r => cleanup = r);
+        k.Advance();
         void CheckAwaiter()
         {
             Assert.Throws<InvalidOperationException>(() => { _ = op.GetAwaiter(); });
@@ -569,6 +579,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var error = new Exception();
         var left = ui.Kernel.SwitchAsync(a.Tabs, "Materials", source.Token, r => r.Complete());
         var right = ui.Kernel.SwitchAsync(b.Tabs, "Graphics", prepare: r => Worker(() => adapter.Post(() => r.Complete(error))));
+        ui.Kernel.Advance();
         Worker(source.Cancel);
         ui.Kernel.Advance();
         Assert.Throws<OperationCanceledException>(left.GetResult);
@@ -618,6 +629,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             cleanup = r;
         });
         var second = k.SwitchAsync(pair.Tabs, "Equipment");
+        k.Advance();
         Worker(source.Cancel);
         var disposal = ui.DisposeAsync();
         Assert.False(disposal.IsCompleted);
@@ -654,6 +666,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             r.Complete();
         });
         op.OnCompleted(() => deliveries++);
+        ui.Kernel.Advance();
         var disposal = ui.DisposeAsync();
         Assert.True(disposal.IsCompletedSuccessfully);
         Assert.Equal(1, cleanups);

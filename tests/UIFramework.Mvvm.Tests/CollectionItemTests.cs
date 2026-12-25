@@ -1,10 +1,11 @@
 using UIFramework.Mvvm;
+using UIFramework.Tests;
 using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
 public sealed partial class CollectionItemTests
 {
-    private sealed class Host : IUIHost
+    private sealed class Host : IUIHost, ITestFrameHost
     {
         public void VerifyAccess() { }
         public object? CaptureFocus() => null;
@@ -60,130 +61,149 @@ public sealed partial class CollectionItemTests
     private static async Task<T> Container<T>(UIContext ui) where T : ContainerNode, new()
     { var container = new T(); await container.AttachAsync(ui.Root, typeof(T).Name, new Element()); return container; }
 
-    [Fact] public async Task DormantCollectionRebuildsOnWakeAndKeepsItsVm()
+    [Fact] public Task DormantCollectionRebuildsOnWakeAndKeepsItsVm()
     {
-        await using var ui = new UIContext(new Host(), new Loader());
-        var windows = await Container<PanelContainerNode>(ui); var vm = new CollectionVm();
-        vm.Items.Add(new ParameterVm()); Target target = null!;
-        var view = new Window { Initialize = node =>
-        { node.SetViewModel("Player", vm); target = new Target(node); node.BindCollection("Player.Items", target); } };
-        ui.Register(() => view, cacheMode: NodeCacheMode.KeepAlive);
-        await windows.OpenAsync<Window>(); var first = target.Ordered[0]; await windows.CloseAsync(view);
-        vm.Items.Add(new ParameterVm()); await ui.WhenMvvmIdleAsync();
-        Assert.Same(first, Assert.Single(target.Ordered));
-        Assert.All(target.Ordered, item => { Assert.True(item.IsCached); Assert.False(item.IsVisible); });
-        Assert.Same(view, await windows.OpenAsync<Window>()); Assert.Same(vm, view.GetViewModel<CollectionVm>("Player"));
-        await ui.WhenMvvmIdleAsync();
-        Assert.Equal(2, target.Ordered.Count);
-        Assert.All(target.Ordered, item => Assert.True(item.IsVisible));
-        await windows.CloseAsync(view); await windows.ClearCacheAsync();
-        Assert.All(target.Contexts, context => Assert.Equal(1, context.Display.Releases));
+        return FrameTest.Run(async () =>
+        {
+            await using var ui = new UIContext(new Host(), new Loader());
+            var windows = await Container<PanelContainerNode>(ui); var vm = new CollectionVm();
+            vm.Items.Add(new ParameterVm()); Target target = null!;
+            var view = new Window { Initialize = node =>
+            { node.SetViewModel("Player", vm); target = new Target(node); node.BindCollection("Player.Items", target); } };
+            ui.Register(() => view, cacheMode: NodeCacheMode.KeepAlive);
+            await windows.OpenAsync<Window>(); var first = target.Ordered[0]; await windows.CloseAsync(view);
+            vm.Items.Add(new ParameterVm()); await ui.WhenMvvmIdleAsync();
+            Assert.Same(first, Assert.Single(target.Ordered));
+            Assert.All(target.Ordered, item => { Assert.True(item.IsCached); Assert.False(item.IsVisible); });
+            Assert.Same(view, await windows.OpenAsync<Window>()); Assert.Same(vm, view.GetViewModel<CollectionVm>("Player"));
+            await ui.WhenMvvmIdleAsync();
+            Assert.Equal(2, target.Ordered.Count);
+            Assert.All(target.Ordered, item => Assert.True(item.IsVisible));
+            await windows.CloseAsync(view); await windows.ClearCacheAsync();
+            Assert.All(target.Contexts, context => Assert.Equal(1, context.Display.Releases));
+        });
     }
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task InitialCollectionsDelayWindowDisplayForCodeAndConfigurationBindings(bool configured)
+    public Task InitialCollectionsDelayWindowDisplayForCodeAndConfigurationBindings(bool configured)
     {
-        await using var ui = new UIContext(new Host(), new Loader());
-        var background = new TaskCompletionSource<bool>(); var ownBackground = new TaskCompletionSource<bool>();
-        var vm = new CollectionVm(); var first = new ParameterVm(); vm.Items.Add(first); vm.Items.Add(new ParameterVm());
-        var prepared = new TaskCompletionSource<bool>(); Target target = null!;
-        TaskCompletionSource<bool>? added = null;
-        var view = new Window { Initialize = node =>
+        return FrameTest.Run(async () =>
         {
-            node.SetViewModel("Player", vm); node.ObserveMvvmTask(ownBackground.Task);
-            target = new Target(node); target.Gates[first] = prepared;
-            if (!configured) node.BindCollection("Player.Items", target);
-        } };
-        if (configured) ui.ConfigureMvvm(configuration: node => ReferenceEquals(node, view)
-            ? new Configuration(owner => owner.BindCollection("Player.Items", target)) : null);
-        var windows = await Container<PanelContainerNode>(ui);
-        var unrelated = new UINode(); await unrelated.AttachAsync(ui.Root, "Unrelated"); unrelated.ObserveMvvmTask(background.Task);
-        ui.Register(() => view);
-        var opening = windows.OpenAsync<Window>();
-        try
-        {
-            Assert.False(opening.IsCompleted); Assert.Equal(NodeState.Initializing, view.State);
-            Assert.False(view.IsVisible); Assert.False(view.EnterStarted);
-            Assert.All(target.Contexts, context => Assert.False(context.Display.Visible));
-            prepared.SetResult(true); Assert.Same(view, await opening.WaitAsync(TimeSpan.FromSeconds(2)));
-            Assert.Equal(2, target.Ordered.Count); Assert.True(view.IsVisible); Assert.True(view.EnterStarted);
-            Assert.All(target.Contexts, context => Assert.True(context.Display.Visible));
-            Assert.False(background.Task.IsCompleted); Assert.False(ownBackground.Task.IsCompleted);
-
-            var later = new ParameterVm(); added = new TaskCompletionSource<bool>(); target.Gates[later] = added;
-            vm.Items.Add(later); Assert.True(view.IsInteractive); Assert.Equal(2, target.Ordered.Count);
-            added.SetResult(true); background.SetResult(true); ownBackground.SetResult(true);
-            await ui.WhenMvvmIdleAsync(); Assert.Equal(3, target.Ordered.Count);
-        }
-        finally { prepared.TrySetResult(true); added?.TrySetResult(true); background.TrySetResult(true); ownBackground.TrySetResult(true); }
-    }
-
-    [Fact] public async Task NestedInitialCollectionCompletesBeforeItsParentWindowDisplays()
-    {
-        await using var ui = new UIContext(new Host(), new Loader()); var windows = await Container<ModalContainerNode>(ui);
-        var vm = new OwnedVm(); var row = new OwnedVm(); var leaf = new OwnedVm(); row.Items.Add(leaf); vm.Items.Add(row);
-        var ready = new TaskCompletionSource<bool>(); Target nested = null!; Target outer = null!;
-        var view = new Window { Initialize = node =>
-        {
-            node.SetViewModel("Player", vm);
-            outer = new Target(node) { ConfigureItem = item =>
+            await using var ui = new UIContext(new Host(), new Loader());
+            var background = new TaskCompletionSource<bool>(); var ownBackground = new TaskCompletionSource<bool>();
+            var vm = new CollectionVm(); var first = new ParameterVm(); vm.Items.Add(first); vm.Items.Add(new ParameterVm());
+            var prepared = new TaskCompletionSource<bool>(); Target target = null!;
+            TaskCompletionSource<bool>? added = null;
+            var view = new Window { Initialize = node =>
             {
-                nested = new Target(item); nested.Gates[leaf] = ready; item.BindCollection("Item.Items", nested);
+                node.SetViewModel("Player", vm); node.ObserveMvvmTask(ownBackground.Task);
+                target = new Target(node); target.Gates[first] = prepared;
+                if (!configured) node.BindCollection("Player.Items", target);
             } };
-            node.BindCollection("Player.Items", outer);
-        } };
-        ui.Register(() => view); var opening = windows.OpenAsync<Window>();
-        try
+            if (configured) ui.ConfigureMvvm(configuration: node => ReferenceEquals(node, view)
+                ? new Configuration(owner => owner.BindCollection("Player.Items", target)) : null);
+            var windows = await Container<PanelContainerNode>(ui);
+            var unrelated = new UINode(); await unrelated.AttachAsync(ui.Root, "Unrelated"); unrelated.ObserveMvvmTask(background.Task);
+            ui.Register(() => view);
+            var opening = windows.OpenAsync<Window>();
+            FrameTest.Tick();
+            try
+            {
+                Assert.False(opening.IsCompleted); Assert.Equal(NodeState.Initializing, view.State);
+                Assert.False(view.IsVisible); Assert.False(view.EnterStarted);
+                Assert.All(target.Contexts, context => Assert.False(context.Display.Visible));
+                prepared.SetResult(true); Assert.Same(view, await opening.WaitAsync(TimeSpan.FromSeconds(2)));
+                Assert.Equal(2, target.Ordered.Count); Assert.True(view.IsVisible); Assert.True(view.EnterStarted);
+                Assert.All(target.Contexts, context => Assert.True(context.Display.Visible));
+                Assert.False(background.Task.IsCompleted); Assert.False(ownBackground.Task.IsCompleted);
+
+                var later = new ParameterVm(); added = new TaskCompletionSource<bool>(); target.Gates[later] = added;
+                vm.Items.Add(later); Assert.True(view.IsInteractive); Assert.Equal(2, target.Ordered.Count);
+                added.SetResult(true); background.SetResult(true); ownBackground.SetResult(true);
+                await ui.WhenMvvmIdleAsync(); Assert.Equal(3, target.Ordered.Count);
+            }
+            finally { prepared.TrySetResult(true); added?.TrySetResult(true); background.TrySetResult(true); ownBackground.TrySetResult(true); }
+        });
+    }
+
+    [Fact] public Task NestedInitialCollectionCompletesBeforeItsParentWindowDisplays()
+    {
+        return FrameTest.Run(async () =>
         {
-            Assert.False(opening.IsCompleted); Assert.False(view.IsVisible); Assert.False(view.EnterStarted);
-            Assert.Empty(outer.Ordered); Assert.Empty(nested.Ordered);
-            ready.SetResult(true); await opening.WaitAsync(TimeSpan.FromSeconds(2));
-            Assert.Single(outer.Ordered); Assert.Single(nested.Ordered);
-            Assert.True(outer.Ordered[0].IsVisible); Assert.True(nested.Ordered[0].IsVisible);
-        }
-        finally { ready.TrySetResult(true); }
+            await using var ui = new UIContext(new Host(), new Loader()); var windows = await Container<ModalContainerNode>(ui);
+            var vm = new OwnedVm(); var row = new OwnedVm(); var leaf = new OwnedVm(); row.Items.Add(leaf); vm.Items.Add(row);
+            var ready = new TaskCompletionSource<bool>(); Target nested = null!; Target outer = null!;
+            var view = new Window { Initialize = node =>
+            {
+                node.SetViewModel("Player", vm);
+                outer = new Target(node) { ConfigureItem = item =>
+                {
+                    nested = new Target(item); nested.Gates[leaf] = ready; item.BindCollection("Item.Items", nested);
+                } };
+                node.BindCollection("Player.Items", outer);
+            } };
+            ui.Register(() => view); var opening = windows.OpenAsync<Window>();
+            FrameTest.Tick();
+            try
+            {
+                Assert.False(opening.IsCompleted); Assert.False(view.IsVisible); Assert.False(view.EnterStarted);
+                Assert.Empty(outer.Ordered); Assert.Empty(nested.Ordered);
+                ready.SetResult(true); await opening.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.Single(outer.Ordered); Assert.Single(nested.Ordered);
+                Assert.True(outer.Ordered[0].IsVisible); Assert.True(nested.Ordered[0].IsVisible);
+            }
+            finally { ready.TrySetResult(true); }
+        });
     }
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task CancelingInitialCollectionDrainsIgnoredLoadAndNeverDisplaysWindow(bool disposeContainer)
+    public Task CancelingInitialCollectionDrainsIgnoredLoadAndNeverDisplaysWindow(bool disposeContainer)
     {
-        var loader = new Loader(); await using var ui = new UIContext(new Host(), loader); var windows = await Container<StackContainerNode>(ui);
-        var vm = new CollectionVm(); vm.Items.Add(new ParameterVm()); Target target = null!;
-        var view = new Window { Initialize = node =>
-        { node.SetViewModel("Player", vm); target = new Target(node) { Load = true }; node.BindCollection("Player.Items", target); } };
-        ui.Register(() => view); using var cancellation = new CancellationTokenSource();
-        var opening = windows.PushAsync<Window>(cancellationToken: cancellation.Token);
-        Assert.False(opening.IsCompleted); Assert.False(view.IsVisible);
-        var disposing = disposeContainer ? windows.DisposeAsync().AsTask() : Task.CompletedTask;
-        if (!disposeContainer) cancellation.Cancel();
-        Assert.False(opening.IsCompleted); Assert.False(view.EnterStarted);
-        var resource = new Resource(); loader.Loaded.SetResult(resource);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(TimeSpan.FromSeconds(2)));
-        await disposing.WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.Equal(NodeState.Disposed, view.State); Assert.Empty(target.Ordered); Assert.Empty(windows.History);
-        Assert.Equal(1, resource.Releases); Assert.Equal(0, resource.Element.Releases);
+        return FrameTest.Run(async () =>
+        {
+            var loader = new Loader(); await using var ui = new UIContext(new Host(), loader); var windows = await Container<StackContainerNode>(ui);
+            var vm = new CollectionVm(); vm.Items.Add(new ParameterVm()); Target target = null!;
+            var view = new Window { Initialize = node =>
+            { node.SetViewModel("Player", vm); target = new Target(node) { Load = true }; node.BindCollection("Player.Items", target); } };
+            ui.Register(() => view); using var cancellation = new CancellationTokenSource();
+            var opening = windows.PushAsync<Window>(cancellationToken: cancellation.Token);
+            FrameTest.Tick();
+            Assert.False(opening.IsCompleted); Assert.False(view.IsVisible);
+            var disposing = disposeContainer ? windows.DisposeAsync().AsTask() : Task.CompletedTask;
+            if (!disposeContainer) cancellation.Cancel();
+            Assert.False(opening.IsCompleted); Assert.False(view.EnterStarted);
+            var resource = new Resource(); loader.Loaded.SetResult(resource);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(TimeSpan.FromSeconds(2)));
+            await disposing.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(NodeState.Disposed, view.State); Assert.Empty(target.Ordered); Assert.Empty(windows.History);
+            Assert.Equal(1, resource.Releases); Assert.Equal(0, resource.Element.Releases);
+        });
     }
 
-    [Fact] public async Task InitialCollectionFailureCancelsOtherEntriesAndKeepsTheOriginalError()
+    [Fact] public Task InitialCollectionFailureCancelsOtherEntriesAndKeepsTheOriginalError()
     {
-        var ui = new UIContext(new Host(), new Loader()); var windows = await Container<PanelContainerNode>(ui);
-        var vm = new CollectionVm(); var failedItem = new ParameterVm(); var pendingItem = new ParameterVm();
-        vm.Items.Add(failedItem); vm.Items.Add(pendingItem);
-        var fail = new TaskCompletionSource<bool>(); var finish = new TaskCompletionSource<bool>();
-        var error = new IOException("initial item"); Target target = null!;
-        var view = new Window { Initialize = node =>
+        return FrameTest.Run(async () =>
         {
-            node.SetViewModel("Player", vm); target = new Target(node);
-            target.Gates[failedItem] = fail; target.Gates[pendingItem] = finish; target.Failures[failedItem] = error;
-            node.BindCollection("Player.Items", target);
-        } };
-        ui.Register(() => view); var opening = windows.OpenAsync<Window>();
-        fail.SetResult(true); Assert.False(opening.IsCompleted); Assert.False(view.IsVisible);
-        finish.SetResult(true);
-        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => opening.WaitAsync(TimeSpan.FromSeconds(2))));
-        Assert.False(view.EnterStarted); Assert.Equal(NodeState.Disposed, view.State); Assert.Empty(windows.Children);
-        Assert.Empty(target.Ordered); Assert.Equal(1, target.Contexts.Sum(context => context.Display.Releases));
-        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
+            var ui = new UIContext(new Host(), new Loader()); var windows = await Container<PanelContainerNode>(ui);
+            var vm = new CollectionVm(); var failedItem = new ParameterVm(); var pendingItem = new ParameterVm();
+            vm.Items.Add(failedItem); vm.Items.Add(pendingItem);
+            var fail = new TaskCompletionSource<bool>(); var finish = new TaskCompletionSource<bool>();
+            var error = new IOException("initial item"); Target target = null!;
+            var view = new Window { Initialize = node =>
+            {
+                node.SetViewModel("Player", vm); target = new Target(node);
+                target.Gates[failedItem] = fail; target.Gates[pendingItem] = finish; target.Failures[failedItem] = error;
+                node.BindCollection("Player.Items", target);
+            } };
+            ui.Register(() => view); var opening = windows.OpenAsync<Window>();
+            FrameTest.Tick();
+            fail.SetResult(true); Assert.False(opening.IsCompleted); Assert.False(view.IsVisible);
+            finish.SetResult(true);
+            Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => opening.WaitAsync(TimeSpan.FromSeconds(2))));
+            Assert.False(view.EnterStarted); Assert.Equal(NodeState.Disposed, view.State); Assert.Empty(windows.Children);
+            Assert.Empty(target.Ordered); Assert.Equal(1, target.Contexts.Sum(context => context.Display.Releases));
+            Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
+        });
     }
     [Fact] public async Task PendingMoveKeepsIdentityAndInitializesSourcesBeforeDisplay()
     {

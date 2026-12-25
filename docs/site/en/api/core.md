@@ -177,12 +177,16 @@ One current window with history; covered windows are hidden and Back restores th
 ```csharp
 UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 IReadOnlyList<IUINode> History { get; }
 IUINode? Current { get; }
 Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
-Task PopAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
-Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
+Task PopAsync(bool playAnimation, CancellationToken cancellationToken = default)
+Task PopToAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
+
+Use one navigation style per stack. `PopAsync()` operates on typed openings. For registered nodes, pass `playAnimation` explicitly, as in `PopAsync(playAnimation: true)`.
 
 ### `EmbeddedTabs`
 

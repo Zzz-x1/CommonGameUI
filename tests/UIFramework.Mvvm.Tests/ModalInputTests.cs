@@ -53,13 +53,23 @@ public sealed class ModalInputTests
         });
         var click = button.Click;
         var edit = change!;
-        var cover = pages.PushAsync(new Window<WarningView>("Cover"));
-        Assert.False(owner.IsInteractive);
-        click();
-        await ui.WhenMvvmIdleAsync();
-        int afterBuy = player.Gold;
-        edit(99);
-        Assert.Equal((300, 300), (afterBuy, player.Gold));
+        var play = new TaskCompletionSource();
+        var cover = pages.PushAsync(new Window<WarningView>("Cover"), transition: Transitions.Async(_ => play.Task));
+        Assert.True(owner.IsInteractive);
+        try
+        {
+            host.Tick();
+            Assert.False(owner.IsInteractive);
+            click();
+            await ui.WhenMvvmIdleAsync();
+            int afterBuy = player.Gold;
+            edit(99);
+            Assert.Equal((300, 300), (afterBuy, player.Gold));
+        }
+        finally
+        {
+            play.SetResult();
+        }
         host.Tick();
         cover.GetResult();
         var back = pages.PopAsync();
@@ -70,7 +80,7 @@ public sealed class ModalInputTests
     }
 
     [Fact]
-    public async Task ClosingPanelRejectsAnEditEvenWithPublishedArguments()
+    public async Task PanelEditWorksUntilCloseStartsAndAgainAfterTheLastRequestIsCanceled()
     {
         var host = new ManualHost();
         await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
@@ -86,11 +96,26 @@ public sealed class ModalInputTests
             edit = write;
             return () => edit = null;
         });
-        var close = panels.CloseAsync(offer);
-        edit!(99);
+        using var cancel = new CancellationTokenSource();
+        var play = new TaskCompletionSource();
+        var close = panels.CloseAsync(offer, cancel.Token, Transitions.Async(_ => play.Task));
+        edit!(150);
+        Assert.Equal(150, player.Gold);
         host.Tick();
-        close.GetResult();
-        Assert.Equal(300, player.Gold);
+        try
+        {
+            edit(99);
+            Assert.Equal(150, player.Gold);
+        }
+        finally
+        {
+            cancel.Cancel();
+            play.SetResult();
+        }
+        host.Tick();
+        Assert.ThrowsAny<OperationCanceledException>(close.GetResult);
+        edit(75);
+        Assert.Equal(75, player.Gold);
     }
 
     [Fact]
@@ -114,16 +139,27 @@ public sealed class ModalInputTests
         change!(150);
         Assert.Equal(150, player.Gold);
         var second = modal.OpenAsync(new Window<WarningView>("Second"));
+        Assert.True(dialog.View.IsInteractive);
+        host.Tick();
         Assert.False(dialog.View.IsInteractive);
         change(99);
         Assert.Equal(150, player.Gold);
-        host.Tick();
         var closeSecond = modal.CloseAsync(second.GetResult());
         host.Tick();
         closeSecond.GetResult();
-        var closeFirst = modal.CloseAsync(dialog);
-        change(42);
-        Assert.Equal(150, player.Gold);
+        var play = new TaskCompletionSource();
+        var closeFirst = modal.CloseAsync(dialog, transition: Transitions.Async(_ => play.Task));
+        Assert.True(dialog.View.IsInteractive);
+        host.Tick();
+        try
+        {
+            change(42);
+            Assert.Equal(150, player.Gold);
+        }
+        finally
+        {
+            play.SetResult();
+        }
         host.Tick();
         closeFirst.GetResult();
     }
@@ -153,8 +189,8 @@ public sealed class ModalInputTests
         var click = button.Click;
         var lateEdit = change!;
         var confirm = modal.OpenAsync(new Window<ConfirmView>("Confirm"));
-        lateEdit(99);
-        Assert.Equal(300, player.Gold);
+        lateEdit(250);
+        Assert.Equal(250, player.Gold);
         host.Tick();
         var dialog = confirm.GetResult();
         Assert.False(view.IsInteractive);
@@ -163,7 +199,7 @@ public sealed class ModalInputTests
         await ui.WhenMvvmIdleAsync();
         int afterBuy = player.Gold;
         lateEdit(42);
-        Assert.Equal((300, 300), (afterBuy, player.Gold));
+        Assert.Equal((250, 250), (afterBuy, player.Gold));
         var close = modal.CloseAsync(dialog);
         host.Tick();
         close.GetResult();

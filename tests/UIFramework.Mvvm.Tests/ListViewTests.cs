@@ -132,6 +132,13 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
         return data;
     }
 
+    private static T Advance<T>(UIContext ui, T request) where T : Task
+    {
+        ((ManualHost)ui.Host).Tick();
+        Assert.True(request.IsCompleted);
+        return request;
+    }
+
     private static UIContext Context()
     {
         var host = new ManualHost();

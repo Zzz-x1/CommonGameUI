@@ -68,9 +68,11 @@ public partial class DemoApp
             var node = new UINode { Transition = new GildedRevealTransition(style, .15) };
             await tabs.BindAsync("Page", node, page);
             var opening = tabs.SwitchAsync("Page");
+            Check(page.Material == null, "a queued tab switch cannot write transition materials");
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             var firstMaterial = (ShaderMaterial)page.Material;
             pass(firstMaterial != null && firstMaterial.GetShaderParameter("progress").AsSingle() == 0
-                && ReferenceEquals(child.Material, firstMaterial), $"reveal style {style} masks the layout frame synchronously");
+                && ReferenceEquals(child.Material, firstMaterial), $"reveal style {style} masks the first layout frame");
             await opening;
             pass(page.Material == null && ReferenceEquals(child.Material, originalMaterial) && tabs.Current == node,
                 $"reveal style {style} completes and restores original materials");

@@ -23,12 +23,18 @@ public sealed class LifetimeBinding : IDisposable
         Task cleanup;
         try
         {
-            if (!GodotObject.IsInstanceValid(Owner) || Owner.IsQueuedForDeletion()) Prepare(Node);
             cleanup = ReferenceEquals(Node, Node.Context.Root) ? Node.Context.DisposeAsync().AsTask() : Node.DisposeAsync().AsTask();
         }
         catch (Exception ex) { cleanup = Task.FromException(ex); }
         _completion.SetResult(cleanup);
         _runner.Observe(Completion);
+    }
+    internal bool PrepareEnd()
+    {
+        if (GodotObject.IsInstanceValid(Owner) && !Owner.IsQueuedForDeletion())
+            return Node.State is NodeState.Disposing or NodeState.Disposed;
+        Prepare(Node);
+        return true;
     }
     private static void Prepare(CoreNode node)
     {
@@ -73,11 +79,13 @@ internal sealed class LifetimeRunner
     private readonly List<Task> _pending = new();
     private readonly List<TaskCompletionSource<bool>> _frames = new();
     private readonly SceneTree _tree;
+    private bool _removed;
     internal UIFrameClock Clock { get; } = new();
 
     private LifetimeRunner(SceneTree tree)
     {
         _tree = tree;
+        tree.NodeRemoved += _ => _removed = true;
         tree.ProcessFrame += Tick;
     }
     internal static LifetimeRunner Get(SceneTree tree) => Runners.GetValue(tree, value => new LifetimeRunner(value));
@@ -93,12 +101,27 @@ internal sealed class LifetimeRunner
     internal void BindIntrinsic(CoreNode node, global::Godot.Node owner) => Bind(node, owner, true);
     internal void Remove(LifetimeBinding binding) => _bindings.Remove(binding);
     internal void Observe(Task task) => _pending.Add(task);
+    private void EndRemovedOwners()
+    {
+        _removed = false;
+        // Mark the whole scene before a child's disposal can update sibling input.
+        var bindings = _bindings.ToArray();
+        int count = 0;
+        foreach (var binding in bindings)
+            if (binding.PrepareEnd()) bindings[count++] = binding;
+        for (int i = 0; i < count; i++)
+            if (bindings[i].IsConnected) bindings[i].End();
+    }
     private void Tick()
     {
         var frames = _frames.ToArray(); _frames.Clear();
-        foreach (var binding in _bindings.ToArray())
-            if (binding.IsConnected && (!GodotObject.IsInstanceValid(binding.Owner) || binding.Owner.IsQueuedForDeletion() || binding.Node.State is NodeState.Disposing or NodeState.Disposed)) binding.End();
-        foreach (var frame in frames) frame.SetResult(true);
+        EndRemovedOwners();
+        foreach (var frame in frames)
+        {
+            frame.SetResult(true);
+            // This continuation can free a scene before another transition resumes.
+            if (_removed) EndRemovedOwners();
+        }
         Clock.Advance((float)_tree.Root.GetProcessDeltaTime());
         foreach (var task in _pending.ToArray())
         {

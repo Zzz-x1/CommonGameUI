@@ -27,7 +27,7 @@ public sealed class OperationQueueTests
     private static async Task<T> Attach<T>(UINode parent) where T : UINode, new()
     { var node = new T(); await node.AttachAsync(parent, typeof(T).Name); return node; }
 
-    [Fact] public async Task CompletionContinuationStartsNextOperationAndLocksInputImmediately()
+    [Fact] public Task CompletionContinuationOnlyQueuesItsNextOperation() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var enter = new Gate(); var exit = new Gate();
         ui.Register(() => new CounterView { Transition = enter }); var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -36,14 +36,17 @@ public sealed class OperationQueueTests
         {
             var node = await opening; node.Transition = exit;
             var hiding = panels.HideAsync(node);
+            Assert.True(node.IsInteractive);
+            Assert.Equal(0, exit.Plays);
+            FrameTest.Tick();
             Assert.False(node.IsInteractive); Assert.Equal(1, exit.Plays);
             var show = panels.ShowAsync(node, playAnimation: false); Assert.False(show.IsCompleted);
             exit.Finish.SetResult(true); await Task.WhenAll(hiding, show); Assert.True(node.IsInteractive);
         }
         var next = NextAsync(); enter.Finish.SetResult(true); await next;
-    }
+    });
 
-    [Fact] public async Task QueueContinuesAfterOrdinaryFailureAndOtherContainerIsIndependent()
+    [Fact] public Task QueueContinuesAfterOrdinaryFailureAndOtherContainerIsIndependent() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var gate = new Gate { Failure = new IOException("animation") }; int creates = 0;
         ui.Register(() => new CounterView { Transition = ++creates == 1 ? gate : new InstantTransition() });
@@ -53,9 +56,9 @@ public sealed class OperationQueueTests
         gate.Finish.SetResult(true);
         Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => failed));
         Assert.NotNull(await next); Assert.Single(a.Children);
-    }
+    });
 
-    [Fact] public async Task PendingCancellationDoesNotRunOrDelayFollowingRequest()
+    [Fact] public Task PendingCancellationDoesNotRunOrDelayFollowingRequest() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register(() => new CounterView(), "page", windowMode: WindowInstanceMode.Multiple);
         var stack = await Attach<StackContainerNode>(ui.Root); var first = await stack.PushAsync<CounterView>();
@@ -65,10 +68,10 @@ public sealed class OperationQueueTests
         cancel.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
         Assert.False(active.IsCompleted); gate.Finish.SetResult(true); await active; await next;
         Assert.Single(stack.History); Assert.Equal(2, ((TestHost)ui.Host).Loaded.Count);
-    }
+    });
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task DuplicateCloseSharesExecutionAndFollowerCancellationOnlyCancelsItsWait(bool modal)
+    public Task DuplicateCloseSharesExecutionAndFollowerCancellationOnlyCancelsItsWait(bool modal) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register(() => new CounterView(), "page");
         ContainerNode container = modal ? await Attach<ModalContainerNode>(ui.Root) : await Attach<PanelContainerNode>(ui.Root);
@@ -80,9 +83,9 @@ public sealed class OperationQueueTests
         Assert.False(first.IsCompleted); Assert.Equal(1, gate.Plays);
         gate.Finish.SetResult(true); await Task.WhenAll(first, joined); await Close();
         Assert.Equal(1, node.Exited); Assert.Equal(NodeState.Disposed, node.State);
-    }
+    });
 
-    [Fact] public async Task DuplicateClosePreservesOriginalFailureThenAllowsExplicitRetry()
+    [Fact] public Task DuplicateClosePreservesOriginalFailureThenAllowsExplicitRetry() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register(() => new CounterView(), "page"); var panels = await Attach<PanelContainerNode>(ui.Root);
         var node = await panels.OpenAsync<CounterView>(); var gate = new Gate { Failure = new IOException("close") }; node.Transition = gate;
@@ -90,9 +93,9 @@ public sealed class OperationQueueTests
         Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => a));
         Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => b)); Assert.True(node.IsActive);
         node.Transition = new InstantTransition(); await panels.CloseAsync(node);
-    }
+    });
 
-    [Fact] public async Task QueuedOldTargetsCannotChangeCachedReopening()
+    [Fact] public Task QueuedOldTargetsCannotChangeCachedReopening() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register(() => new CounterView(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui.Root); var node = await panels.OpenAsync<CounterView>();
@@ -102,9 +105,9 @@ public sealed class OperationQueueTests
         gate.Finish.SetResult(true); await close; Assert.Same(node, await reopen);
         await Assert.ThrowsAsync<InvalidOperationException>(() => oldHide); await duplicateClose;
         Assert.True(node.IsActive); Assert.True(panels.TryGet<CounterView>(out _));
-    }
+    });
 
-    [Fact] public async Task TargetStateOperationsAndEmptyPopAreIdempotent()
+    [Fact] public Task TargetStateOperationsAndEmptyPopAreIdempotent() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register(() => new CounterView(), "page");
         var panels = await Attach<PanelContainerNode>(ui.Root); var window = await panels.OpenAsync<CounterView>();
@@ -116,17 +119,17 @@ public sealed class OperationQueueTests
         var tabs = await Attach<TabContainerNode>(ui.Root); var item = new CounterView(); await tabs.BindAsync("A", item);
         await tabs.SwitchAsync("A"); await tabs.SwitchAsync("A"); await tabs.HideAsync(); await tabs.HideAsync();
         Assert.Equal(1, item.Entered); Assert.Equal(1, item.Exited);
-    }
+    });
 
-    [Fact] public async Task QueuedTypedTabSwitchResolvesAfterBindCompletes()
+    [Fact] public Task QueuedTypedTabSwitchResolvesAfterBindCompletes() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var tabs = await Attach<TabContainerNode>(ui.Root); var gate = new TaskCompletionSource<bool>();
         var item = new CallbackView { Initialize = () => gate.Task };
         var bind = tabs.BindAsync("A", item); var select = tabs.SwitchAsync<CallbackView>();
         Assert.False(select.IsCompleted); gate.SetResult(true); await Task.WhenAll(bind, select); Assert.Same(item, tabs.Current);
-    }
+    });
 
-    [Fact] public async Task LifecycleCanOperateChildContainerButCannotEnqueueOnItsAncestor()
+    [Fact] public Task LifecycleCanOperateChildContainerButCannotEnqueueOnItsAncestor() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root);
         var view = new CallbackView(); ui.Register(() => view);
@@ -136,9 +139,9 @@ public sealed class OperationQueueTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PopAsync(playAnimation: true));
         };
         await stack.PushAsync<CallbackView>(); Assert.Same(view, stack.Current);
-    }
+    });
 
-    [Fact] public async Task CompletedLifecycleFrameDoesNotRejectLaterContinuation()
+    [Fact] public Task CompletedLifecycleFrameDoesNotRejectLaterContinuation() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root);
         var signal = new TaskCompletionSource<bool>(); Task later = Task.CompletedTask;
@@ -146,10 +149,10 @@ public sealed class OperationQueueTests
         ui.Register(() => new CallbackView { Enter = () => { later = ContinueAsync(); return Task.CompletedTask; } });
         var node = await panels.OpenAsync<CallbackView>(); signal.SetResult(true); await later;
         Assert.False(node.IsVisible);
-    }
+    });
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task CrossContainerWaitCycleFailsInsteadOfDeadlocking(bool canceledPredecessor)
+    public Task CrossContainerWaitCycleFailsInsteadOfDeadlocking(bool canceledPredecessor) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var a = await Attach<PanelContainerNode>(ui.Root); var b = await Attach<PanelContainerNode>(ui.Root);
         var entered = new TaskCompletionSource<bool>(); var resume = new TaskCompletionSource<bool>(); int creates = 0;
@@ -165,17 +168,17 @@ public sealed class OperationQueueTests
         resume.SetResult(true);
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.Contains("Circular", failure.Message); await second;
-    }
+    });
 
-    [Fact] public async Task DisposalCancelsActiveAndPendingAndWaitsForDrain()
+    [Fact] public Task DisposalCancelsActiveAndPendingAndWaitsForDrain() => FrameTest.Run(async () =>
     {
         var ui = Create(); ui.Register(() => new CounterView(), "page", windowMode: WindowInstanceMode.Multiple); var stack = await Attach<StackContainerNode>(ui.Root);
         var host = (TestHost)ui.Host; host.LoadGate = new(); var active = stack.PushAsync<CounterView>(); var pending = stack.PushAsync<CounterView>();
         await ui.DisposeAsync(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => active); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.Equal(NodeState.Disposed, stack.State); Assert.Empty(host.Loaded);
-    }
+    });
 
-    [Fact] public async Task RestorationFailureBlocksQueuedAndNewRequestsUntilDisposal()
+    [Fact] public Task RestorationFailureBlocksQueuedAndNewRequestsUntilDisposal() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var gate = new Gate { Failure = new IOException("play"), RestoreFailure = new IOException("restore") };
         ui.Register(() => new CounterView { Transition = gate }); var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -184,5 +187,5 @@ public sealed class OperationQueueTests
         Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => queued));
         Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
         Assert.Contains(gate.RestoreFailure, UIFailure.GetSecondaryExceptions(gate.Failure!));
-    }
+    });
 }

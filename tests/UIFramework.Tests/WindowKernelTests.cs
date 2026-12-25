@@ -194,14 +194,14 @@ public sealed class WindowKernelTests
         Assert.Same(view.Reference, opening);
         var token = view.Token;
         var next = windows.OpenAsync(new Window<Item, int>("Item"), 1002);
-        Assert.False(view.IsInteractive);
+        Assert.True(view.IsInteractive);
         host.Tick();
         Assert.Same(opening, await next);
         Assert.Equal(new[] { "args 1002 1002", "apply 1002" }, view.Trace.Skip(8));
         Assert.Equal(token, view.OpenLifetime);
         Assert.False(token.IsCancellationRequested);
         var close = windows.CloseAsync(opening);
-        Assert.False(view.IsInteractive);
+        Assert.True(view.IsInteractive);
         Assert.False(token.IsCancellationRequested);
         host.Tick();
         Assert.True(close.IsCompleted);
@@ -215,7 +215,9 @@ public sealed class WindowKernelTests
         var reopened = await retry;
         Assert.NotSame(opening, reopened);
         Assert.Same(opening, await first);
-        Assert.Throws<InvalidOperationException>(() => { windows.CloseAsync(opening); });
+        var stale = windows.CloseAsync(opening);
+        host.Tick();
+        stale.GetResult();
         Assert.True(reopened.View.IsInteractive);
     }
 
@@ -310,7 +312,7 @@ public sealed class WindowKernelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TargetedCloseContinuesAfterWaitersCancel(bool all)
+    public async Task TargetedCloseContinuesWhileARequestRemains(bool all)
     {
         await using var ui = await Create();
         var open = windows.OpenAsync(settings);
@@ -346,7 +348,7 @@ public sealed class WindowKernelTests
         var view = reference.View;
         Assert.True(view.IsInteractive);
         view.Close.Click();
-        Assert.False(view.IsInteractive);
+        Assert.True(view.IsInteractive);
         var joined = windows.CloseAsync(reference);
         host.Tick();
         Assert.True(joined.IsCompleted);
@@ -403,7 +405,7 @@ public sealed class WindowKernelTests
     }
 
     [Fact]
-    public async Task LastCloseCallerCanLeaveWithoutHidingCleanupFailure()
+    public async Task WithdrawnCloseDoesNotHideAFollowingCleanupFailure()
     {
         await using var ui = await Create();
         var open = windows.OpenAsync(settings);
@@ -418,6 +420,11 @@ public sealed class WindowKernelTests
         cancel.Cancel();
         host.Tick();
         Assert.Throws<OperationCanceledException>(wait.GetResult);
+        Assert.True(view.IsInteractive);
+        Assert.Equal(0, view.Closes);
+        var next = windows.CloseAsync(reference);
+        host.Tick();
+        Assert.Same(error, Assert.Throws<Exception>(next.GetResult));
         Assert.Equal(1, view.Closes);
         Assert.Equal(1, resource.Releases);
         Assert.Same(error, Assert.Single(host.Errors));
@@ -431,7 +438,9 @@ public sealed class WindowKernelTests
         await tabs.AttachAsync(ui.Root, "Tabs");
         await tabs.BindAsync("A", new UINode(), new MemoryElement());
         await tabs.BindAsync("B", new UINode(), new MemoryElement());
-        await tabs.SwitchAsync("A", false);
+        var initial = tabs.SwitchAsync("A", false);
+        host.Tick();
+        await initial;
         var change = ui.Kernel.SwitchAsync(tabs, "B");
         var error = new Exception();
         var view = new Item { Applied = () => loader.Resources.Single().Element.EnableFailure = error };

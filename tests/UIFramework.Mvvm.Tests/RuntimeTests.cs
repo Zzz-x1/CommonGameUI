@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using UIFramework.Mvvm;
+using UIFramework.Tests;
 using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
@@ -49,7 +50,7 @@ public class RuntimeTests
         }
     }
 
-    private sealed class Host : IUIHost
+    private sealed class Host : IUIHost, ITestFrameHost
     {
         public void VerifyAccess() { }
         public object? CaptureFocus() => null;
@@ -217,90 +218,99 @@ public class RuntimeTests
     private static ViewModelSource Source(string name, ViewModelCreation mode, object? template = null) => new() { Name = name, Type = typeof(OwnedVm), Creation = mode, Template = template };
     private static async Task<UINode> Node(UIContext ui, string name) { var node = new UINode(); await node.AttachAsync(ui.Root, name); return node; }
 
-    [Fact] public async Task CommandMayCloseItsCachedWindowWithoutDisposingTheModel()
+    [Fact] public Task CommandMayCloseItsCachedWindowWithoutDisposingTheModel()
     {
-        await using var runtime = new MvvmRuntime(); await using var ui = Context(runtime);
-        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
-        var windows = new PanelContainerNode(); await windows.AttachAsync(ui.Root, "Windows");
-        var node = await windows.OpenAsync<UINode>(); var vm = node.CreateViewModel<ClosingVm>("Dialog");
-        vm.Action = token => windows.CloseAsync(node, cancellationToken: token);
-        var click = new Click(); node.BindCommand("Dialog.Close", click); click.Press();
-        await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.True(node.IsCached); Assert.Equal(0, vm.Disposals);
-        Assert.Same(node, await windows.OpenAsync<UINode>()); Assert.Same(vm, node.GetViewModel<ClosingVm>("Dialog"));
-        click.Press(); await runtime.WhenIdleAsync(); await windows.ClearCacheAsync(); Assert.Equal(1, vm.Disposals);
+        return FrameTest.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime(); await using var ui = Context(runtime);
+            ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+            var windows = new PanelContainerNode(); await windows.AttachAsync(ui.Root, "Windows");
+            var node = await windows.OpenAsync<UINode>(); var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            vm.Action = token => windows.CloseAsync(node, cancellationToken: token);
+            var click = new Click(); node.BindCommand("Dialog.Close", click); click.Press();
+            await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.True(node.IsCached); Assert.Equal(0, vm.Disposals);
+            Assert.Same(node, await windows.OpenAsync<UINode>()); Assert.Same(vm, node.GetViewModel<ClosingVm>("Dialog"));
+            click.Press(); await runtime.WhenIdleAsync(); await windows.ClearCacheAsync(); Assert.Equal(1, vm.Disposals);
+        });
     }
 
     [Fact]
-    public async Task ClosingAndReopeningWithAnEqualVmIsolatesCommandCompletion()
+    public Task ClosingAndReopeningWithAnEqualVmIsolatesCommandCompletion()
     {
-        await using var runtime = new MvvmRuntime();
-        await using var ui = Context(runtime);
-        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
-        var windows = new PanelContainerNode();
-        await windows.AttachAsync(ui.Root, "Orders");
-        var node = await windows.OpenAsync<UINode>();
-        var first = new TaskCompletionSource();
-        var second = new TaskCompletionSource();
-        var old = new EqualOrder { Action = _ => first.Task };
-        var current = new EqualOrder { Action = _ => second.Task };
-        node.SetViewModel("Order", old);
-        var button = new Click();
-        node.BindCommand("Order.Close", button);
-        button.Press();
-        Assert.False(button.Enabled);
-        await windows.CloseAsync(node);
-        node.SetViewModel("Order", current);
-        Assert.Same(node, await windows.OpenAsync<UINode>());
-        Assert.True(button.Enabled);
-        button.Press();
-        Assert.False(button.Enabled);
-        first.SetResult();
-        await Task.Yield();
-        runtime.ObserveTasks();
-        Assert.False(button.Enabled);
-        second.SetResult();
-        await runtime.WhenIdleAsync();
-        Assert.True(button.Enabled);
-        Assert.Equal(0, old.Disposals + current.Disposals);
+        return FrameTest.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime();
+            await using var ui = Context(runtime);
+            ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+            var windows = new PanelContainerNode();
+            await windows.AttachAsync(ui.Root, "Orders");
+            var node = await windows.OpenAsync<UINode>();
+            var first = new TaskCompletionSource();
+            var second = new TaskCompletionSource();
+            var old = new EqualOrder { Action = _ => first.Task };
+            var current = new EqualOrder { Action = _ => second.Task };
+            node.SetViewModel("Order", old);
+            var button = new Click();
+            node.BindCommand("Order.Close", button);
+            button.Press();
+            Assert.False(button.Enabled);
+            await windows.CloseAsync(node);
+            node.SetViewModel("Order", current);
+            Assert.Same(node, await windows.OpenAsync<UINode>());
+            Assert.True(button.Enabled);
+            button.Press();
+            Assert.False(button.Enabled);
+            first.SetResult();
+            await Task.Yield();
+            runtime.ObserveTasks();
+            Assert.False(button.Enabled);
+            second.SetResult();
+            await runtime.WhenIdleAsync();
+            Assert.True(button.Enabled);
+            Assert.Equal(0, old.Disposals + current.Disposals);
+        });
     }
 
     [Fact]
-    public async Task VisibleModalBackgroundUpdatesAndCachedCollectionsRebuildFromLatestSource()
+    public Task VisibleModalBackgroundUpdatesAndCachedCollectionsRebuildFromLatestSource()
     {
-        await using var runtime = new MvvmRuntime();
-        await using var ui = Context(runtime);
-        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
-        var windows = new PanelContainerNode();
-        await windows.AttachAsync(ui.Root, "Windows");
-        var dialogs = new ModalContainerNode();
-        await dialogs.AttachAsync(ui.Root, "Dialogs");
-        var shop = await windows.OpenAsync<UINode>();
-        var vm = new OwnedVm();
-        shop.SetViewModel("Shop", vm);
-        var target = new ListTarget();
-        shop.BindCollection("Shop.Items", target);
-        var modal = await dialogs.OpenAsync<UINode>();
-        Assert.True(shop.IsVisible);
-        Assert.False(shop.IsActive);
-        var item = new OwnedVm();
-        vm.Items.Add(item);
-        Assert.Same(item, Assert.Single(target.Items));
-        await dialogs.CloseAsync(modal);
-        await windows.HideAsync(shop);
-        vm.Items.Clear();
-        Assert.Single(target.Items);
-        await windows.ShowAsync(shop);
-        Assert.Empty(target.Items);
-        await windows.CloseAsync(shop);
-        var previous = vm.Items;
-        var latest = new OwnedVm();
-        vm.Items = new() { latest };
-        previous.Add(item);
-        Assert.Empty(target.Items);
-        Assert.Same(shop, await windows.OpenAsync<UINode>());
-        previous.Clear();
-        Assert.Same(latest, Assert.Single(target.Items));
+        return FrameTest.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime();
+            await using var ui = Context(runtime);
+            ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+            var windows = new PanelContainerNode();
+            await windows.AttachAsync(ui.Root, "Windows");
+            var dialogs = new ModalContainerNode();
+            await dialogs.AttachAsync(ui.Root, "Dialogs");
+            var shop = await windows.OpenAsync<UINode>();
+            var vm = new OwnedVm();
+            shop.SetViewModel("Shop", vm);
+            var target = new ListTarget();
+            shop.BindCollection("Shop.Items", target);
+            var modal = await dialogs.OpenAsync<UINode>();
+            Assert.True(shop.IsVisible);
+            Assert.False(shop.IsActive);
+            var item = new OwnedVm();
+            vm.Items.Add(item);
+            Assert.Same(item, Assert.Single(target.Items));
+            await dialogs.CloseAsync(modal);
+            await windows.HideAsync(shop);
+            vm.Items.Clear();
+            Assert.Single(target.Items);
+            await windows.ShowAsync(shop);
+            Assert.Empty(target.Items);
+            await windows.CloseAsync(shop);
+            var previous = vm.Items;
+            var latest = new OwnedVm();
+            vm.Items = new() { latest };
+            previous.Add(item);
+            Assert.Empty(target.Items);
+            Assert.Same(shop, await windows.OpenAsync<UINode>());
+            previous.Clear();
+            Assert.Same(latest, Assert.Single(target.Items));
+        });
     }
 
     [Fact] public async Task PrivateAssetGraphCopiesAndReleasesCyclesOnce()
@@ -523,19 +533,22 @@ public class RuntimeTests
         public Task PlayAsync(CancellationToken token) => Finish.Task.WaitAsync(token);
         public void Restore() { }
     }
-    [Fact] public async Task CommandCanAwaitSelfCloseQueuedBehindAnotherWindowOperation()
+    [Fact] public Task CommandCanAwaitSelfCloseQueuedBehindAnotherWindowOperation()
     {
-        await using var runtime = new MvvmRuntime(new Log()); await using var ui = Context(runtime);
-        ui.Register(() => new UINode(), windowMode: WindowInstanceMode.Multiple);
-        var panels = new PanelContainerNode(); await panels.AttachAsync(ui.Root, "Windows");
-        var blocker = await panels.OpenAsync<UINode>(); var node = await panels.OpenAsync<UINode>();
-        var gate = new QueuedCloseGate(); blocker.Transition = gate;
-        var blocking = panels.HideAsync(blocker); var vm = node.CreateViewModel<ClosingVm>("Dialog");
-        vm.Action = async token => { await panels.CloseAsync(node); Assert.False(token.IsCancellationRequested); Assert.Equal(0, vm.Disposals); };
-        var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
-        Assert.Equal(NodeState.Ready, node.State); gate.Finish.SetResult(); await blocking;
-        await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal(NodeState.Disposed, node.State); Assert.Equal(1, vm.Disposals);
+        return FrameTest.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime(new Log()); await using var ui = Context(runtime);
+            ui.Register(() => new UINode(), windowMode: WindowInstanceMode.Multiple);
+            var panels = new PanelContainerNode(); await panels.AttachAsync(ui.Root, "Windows");
+            var blocker = await panels.OpenAsync<UINode>(); var node = await panels.OpenAsync<UINode>();
+            var gate = new QueuedCloseGate(); blocker.Transition = gate;
+            var blocking = panels.HideAsync(blocker); var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            vm.Action = async token => { await panels.CloseAsync(node); Assert.False(token.IsCancellationRequested); Assert.Equal(0, vm.Disposals); };
+            var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
+            Assert.Equal(NodeState.Ready, node.State); gate.Finish.SetResult(); await blocking;
+            await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(NodeState.Disposed, node.State); Assert.Equal(1, vm.Disposals);
+        });
     }
 
     [Fact] public async Task ExternalCloseCancelsCommandAndWaitsBeforeReleasingVm()

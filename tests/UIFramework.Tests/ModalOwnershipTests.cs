@@ -30,7 +30,7 @@ public class ModalOwnershipTests
         return container;
     }
 
-    [Fact] public async Task ShowingRetainedPanelDoesNotDisplaceAnotherVisibleModal()
+    [Fact] public Task ShowingRetainedPanelDoesNotDisplaceAnotherVisibleModal() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -53,9 +53,9 @@ public class ModalOwnershipTests
         Assert.Same(confirm, ui.InputOwner);
         Assert.Same(confirm.Element, host.Focus);
         Assert.True(confirm.IsInteractive);
-    }
+    });
 
-    [Fact] public async Task ClosingHiddenTopNeverStealsFocusAndRestoresItsPreviousModalOnShow()
+    [Fact] public Task ClosingHiddenTopNeverStealsFocusAndRestoresItsPreviousModalOnShow() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         var panels = await Attach<PanelContainerNode>(ui.Root);
@@ -74,9 +74,9 @@ public class ModalOwnershipTests
         await panels.ShowAsync(shop);
         Assert.Same(lower, ui.InputOwner);
         Assert.True(lower.IsInteractive);
-    }
+    });
 
-    [Fact] public async Task StackCoverAndReturnAndTabHideAndSwitchFollowCommittedVisibility()
+    [Fact] public Task StackCoverAndReturnAndTabHideAndSwitchFollowCommittedVisibility() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out _);
         var pages = await Attach<StackContainerNode>(ui.Root);
@@ -86,18 +86,20 @@ public class ModalOwnershipTests
         await tabs.BindAsync("Offers", offers);
         await tabs.BindAsync("History", history);
         var modals = await Attach<ModalContainerNode>(offers);
-        var confirm = await modals.OpenAsync<Window>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => modals.OpenAsync<Window>());
         Assert.Null(ui.InputOwner);
-        await tabs.SwitchAsync("Offers"); Assert.Same(confirm, ui.InputOwner);
+        await tabs.SwitchAsync("Offers");
+        var confirm = await modals.OpenAsync<Window>();
+        Assert.Same(confirm, ui.InputOwner);
         await tabs.SwitchAsync("History"); Assert.Null(ui.InputOwner); Assert.True(history.IsInteractive);
         await tabs.SwitchAsync("Offers"); Assert.Same(confirm, ui.InputOwner);
         var details = await pages.PushAsync<Window>();
         Assert.Null(ui.InputOwner); Assert.True(details.IsInteractive);
         await pages.PopAsync(playAnimation: true); Assert.Same(confirm, ui.InputOwner);
         await tabs.HideAsync(); Assert.Null(ui.InputOwner);
-    }
+    });
 
-    [Fact] public async Task CancelingParentHideRetainsModalAndFocus()
+    [Fact] public Task CancelingParentHideRetainsModalAndFocus() => FrameTest.Run(async () =>
     {
         await using var ui = Create(out var host);
         ui.Register(() => new PausableWindow());
@@ -113,5 +115,5 @@ public class ModalOwnershipTests
         Assert.Same(confirm, ui.InputOwner);
         Assert.True(confirm.IsInteractive);
         Assert.Same(confirm.Element, host.Focus);
-    }
+    });
 }

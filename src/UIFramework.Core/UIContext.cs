@@ -482,6 +482,7 @@ public sealed class UIContext : IAsyncDisposable
             if (registration.Resource != null)
             {
                 lease = await _resources.AcquireAsync(registration.Resource, token);
+                if (parent is ContainerNode container) await container.ResumeOnFrame();
                 token.ThrowIfCancellationRequested();
                 element = lease.Resource.Instantiate(parent.Element)
                     ?? throw new InvalidOperationException($"Resource '{registration.Resource}' returned no instance.");

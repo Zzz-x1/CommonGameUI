@@ -79,7 +79,7 @@ public sealed class NativeIdentityTests
         public override Task InitializeAsync(IUINode node, CancellationToken token) { Initialized = node; return Task.CompletedTask; }
         public override Task DisposeAsync(IUINode node) { Disposed = node; return Task.CompletedTask; }
     }
-    [Fact] public async Task ReusableLifecycleReceivesBusinessOwnerForInitializationAndDisposal()
+    [Fact] public Task ReusableLifecycleReceivesBusinessOwnerForInitializationAndDisposal() => FrameTest.Run(async () =>
     {
         var handler = new OwnerLifecycle();
         var loader = new Loader(() => { var owner = new View { Configured = true }; owner.AddLifecycle(handler); return owner; });
@@ -87,9 +87,9 @@ public sealed class NativeIdentityTests
         ui.Register<View>("native"); var windows = await Container<PanelContainerNode>(ui);
         var view = await windows.OpenAsync<View>(); Assert.Same(view, handler.Initialized);
         await windows.CloseAsync(view); Assert.Same(view, handler.Disposed);
-    }
+    });
 
-    [Fact] public async Task ResourceOwnersPreserveSingleIdentityAndCreationConfiguration()
+    [Fact] public Task ResourceOwnersPreserveSingleIdentityAndCreationConfiguration() => FrameTest.Run(async () =>
     {
         var loader = new Loader(() => new View()); var host = new TestHost();
         await using var ui = new UIContext(host, loader, host);
@@ -106,9 +106,9 @@ public sealed class NativeIdentityTests
         Assert.Equal(1, configurations);
         await windows.CloseAsync(view); Assert.Equal(NodeState.Disposed, view.State);
         var next = await windows.OpenAsync<View>(); Assert.NotSame(view, next); Assert.Equal(2, configurations);
-    }
+    });
 
-    [Fact] public async Task HistoryAndTransitionSourcesExposeBusinessOwners()
+    [Fact] public Task HistoryAndTransitionSourcesExposeBusinessOwners() => FrameTest.Run(async () =>
     {
         var loader = new Loader(() => new View()); var host = new TestHost();
         await using var ui = new UIContext(host, loader, host);
@@ -121,21 +121,22 @@ public sealed class NativeIdentityTests
         Assert.Same(second, stack.Current); Assert.Equal(new IUINode[] { first, second }, stack.History);
         Assert.All(contexts, c => { Assert.Same(first, c.Source); Assert.Same(second, c.Target); Assert.IsType<View>(c.Node); });
         await stack.PopToAsync(first); Assert.Same(first, stack.Current); Assert.Equal(NodeState.Disposed, second.State);
-    }
+    });
 
-    [Fact] public async Task DialogReturnsItsResultAfterOwnedCleanup()
+    [Fact] public Task DialogReturnsItsResultAfterOwnedCleanup() => FrameTest.Run(async () =>
     {
         var loader = new Loader(() => new Dialog()); var host = new TestHost();
         await using var ui = new UIContext(host, loader, host); ui.Register<Dialog>("dialog");
         var modals = await Container<ModalContainerNode>(ui);
         var waiting = modals.ShowDialogAsync<Dialog, bool>();
+        FrameTest.Tick();
         var dialog = Assert.IsType<Dialog>(modals.Current);
         Assert.Same(dialog, ui.InputOwner);
         dialog.Complete(true); Assert.True(await waiting); Assert.Equal(NodeState.Disposed, dialog.State);
         Assert.Null(ui.InputOwner);
-    }
+    });
 
-    [Fact] public async Task ConfigurationFailuresKeepOriginalExceptionAndReleaseResource()
+    [Fact] public Task ConfigurationFailuresKeepOriginalExceptionAndReleaseResource() => FrameTest.Run(async () =>
     {
         var loader = new Loader(() => new View()); var host = new TestHost();
         await using var ui = new UIContext(host, loader, host);
@@ -145,8 +146,8 @@ public sealed class NativeIdentityTests
         Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => windows.OpenAsync<View>()));
         Assert.Empty(windows.Children); Assert.Equal(1, loader.Instances.Single().Disposals);
         Assert.Equal(1, loader.Resources.Single().Released);
-    }
-    [Fact] public async Task NullFactoryDoesNotFallBackToAResourceScript()
+    });
+    [Fact] public Task NullFactoryDoesNotFallBackToAResourceScript() => FrameTest.Run(async () =>
     {
         var loader = new Loader(() => new View()); var host = new TestHost();
         await using var ui = new UIContext(host, loader, host);
@@ -155,7 +156,7 @@ public sealed class NativeIdentityTests
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => windows.OpenAsync<View>());
         Assert.Contains("factory returned null", error.Message);
         Assert.Empty(loader.Instances); Assert.Empty(windows.Children);
-    }
+    });
     private sealed class CancelingTransition(Action restore) : IUITransition, IUITransitionRun
     {
         public readonly TaskCompletionSource<bool> Started = new();
@@ -164,7 +165,7 @@ public sealed class NativeIdentityTests
         { Started.SetResult(true); return Task.Delay(Timeout.Infinite, token); }
         public void Restore() => restore();
     }
-    [Fact] public async Task DisposingParticipantWaitsForTransitionRestorationBeforeReleasingDisplay()
+    [Fact] public Task DisposingParticipantWaitsForTransitionRestorationBeforeReleasingDisplay() => FrameTest.Run(async () =>
     {
         var loader = new Loader(() => new View()); var host = new TestHost();
         await using var ui = new UIContext(host, loader, host);
@@ -180,5 +181,5 @@ public sealed class NativeIdentityTests
         await disposal;
         Assert.Equal(1, restored); Assert.Equal(1, loader.Instances.Single().Disposals);
         Assert.Empty(UIFailure.GetSecondaryExceptions(canceled));
-    }
+    });
 }

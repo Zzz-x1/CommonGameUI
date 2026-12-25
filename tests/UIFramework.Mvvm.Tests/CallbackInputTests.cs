@@ -1,10 +1,11 @@
+using UIFramework.Tests;
 using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
 
 public sealed class CallbackInputTests
 {
-    private sealed class Host : IUIHost, IUILog, IUIResourceLoader
+    private sealed class Host : IUIHost, ITestFrameHost, IUILog, IUIResourceLoader
     {
         public readonly List<Exception> Errors = new();
         public void VerifyAccess() { }
@@ -290,28 +291,31 @@ public sealed class CallbackInputTests
     }
 
     [Fact]
-    public async Task DormantLegacyInputDisconnectsAndRejectsItsOldListenerAfterWake()
+    public Task DormantLegacyInputDisconnectsAndRejectsItsOldListenerAfterWake()
     {
-        var host = new Host();
-        await using var ui = new UIContext(host, host, host);
-        ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
-        var windows = new PanelContainerNode();
-        await windows.AttachAsync(ui.Root, "Windows");
-        var page = await windows.OpenAsync<UINode>();
-        var vm = new PlayerVm { Amount = 2 };
-        page.SetViewModel("Cart", vm);
-        var picker = new Picker<int>();
-        page.BindTwoWay<int>("Cart.Amount", picker.Display, picker.Connect);
-        var old = picker.LatestListener!;
-        await windows.CloseAsync(page);
-        Assert.Equal(1, picker.Disconnections);
-        Assert.Equal(0, ui.GetMvvm().SubscriptionCount);
-        vm.Amount = 4;
-        await windows.OpenAsync<UINode>();
-        old(99);
-        Assert.Equal(4, vm.Amount);
-        Assert.Equal(new[] { 2, 4 }, picker.Displayed);
-        picker.Edit(6);
-        Assert.Equal(6, vm.Amount);
+        return FrameTest.Run(async () =>
+        {
+            var host = new Host();
+            await using var ui = new UIContext(host, host, host);
+            ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
+            var windows = new PanelContainerNode();
+            await windows.AttachAsync(ui.Root, "Windows");
+            var page = await windows.OpenAsync<UINode>();
+            var vm = new PlayerVm { Amount = 2 };
+            page.SetViewModel("Cart", vm);
+            var picker = new Picker<int>();
+            page.BindTwoWay<int>("Cart.Amount", picker.Display, picker.Connect);
+            var old = picker.LatestListener!;
+            await windows.CloseAsync(page);
+            Assert.Equal(1, picker.Disconnections);
+            Assert.Equal(0, ui.GetMvvm().SubscriptionCount);
+            vm.Amount = 4;
+            await windows.OpenAsync<UINode>();
+            old(99);
+            Assert.Equal(4, vm.Amount);
+            Assert.Equal(new[] { 2, 4 }, picker.Displayed);
+            picker.Edit(6);
+            Assert.Equal(6, vm.Amount);
+        });
     }
 }

@@ -68,14 +68,27 @@ internal static class TransitionFlow
             }
             var exitRecipe = playAnimation && exitContext != null ? Resolve(exitContext) : null;
             var enterRecipe = playAnimation && enterContext != null ? Resolve(enterContext) : null;
-            if (exit != null) await exit.Node.Node.PrepareExitAsync(exit, token);
-            if (enter != null) await enter.Node.Node.PrepareEnterAsync(enter, token);
-            token.ThrowIfCancellationRequested();
+            if (exit != null)
+            {
+                await exit.Node.Node.PrepareExitAsync(exit, token);
+                await container.ResumeOnFrame();
+                token.ThrowIfCancellationRequested();
+            }
+            if (enter != null)
+            {
+                await enter.Node.Node.PrepareEnterAsync(enter, token);
+                await container.ResumeOnFrame();
+                token.ThrowIfCancellationRequested();
+            }
             if (!playAnimation)
             {
                 enter?.Node.Node.StageVisibility(true);
                 exit?.Node.Node.StageVisibility(false);
-                if (accompanyingAnimation != null) await accompanyingAnimation(token);
+                if (accompanyingAnimation != null)
+                {
+                    await accompanyingAnimation(token);
+                    await container.ResumeOnFrame();
+                }
                 token.ThrowIfCancellationRequested();
                 Finish(TransitionStage.Completed, null);
                 return;
@@ -130,6 +143,7 @@ internal static class TransitionFlow
             var playback = runs.Select(run => Play(run.PlayAsync)).ToList();
             if (accompanyingAnimation != null) playback.Add(Play(accompanyingAnimation));
             await Task.WhenAll(playback);
+            await container.ResumeOnFrame();
             if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
             cancel.Token.ThrowIfCancellationRequested();
             exit?.Node.Node.StageVisibility(false);

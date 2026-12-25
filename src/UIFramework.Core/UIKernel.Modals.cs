@@ -6,7 +6,6 @@ internal sealed partial class UIKernel
     private readonly List<(UINode Node, bool Active)> _activation = new();
     private Slot? _modal;
     private UINode? _previousOwner, _nextOwner;
-    internal bool Delivering { get; private set; }
 
     internal void Recheck(ModalContainerNode modal)
     {
@@ -39,17 +38,28 @@ internal sealed partial class UIKernel
 
     private void ReserveModal(Slot slot, ModalContainerNode modal)
     {
-        modal.Outstanding++;
-        if (slot.Token.IsCancellationRequested) return;
-        try
+        modal.VerifyModal();
+        if (slot.Window!.Action != WindowAction.Open) return;
+        if (!modal.IsActive) throw new InvalidOperationException("Cannot open a dialog in an inactive container.");
+        if (modal.Top != null || ui.PendingModal != null) return;
+        ui.PendingModal = modal;
+        GateBackground(ui.Root, false);
+    }
+
+    private bool CanPublishDialog(ModalContainerNode owner)
+    {
+        if (!owner.IsActive) return false;
+        // A parent may still be visible in the committed tree while this
+        // same batch is hiding it, replacing it or removing it.
+        for (var parent = owner.Parent; parent != null; parent = parent.Parent)
         {
-            modal.VerifyModal();
-            if (slot.Window!.Action != WindowAction.Open) return;
-            if (modal.Top != null || ui.PendingModal != null) return;
-            ui.PendingModal = modal;
-            GateBackground(ui.Root, false);
+            if (parent is not PageView) continue;
+            foreach (var slot in _batch)
+                if (slot.Failure == null && !slot.Token.IsCancellationRequested &&
+                    slot.Window is { Owner: not ModalContainerNode } request &&
+                    request.Current == parent && request.Next != parent) return false;
         }
-        catch (Exception error) { Fail(slot, error); }
+        return true;
     }
 
     private static void GateBackground(UINode node, bool enable)
@@ -120,7 +130,7 @@ internal sealed partial class UIKernel
             }
         }
         if (_previousOwner != _nextOwner || ui.PendingModal != null || request.Action != WindowAction.Expire || prior?.Instance?.InputUnlocked == false)
-            StageInput(ui.Root, true, !WaitingForFirst(slot), slot);
+            StageInput(ui.Root, true, true, slot);
     }
 
     // Only a change of modal ownership can affect otherwise untouched branches.
@@ -131,27 +141,22 @@ internal sealed partial class UIKernel
         foreach (var change in _changes)
             if (change.Old == node || change.Next == node) return;
         active &= node.CanActivate && UIContext.AllowsInput(node, _nextOwner);
-        enabled &= active && (node == _nextOwner ? node.ButtonLocks == 0 && !slot.ProtectNext : node.InputUnlocked);
+        enabled &= active && (node == _nextOwner ? node.ButtonLocks == 0 : node.InputUnlocked);
         if (node.PublishedActive != active) _activation.Add((node, active));
         WriteValue(node, true, node.IsInteractive, enabled);
         foreach (var child in node.ChildrenCore)
             StageInput(child, active, enabled, slot);
     }
 
-    private bool WaitingForFirst(Slot slot)
-    {
-        return _nextOwner == null && slot.ProtectNext;
-    }
-
     private void PublishModal(Slot slot)
     {
         var modal = (ModalContainerNode)slot.Key;
-        ui.PendingModal = WaitingForFirst(slot) ? modal : null;
+        ui.PendingModal = null;
         if (_previousOwner == null && _nextOwner != null) ui.TrackModal(modal, true);
         if (_previousOwner != null && _nextOwner == null) ui.TrackModal(modal, false);
         ui.InputOwnerNode = _nextOwner;
         _previousOwner?.ProtectInput(false);
-        _nextOwner?.ProtectInput(slot.ProtectNext);
+        _nextOwner?.ProtectInput(false);
         foreach (var change in _activation)
             change.Node.PublishedActive = change.Active;
         if (slot.Window!.Dialog != null) Watch(slot.Window.Dialog);

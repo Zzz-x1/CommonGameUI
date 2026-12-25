@@ -129,7 +129,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
     [Fact]
     public Task SwitchPreparedTabs()
     {
-        return ReplayTwice(SwitchPreparedTabsAsync);
+        return FrameTest.Run(() => ReplayTwice(SwitchPreparedTabsAsync));
     }
 
     private async Task SwitchPreparedTabsAsync()
@@ -153,7 +153,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
     [Fact]
     public Task ReturnFromDetails()
     {
-        return ReplayTwice(ReturnFromDetailsAsync);
+        return FrameTest.Run(() => ReplayTwice(ReturnFromDetailsAsync));
     }
 
     private async Task ReturnFromDetailsAsync()
@@ -174,7 +174,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
     [Fact]
     public Task ConfirmPurchase()
     {
-        return ReplayTwice(ConfirmPurchaseAsync);
+        return FrameTest.Run(() => ReplayTwice(ConfirmPurchaseAsync));
     }
 
     private async Task ConfirmPurchaseAsync()
@@ -189,6 +189,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
             return Task.CompletedTask;
         });
         Assert.False(answer!.IsCompleted);
+        FrameTest.Tick();
         var dialog = Assert.IsType<BoolDialog>(modal.Current);
         await MeasureAsync(() =>
         {
@@ -203,7 +204,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
     [Fact]
     public Task ReopenCachedWindow()
     {
-        return ReplayTwice(ReopenCachedWindowAsync);
+        return FrameTest.Run(() => ReplayTwice(ReopenCachedWindowAsync));
     }
 
     private async Task ReopenCachedWindowAsync()
@@ -224,7 +225,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task FailedShowPreservesPreviousTabAndOriginalError()
+    public Task FailedShowPreservesPreviousTabAndOriginalError() => FrameTest.Run(async () =>
     {
         await using var ui = Create();
         var tabs = await Attach<TabContainerNode>(ui);
@@ -241,10 +242,10 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
         Assert.Equal("装备", tabs.CurrentName);
         Assert.True(equipment.Visible && equipment.Interactive);
         Assert.False(materials.Visible || materials.Interactive);
-    }
+    });
 
     [Fact]
-    public async Task LatePlaybackAfterCancellationCannotChangeRetriedTab()
+    public Task LatePlaybackAfterCancellationCannotChangeRetriedTab() => FrameTest.Run(async () =>
     {
         await using var ui = Create();
         var tabs = await Attach<TabContainerNode>(ui);
@@ -257,6 +258,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
         using var cancellation = new CancellationTokenSource();
         replay.Advance();
         var switching = tabs.SwitchAsync("材料", cancellationToken: cancellation.Token);
+        FrameTest.Tick();
         Assert.Equal(1, old.Plays);
         Assert.False(equipment.IsInteractive);
         replay.Advance();
@@ -273,12 +275,12 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
         Assert.Same(materials, tabs.Current);
         Assert.True(materials.IsInteractive);
         Assert.Equal(1, old.Restores);
-    }
+    });
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task IndependentLoadsAndTransitionsCanFinishInEitherOrder(bool leftFirst)
+    public Task IndependentLoadsAndTransitionsCanFinishInEitherOrder(bool leftFirst) => FrameTest.Run(async () =>
     {
         await using var ui = Create();
         var left = await Attach<PanelContainerNode>(ui);
@@ -294,6 +296,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
         Assert.Empty(replay.Writes);
         replay.Advance();
         replay.Loads[leftFirst ? "left" : "right"].SetResult();
+        FrameTest.Tick();
         Assert.Equal(1, (leftFirst ? a : b).Plays);
         Assert.All(replay.Writes, w => Assert.Equal(leftFirst ? "left" : "right", w.Page));
         replay.Advance();
@@ -301,6 +304,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
         Assert.False(opening.IsCompleted || pushing.IsCompleted);
         replay.Advance();
         (leftFirst ? b : a).Finished.SetResult();
+        await (leftFirst ? (Task)pushing : opening);
         Assert.Equal(!leftFirst, opening.IsCompletedSuccessfully);
         Assert.Equal(leftFirst, pushing.IsCompletedSuccessfully);
         replay.Advance();
@@ -309,5 +313,5 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
         Assert.Equal(1, a.Restores);
         Assert.Equal(1, b.Restores);
         Assert.Equal(new[] { 3, 4 }, replay.Writes.Where(w => w.Property == "input" && w.Value && w.Changed).Select(w => w.Frame));
-    }
+    });
 }

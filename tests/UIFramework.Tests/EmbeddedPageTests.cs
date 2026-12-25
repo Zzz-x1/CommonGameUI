@@ -274,7 +274,7 @@ public sealed class EmbeddedPageTests
         Assert.True(equipment.Visible && !equipment.Interactive);
         Assert.False(materials.Visible);
         var close = stack.PopAsync();
-        Assert.True(second.Token.IsCancellationRequested);
+        Assert.False(second.Token.IsCancellationRequested);
         host.Tick();
         close.GetResult();
         Assert.Throws<OperationCanceledException>(change.GetResult);
@@ -486,15 +486,16 @@ public sealed class EmbeddedPageTests
         var close = stack.PopAsync(transition: Transitions.Async(_ =>
         {
             Assert.Equal(1, childCleanups);
-            Assert.Throws<InvalidOperationException>(() => view.Tabs.SwitchAsync("Other"));
+            Assert.False(view.IsInteractive);
             Assert.True(equipment.Visible && head.Visible);
             Assert.False(materials.Visible);
             Assert.Equal("Equipment", view.Tabs.CurrentName);
             exits++;
             return fail ? Task.FromException(error) : Task.CompletedTask;
         }));
-        Assert.True(child.IsCancellationRequested);
+        Assert.False(child.IsCancellationRequested);
         host.Tick();
+        Assert.True(child.IsCancellationRequested);
         Assert.Equal(0, childCleanups + exits);
         Assert.False(close.IsCompleted || change.IsCompleted || view.IsInteractive);
         stop.SetResult(true);
@@ -562,13 +563,14 @@ public sealed class EmbeddedPageTests
         writer.SetResult(true);
         host.Tick();
         host.Tick();
-        var denied = Record.Exception(() => { nested.SwitchAsync("Head"); });
+        var denied = nested.SwitchAsync("Head");
         exit.SetResult(true);
         host.Tick();
         parent.GetResult();
         Assert.False(premature);
         Assert.Throws<OperationCanceledException>(child.GetResult);
-        Assert.IsType<InvalidOperationException>(denied);
+        Assert.True(denied.IsCompleted);
+        Assert.Throws<InvalidOperationException>(denied.GetResult);
         Assert.Equal("Head", nested.CurrentName);
     }
 
@@ -704,13 +706,14 @@ public sealed class EmbeddedPageTests
         host.Tick();
         bool cancelled = stop.IsCancellationRequested;
         bool premature = question.IsCached || answer.IsCompleted;
-        var denied = Record.Exception(() => { question.Tabs.SwitchAsync("Other"); });
+        var denied = question.Tabs.SwitchAsync("Other");
         writer.SetResult(true);
         host.Tick();
         host.Tick();
         Assert.True(cancelled);
         Assert.False(premature);
-        Assert.IsType<InvalidOperationException>(denied);
+        Assert.True(denied.IsCompleted);
+        Assert.Throws<InvalidOperationException>(denied.GetResult);
         Assert.Throws<OperationCanceledException>(change.GetResult);
         Assert.Throws<OperationCanceledException>(() => answer.GetResult());
         Assert.True(question.IsCached);
@@ -740,10 +743,11 @@ public sealed class EmbeddedPageTests
         var exit = new TaskCompletionSource<bool>();
         var close = modal.CloseToAsync(first.GetResult(), transition: Transitions.Async(_ => exit.Task));
         host.Tick();
-        var denied = Record.Exception(() => { view.Tabs.SwitchAsync("Materials"); });
+        var denied = view.Tabs.SwitchAsync("Materials");
         exit.SetResult(true);
         host.Tick();
         close.GetResult();
-        Assert.IsType<InvalidOperationException>(denied);
+        Assert.True(denied.IsCompleted);
+        Assert.Throws<InvalidOperationException>(denied.GetResult);
     }
 }

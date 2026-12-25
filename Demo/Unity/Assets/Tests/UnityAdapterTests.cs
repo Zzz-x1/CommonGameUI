@@ -237,7 +237,8 @@ namespace StarCourt.UnityDemo.Tests
             try { await loader.LoadAsync("UI/Absent", CancellationToken.None); Assert.Fail("Expected missing resource."); }
             catch (FileNotFoundException ex) { Assert.That(ex.FileName, Is.EqualTo("UI/Absent")); }
             var exception = await Task.Run(() => Assert.Throws<InvalidOperationException>(() => _ui.Register(() => new ClipNode(), "Tests/LegacyLobby")));
-            Assert.That(_log.Errors, Does.Contain(exception));
+            Assert.That(exception.Message, Does.Contain("main thread"));
+            Assert.That(_log.Errors, Is.Empty, "Thread violations must not call the UI logger from a worker.");
         }
         public sealed class ClipNode : UINode
         {
@@ -338,6 +339,8 @@ namespace StarCourt.UnityDemo.Tests
                 var node = new UINode { Transition = EngineUI.Transitions.Animation(null, "enter", "exit", _ => group.alpha = .6f) };
                 await tabs.BindAsync("Timeline", node, rect);
                 var pending = tabs.SwitchAsync("Timeline");
+                Assert.That(group.alpha, Is.EqualTo(.6f));
+                await WaitForPlaybackAsync(node, pending);
                 Assert.That(group.alpha, Is.InRange(0, .01f), "Authored alpha was exposed before sampling.");
                 await pending;
                 Assert.That(group.alpha, Is.EqualTo(.6f));

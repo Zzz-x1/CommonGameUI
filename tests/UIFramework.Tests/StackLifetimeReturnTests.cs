@@ -37,7 +37,7 @@ public sealed class StackLifetimeReturnTests
     }
 
     [Fact]
-    public async Task LifetimeEndingReturnsToExistingLobbyBeforeCloseWaiterCompletes()
+    public Task LifetimeEndingReturnsToExistingLobbyBeforeCloseWaiterCompletes() => FrameTest.Run(async () =>
     {
         var (ui, pages, _) = await Create(); await using var cleanup = ui;
         var lobby = await pages.PushAsync<Lobby>();
@@ -56,10 +56,10 @@ public sealed class StackLifetimeReturnTests
         Assert.Equal(2, lobby.Activated);
         Assert.Equal(LifecycleReason.Return, lobby.Activation);
         await disposing;
-    }
+    });
 
     [Fact]
-    public async Task RestoredPageRegainsItsModalInputAndFocus()
+    public Task RestoredPageRegainsItsModalInputAndFocus() => FrameTest.Run(async () =>
     {
         var (ui, pages, host) = await Create(); await using var cleanup = ui;
         var lobby = await pages.PushAsync<Lobby>();
@@ -73,10 +73,10 @@ public sealed class StackLifetimeReturnTests
         Assert.Same(offer, ui.InputOwner);
         Assert.True(offer.IsInteractive);
         Assert.Same(offer.Element, host.Focus);
-    }
+    });
 
     [Fact]
-    public async Task RemovingMiddlePageAndDisposingContextDoNotActivateCoveredPages()
+    public Task RemovingMiddlePageAndDisposingContextDoNotActivateCoveredPages() => FrameTest.Run(async () =>
     {
         var (ui, pages, _) = await Create(); await using var cleanup = ui;
         var lobby = await pages.PushAsync<Lobby>();
@@ -89,16 +89,17 @@ public sealed class StackLifetimeReturnTests
         await ui.DisposeAsync();
         Assert.Equal(1, lobby.Activated);
         Assert.Equal(NodeState.Disposed, lobby.State);
-    }
+    });
 
     [Fact]
-    public async Task PendingPushCoversRestoredPageIfTopDisappearsWhileLoading()
+    public Task PendingPushCoversRestoredPageIfTopDisappearsWhileLoading() => FrameTest.Run(async () =>
     {
         var (ui, pages, host) = await Create(); await using var cleanup = ui;
         var lobby = await pages.PushAsync<Lobby>();
         var details = await pages.PushAsync<Details>();
         host.LoadGate = new();
         var loading = pages.PushAsync<Shop>();
+        FrameTest.Tick();
         await details.DisposeAsync();
         Assert.Same(lobby, pages.Current);
         Assert.True(lobby.IsVisible);
@@ -109,21 +110,22 @@ public sealed class StackLifetimeReturnTests
         Assert.False(lobby.IsVisible);
         await pages.PopAsync(playAnimation: true);
         Assert.True(lobby.IsInteractive);
-    }
+    });
 
     [Fact]
-    public async Task LosingOutgoingPageCancelsPendingReturnPreparationAndRestoresSurvivor()
+    public Task LosingOutgoingPageCancelsPendingReturnPreparationAndRestoresSurvivor() => FrameTest.Run(async () =>
     {
         var (ui, pages, _) = await Create(); await using var cleanup = ui;
         var lobby = await pages.PushAsync<Lobby>();
         var details = await pages.PushAsync<Details>();
         lobby.WaitOnReturn = true;
         var returning = pages.PopAsync(playAnimation: true);
+        FrameTest.Tick();
         Assert.False(returning.IsCompleted);
         await details.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => returning);
         Assert.Same(lobby, pages.Current);
         Assert.True(lobby.IsVisible && lobby.IsInteractive);
         Assert.Equal(2, lobby.Activated);
-    }
+    });
 }

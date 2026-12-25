@@ -40,7 +40,7 @@ public class TransitionSelectionTests
         { token.ThrowIfCancellationRequested(); var b = new Backdrop(); Created.Add(b); return Task.FromResult<IUIBackdrop>(b); }
     }
 
-    [Fact] public async Task ConstructionIsLazyAndStackPhasesHaveStableSourceTarget()
+    [Fact] public Task ConstructionIsLazyAndStackPhasesHaveStableSourceTarget() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var contexts = new List<TransitionContext>(); var recipe = new Recipe();
@@ -55,9 +55,9 @@ public class TransitionSelectionTests
         Assert.All(contexts.Skip(1).Take(2), c => { Assert.Same(a, c.Source); Assert.Same(b, c.Target); });
         Assert.All(contexts.Skip(3).Take(2), c => { Assert.Same(b, c.Source); Assert.Same(a, c.Target); });
         Assert.Null(contexts[^1].Target); Assert.Equal(contexts.Count, recipe.Played); Assert.Equal(recipe.Played, recipe.Restored);
-    }
+    });
 
-    [Fact] public async Task PopToOnlySelectsTopAndDestination()
+    [Fact] public Task PopToOnlySelectsTopAndDestination() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var a = await stack.PushAsync<CounterView>(); var skipped = await stack.PushAsync<CounterView>(); var top = await stack.PushAsync<CounterView>();
@@ -66,9 +66,9 @@ public class TransitionSelectionTests
         Assert.Equal(new[] { TransitionPhase.PopExit, TransitionPhase.PopEnter }, contexts.Select(c => c.Phase));
         Assert.All(contexts, c => { Assert.Same(top, c.Source); Assert.Same(a, c.Target); Assert.NotSame(skipped, c.Node); });
         Assert.Equal(NodeState.Disposed, skipped.State);
-    }
+    });
 
-    [Fact] public async Task SelectionPrecedesPreparationAndCreatesRunAfterIt()
+    [Fact] public Task SelectionPrecedesPreparationAndCreatesRunAfterIt() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root); var chosen = new Recipe(); var other = new Recipe();
         var changed = false; var calls = 0; var node = new CounterView();
@@ -76,9 +76,9 @@ public class TransitionSelectionTests
         node.AddLifecycle(new Preparation { Enter = () => changed = true }); ui.Register(() => node);
         await panels.OpenAsync<CounterView>();
         Assert.True(changed); Assert.Equal(1, calls); Assert.Single(chosen.Created); Assert.Empty(other.Created);
-    }
+    });
 
-    [Fact] public async Task BothRecipesAreFrozenBeforeEitherPreparation()
+    [Fact] public Task BothRecipesAreFrozenBeforeEitherPreparation() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView());
         var first = await stack.PushAsync<CounterView>(); var chosen = new Recipe(); var other = new Recipe(); var state = false;
@@ -87,9 +87,9 @@ public class TransitionSelectionTests
         stack.ChildTransition = Transitions.Select(_ => state ? other : chosen);
         await stack.PushAsync<ArgumentView>("item");
         Assert.Equal(2, chosen.Created.Count); Assert.Empty(other.Created); Assert.Same(first, chosen.Created[0].Node);
-    }
+    });
 
-    [Fact] public async Task SelectorsFollowWholeRecipeInheritanceAndCanReturnInstant()
+    [Fact] public Task SelectorsFollowWholeRecipeInheritanceAndCanReturnInstant() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var global = new Recipe(); var container = new Recipe(); var own = new Recipe();
         ui.DefaultTransition = Transitions.Select(_ => global);
@@ -99,9 +99,9 @@ public class TransitionSelectionTests
         Assert.Single(own.Created); Assert.Single(container.Created); Assert.Empty(global.Created);
         a.Transition = Transitions.Select(_ => new InstantTransition()); await panels.HideAsync(a); Assert.Single(own.Created);
         var other = await Attach<PanelContainerNode>(ui.Root); await other.OpenAsync<ArgumentView>("another"); Assert.Single(global.Created);
-    }
+    });
 
-    [Fact] public async Task SharedSelectorCanChooseNamesAndGeneralPhases()
+    [Fact] public Task SharedSelectorCanChooseNamesAndGeneralPhases() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var tabs = await Attach<TabContainerNode>(ui.Root);
         var a = new UINode(); var b = new UINode(); await tabs.BindAsync("A", a); await tabs.BindAsync("B", b);
@@ -110,20 +110,20 @@ public class TransitionSelectionTests
         await tabs.SwitchAsync("B"); Assert.Single(enter.Created); Assert.Single(exit.Created);
         Assert.Same(a, enter.Created[0].Source); Assert.Same(b, enter.Created[0].Target);
         Assert.Equal(TransitionPhase.Exit, exit.Created[0].Phase);
-    }
+    });
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task PanelAndModalExposeEnterExit(bool modal)
+    public Task PanelAndModalExposeEnterExit(bool modal) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView()); var recipe = new Recipe(); ui.DefaultTransition = Transitions.Select(_ => recipe);
         if (modal) { var c = await Attach<ModalContainerNode>(ui.Root); var n = await c.OpenAsync<CounterView>(); await c.CloseAsync(n); }
         else { var c = await Attach<PanelContainerNode>(ui.Root); var n = await c.OpenAsync<CounterView>(); await c.HideAsync(n); await c.ShowAsync(n); await c.CloseAsync(n); }
         Assert.All(recipe.Created, c => Assert.Equal(c.Entering ? TransitionPhase.Enter : TransitionPhase.Exit, c.Phase));
         Assert.Equal(modal ? 2 : 4, recipe.Created.Count);
-    }
+    });
 
     [Theory] [InlineData("throw")] [InlineData("null")] [InlineData("cycle")] [InlineData("mutate")]
-    public async Task SelectionErrorsPreserveStackAndNeverUseOtherRecipes(string mode)
+    public Task SelectionErrorsPreserveStackAndNeverUseOtherRecipes(string mode) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var first = await stack.PushAsync<CounterView>(); var spare = new Recipe(); ui.DefaultTransition = spare;
@@ -142,21 +142,21 @@ public class TransitionSelectionTests
         if (mode == "throw") Assert.Same(original, error); else Assert.IsType<InvalidOperationException>(error);
         Assert.Same(first, stack.Current); Assert.Single(stack.Children); Assert.True(first.IsInteractive);
         Assert.Empty(spare.Created); Assert.Contains(error, ((TestHost)ui.Log).Errors);
-    }
+    });
 
-    [Fact] public async Task NestedSelectionEvaluatesEachWrapperOnce()
+    [Fact] public Task NestedSelectionEvaluatesEachWrapperOnce() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView());
         var innerCalls = 0; var outerCalls = 0; var recipe = new Recipe();
         var inner = Transitions.Select(_ => { innerCalls++; return recipe; });
         panels.ChildTransition = Transitions.Select(_ => { outerCalls++; return inner; });
         await panels.OpenAsync<CounterView>(); Assert.Equal(1, innerCalls); Assert.Equal(1, outerCalls); Assert.Single(recipe.Created);
-    }
+    });
 
     [Fact] public void NullSelectionDelegateIsInvalid() => Assert.Throws<ArgumentNullException>(() => Transitions.Select(null!));
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task InstantOpenStillAwaitsResourceAndExposesFailure(bool fail)
+    public Task InstantOpenStillAwaitsResourceAndExposesFailure(bool fail) => FrameTest.Run(async () =>
     {
         var host = new TestHost { LoadGate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
         await using var ui = new UIContext(host, host, host); ui.Register<CounterView>(() => new CounterView(), "window");
@@ -177,9 +177,9 @@ public class TransitionSelectionTests
             var node = await opening; Assert.True(node.IsVisible); Assert.True(node.IsInteractive);
             Assert.Equal(1, node.Initialized); Assert.Equal(1, node.Entered); Assert.Single(host.Loaded);
         }
-    }
+    });
 
-    [Fact] public async Task FalseSkipsAllSelectorsAcrossContainerOperationsButRunsLifecycle()
+    [Fact] public Task FalseSkipsAllSelectorsAcrossContainerOperationsButRunsLifecycle() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView());
         ui.DefaultTransition = Transitions.Select(_ => throw new IOException("Must never select"));
@@ -195,37 +195,39 @@ public class TransitionSelectionTests
         await tabs.SwitchAsync<CounterView>(false); await tabs.SwitchAsync("B", false); Assert.Equal("B", tabs.CurrentName);
         var modals = await Attach<ModalContainerNode>(ui.Root); var modal = await modals.OpenAsync<CounterView>(playAnimation: false);
         await modals.CloseAsync(modal, false); Assert.Null(ui.InputOwner); Assert.Empty(((TestHost)ui.Log).Errors);
-    }
+    });
 
-    [Fact] public async Task FalseIsPerOperationAndDoesNotModifySharedConfiguration()
+    [Fact] public Task FalseIsPerOperationAndDoesNotModifySharedConfiguration() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var stack = await Attach<StackContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var recipe = new Recipe(); var selector = Transitions.Select(_ => recipe); stack.ChildTransition = selector;
         await stack.PushAsync<CounterView>(playAnimation: false); Assert.Empty(recipe.Created);
         await stack.PushAsync<CounterView>(); Assert.Equal(2, recipe.Created.Count); Assert.Same(selector, stack.ChildTransition);
-    }
+    });
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task FalseStillAwaitsLifecycleAndPropagatesCancellationOrFailure(bool cancel)
+    public Task FalseStillAwaitsLifecycleAndPropagatesCancellationOrFailure(bool cancel) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root); var gate = new TaskCompletionSource<bool>();
         var node = new CounterView(); node.AddLifecycle(new Preparation { Gate = gate }); ui.Register(() => node);
         using var ct = new CancellationTokenSource(); var pending = panels.OpenAsync<CounterView>(playAnimation: false, cancellationToken: ct.Token);
+        FrameTest.Tick();
         Assert.False(pending.IsCompleted); Assert.False(node.IsVisible);
         if (cancel) { ct.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending); }
         else { var original = new IOException("preparation"); gate.SetException(original); Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => pending)); }
         Assert.Empty(panels.Children); Assert.Equal(NodeState.Disposed, node.State); Assert.True(panels.IsInteractive);
-    }
+    });
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task DialogModeCoversOpeningAndClosingBackdropAndNodes(bool cancel)
+    public Task DialogModeCoversOpeningAndClosingBackdropAndNodes(bool cancel) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); var factory = new Factory(); modals.ConfigureBackdrop(factory);
         ui.Register<BoolDialog>(() => new BoolDialog()); ui.DefaultTransition = Transitions.Select(_ => throw new IOException("Must not select"));
         using var ct = new CancellationTokenSource(); var pending = modals.ShowDialogAsync<BoolDialog, bool>(playAnimation: false, cancellationToken: ct.Token);
+        FrameTest.Tick();
         if (cancel) { ct.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending); }
         else { ((BoolDialog)modals.Current!).Complete(false); Assert.False(await pending); }
         Assert.Equal(new[] { false, false }, Assert.Single(factory.Created).Modes); Assert.Null(modals.CurrentBackdrop);
         Assert.Null(ui.InputOwner); Assert.Equal(1, factory.Created[0].Disposals);
-    }
+    });
 }

@@ -77,7 +77,7 @@ public class GeneratorTests
     }
 
     [Fact]
-    public async Task GeneratorRegistersWithoutRuntimeReflectionAndProducesTypedCalls()
+    public Task GeneratorRegistersWithoutRuntimeReflectionAndProducesTypedCalls() => FrameTest.Run(async () =>
     {
         var code = """
             using UIFramework;
@@ -117,9 +117,11 @@ public class GeneratorTests
                     if (popup.Parameters != "typed modal") throw new System.Exception("Modal argument lost");
                     await dialogs.CloseAsync(popup, false, token);
                     var result = dialogs.ShowConfirmViewAsync(false, token);
+                    await System.Threading.Tasks.Task.Yield();
                     ((ConfirmView)dialogs.Current).Complete(true);
                     if (!await result) throw new System.Exception("Dialog result lost");
                     var purchase = dialogs.ShowPurchaseViewAsync(42, false, token);
+                    await System.Threading.Tasks.Task.Yield();
                     var dialog = (PurchaseView)dialogs.Current;
                     dialog.Complete(dialog.Parameters == 42);
                     if (!await purchase) throw new System.Exception("Dialog argument lost");
@@ -163,8 +165,8 @@ public class GeneratorTests
         var task = (Task)calls.GetMethod("Cancel")!.Invoke(null, new object[] { windows, canceled.Token })!;
         var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
         Assert.Equal(canceled.Token, failure.CancellationToken);
-    }
-    [Fact] public async Task SameNamedNodesGenerateCallsInTheirBusinessNamespaces()
+    });
+    [Fact] public Task SameNamedNodesGenerateCallsInTheirBusinessNamespaces() => FrameTest.Run(async () =>
     {
         var code = """
             using UIFramework;
@@ -219,6 +221,6 @@ public class GeneratorTests
         Assert.Equal(3, windows.Children.Count);
         Assert.Equal(3, host.Resources.Count);
         Assert.Empty(host.Errors);
-    }
+    });
 
 }

@@ -108,8 +108,10 @@ namespace UIFramework.Tests.Unity
             Assert.IsTrue(right.View.IsInteractive);
             await _windows.ShowAsync(left);
             right.View.GetControl<Button>("Close").onClick.Invoke();
-            Assert.IsFalse(right.View.IsInteractive);
+            Assert.IsTrue(right.View.IsInteractive);
             var closeRight = _windows.CloseAsync(right);
+            Assert.IsFalse(closeRight.IsCompleted);
+            Assert.IsTrue(right.View.IsInteractive);
             await _windows.CloseAsync(left);
             await closeRight;
             await pages.PopAsync();

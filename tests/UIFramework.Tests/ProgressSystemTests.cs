@@ -136,6 +136,25 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task AWithdrawnCloseReceivesNoFurtherProgressSamples()
+    {
+        await using var ui = await Create();
+        var card = new Card();
+        var open = panel.OpenAsync(new Window<Card>("Card", () => card));
+        host.Tick();
+        var window = open.GetResult();
+        using var cancel = new CancellationTokenSource();
+        var close = panel.CloseAsync(window, cancel.Token, slide.WithArgs(new Timing(1)));
+        host.Tick();
+        cancel.Cancel();
+        host.Tick(0.5f);
+        Assert.Throws<OperationCanceledException>(close.GetResult);
+        Assert.Equal(new[] { 0f }, card.Samples);
+        Assert.Equal(1, card.Cleanups);
+        Assert.True(window.View.IsInteractive);
+    }
+
+    [Fact]
     public async Task StableFrameLoopDoesNotAllocate()
     {
         await using var ui = await Create();

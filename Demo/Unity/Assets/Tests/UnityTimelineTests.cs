@@ -16,6 +16,15 @@ namespace StarCourt.UnityDemo.Tests
 {
     public sealed partial class UnityAdapterTests
     {
+        private async Task WaitForPlaybackAsync(UINode node, Task operation)
+        {
+            while (!operation.IsCompleted && node.TransitionState?.Stage != TransitionStage.Playing)
+                await ((EngineUI.UIHost)_ui.Host).NextFrameAsync();
+            if (operation.IsCompleted)
+                await operation;
+            Assert.That(node.TransitionState?.Stage, Is.EqualTo(TransitionStage.Playing));
+        }
+
         private async Task<(TabContainerNode Tabs, UINode Node, RectTransform Rect, PlayableDirector Director)> TimelineTab()
         {
             var tabs = await _ui.Root.CreateContainerAsync<TabContainerNode>("Timeline", _mount);
@@ -39,6 +48,8 @@ namespace StarCourt.UnityDemo.Tests
             try
             {
                 var entering = view.Tabs.SwitchAsync("Lobby");
+                Assert.That(view.Director.timeUpdateMode, Is.EqualTo(DirectorUpdateMode.GameTime));
+                await WaitForPlaybackAsync(view.Node, entering);
                 Assert.That(view.Rect.Find("Hero").GetComponent<CanvasGroup>().alpha, Is.EqualTo(0).Within(.01), "First frame must be sampled before returning to the engine.");
                 Assert.That(view.Director.timeUpdateMode, Is.EqualTo(DirectorUpdateMode.Manual));
                 while (view.Node.TransitionProgress < .3) await ((EngineUI.UIHost)_ui.Host).NextFrameAsync();
@@ -71,6 +82,7 @@ namespace StarCourt.UnityDemo.Tests
         {
             var view = await TimelineTab();
             var playing = view.Tabs.SwitchAsync("Lobby");
+            await WaitForPlaybackAsync(view.Node, playing);
             view.Director.Stop();
             await playing;
             Assert.That(view.Tabs.CurrentName, Is.EqualTo("Lobby"));
@@ -107,7 +119,9 @@ namespace StarCourt.UnityDemo.Tests
         private async Task TimelineDestruction()
         {
             var view = await TimelineTab(); var lifetime = view.Node.BindLifetime(view.Rect.gameObject);
-            var entering = view.Tabs.SwitchAsync("Lobby"); UnityEngine.Object.Destroy(view.Rect.gameObject);
+            var entering = view.Tabs.SwitchAsync("Lobby");
+            await WaitForPlaybackAsync(view.Node, entering);
+            UnityEngine.Object.Destroy(view.Rect.gameObject);
             try { await entering; Assert.Fail("Expected lifetime cancellation."); } catch (OperationCanceledException) { }
             await lifetime.Completion; Assert.That(view.Node.State, Is.EqualTo(NodeState.Disposed)); Assert.That(view.Tabs.Children, Is.Empty);
             Assert.That((bool)view.Director, Is.False);

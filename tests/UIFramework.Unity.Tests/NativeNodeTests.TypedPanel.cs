@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UIFramework.Unity;
@@ -44,6 +45,8 @@ namespace UIFramework.Tests.Unity
             var view = new ItemView();
             var item = new Window<ItemView, int>("Tests/Item", () => view);
             var open = _windows.OpenAsync(item, 1001);
+            Assert.AreEqual(0, _loader.Loads);
+            Assert.IsFalse(open.IsCompleted);
             while (!view.Label && !open.IsCompleted)
                 yield return null;
             if (open.IsCompleted) open.GetResult();
@@ -65,8 +68,34 @@ namespace UIFramework.Tests.Unity
             Assert.AreEqual("1002 Shield", view.Label.text);
             Assert.AreEqual(0, view.Closed);
             Assert.IsTrue(view.IsInteractive);
-            view.GetControl<Button>("Close").onClick.Invoke();
-            Assert.IsFalse(view.IsInteractive, "Close button must accept the request before an external caller joins");
+            var close = view.GetControl<Button>("Close");
+            using var cancel = new CancellationTokenSource();
+            var stop = new TaskCompletionSource<bool>();
+            bool playing = false;
+            var transition = UIFramework.Transitions.Async(_ =>
+            {
+                playing = true;
+                return stop.Task;
+            });
+            var pending = _windows.CloseAsync(reference, cancel.Token, transition);
+            Assert.IsFalse(playing || pending.IsCompleted);
+            Assert.IsTrue(view.IsInteractive && close.IsInteractable());
+            while (!playing && !pending.IsCompleted)
+                yield return null;
+            Assert.IsTrue(playing);
+            Assert.IsFalse(view.IsInteractive || close.IsInteractable());
+            cancel.Cancel();
+            stop.SetResult(true);
+            while (!pending.IsCompleted)
+                yield return null;
+            Assert.Catch<OperationCanceledException>(() => pending.GetResult());
+            Assert.AreSame(view, reference.View);
+            Assert.AreEqual(0, view.Closed);
+            Assert.AreEqual(0, _loader.Releases);
+            Assert.IsTrue(view.IsInteractive && close.IsInteractable());
+            close.onClick.Invoke();
+            Assert.IsTrue(view.IsInteractive);
+            Assert.IsFalse(close.IsInteractable(), "The click binding protects only its own button until scheduling.");
             var joined = _windows.CloseAsync(reference);
             while (!joined.IsCompleted)
                 yield return null;

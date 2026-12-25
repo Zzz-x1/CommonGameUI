@@ -404,7 +404,7 @@ public sealed class TypedContainerTests
         Assert.Equal(new[] { left.View.Element, right.View.Element }, loader.Order);
         var token = left.View.OpenLifetime;
         var hide = cards.HideAsync(left);
-        Assert.False(left.View.IsInteractive);
+        Assert.True(left.View.IsInteractive);
         Assert.True(right.View.IsInteractive);
         var show = cards.ShowAsync(left);
         host.Tick();
@@ -419,16 +419,21 @@ public sealed class TypedContainerTests
         var b = cards.CloseAsync(right);
         host.Tick();
         Assert.False(a.IsCompleted);
-        Assert.Same(a, cards.CloseAsync(left));
+        var joined = cards.CloseAsync(left);
+        Assert.NotSame(a, joined);
         Assert.True(b.IsCompleted);
         b.GetResult();
         Assert.True(token.IsCancellationRequested);
         display.Cleanup.SetResult(true);
         host.Tick();
         a.GetResult();
+        joined.GetResult();
         Assert.Equal(1, display.Released);
         Assert.Empty(loader.Order);
-        Assert.Throws<InvalidOperationException>(() => { cards.ShowAsync(left); });
+        var stale = cards.ShowAsync(left);
+        host.Tick();
+        Assert.True(stale.IsCompleted);
+        Assert.Throws<InvalidOperationException>(stale.GetResult);
     }
 
     [Fact]
@@ -467,11 +472,16 @@ public sealed class TypedContainerTests
         Assert.Equal(1, view.Creates);
         Assert.Equal(2, view.Opens);
         Assert.NotEqual(token, view.OpenLifetime);
-        Assert.Throws<InvalidOperationException>(() => { pages.PopToAsync(bag); });
+        var stale = pages.PopToAsync(bag);
+        host.Tick();
+        Assert.True(stale.IsCompleted);
+        Assert.Throws<InvalidOperationException>(stale.GetResult);
         close = pages.PopAsync();
         host.Tick();
         close.GetResult();
-        await pages.ClearCacheAsync<Inventory>();
+        var clear = pages.ClearCacheAsync<Inventory>();
+        host.Tick();
+        await clear;
         Assert.Equal(NodeState.Disposed, view.State);
         Assert.Empty(loader.Order);
     }
@@ -533,7 +543,7 @@ public sealed class TypedContainerTests
         Assert.Throws<OperationCanceledException>(b.GetResult);
         Assert.Same(first.View, pages.Current);
         Assert.Equal(1, first.View.Parameters);
-        Assert.False(first.View.IsInteractive);
+        Assert.True(first.View.IsInteractive);
         host.Tick();
         target.GetResult();
         Assert.Same(bag.View, pages.Current);

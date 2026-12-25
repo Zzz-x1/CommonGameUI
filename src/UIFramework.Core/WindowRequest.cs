@@ -13,11 +13,12 @@ internal sealed partial class WindowRequest
     internal readonly ContainerNode Owner;
     internal readonly WindowAction Action;
     internal IUITransition? Transition;
-    private readonly WindowChannel? _channel;
+    private WindowChannel? _channel;
+    private readonly WindowInstanceMode _mode;
     private readonly bool _withArgs;
     internal bool ReplacingArguments => _withArgs && !NewOpening;
     private List<WindowRef>? _removed;
-    internal object Key => Warm ? _page! : Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : _channel!;
+    internal object Key => Warm ? _page! : Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : (object?)_channel ?? Owner;
     internal UINode? Current => Owner switch
     {
         EmbeddedTabs group => Warm ? null : group.Selected?.View,
@@ -31,7 +32,7 @@ internal sealed partial class WindowRequest
     internal WindowViewBase? View;
     internal bool NewOpening;
     private readonly string? _path;
-    private readonly Func<WindowViewBase?, WindowRef>? _factory;
+    private readonly Func<WindowChannel, WindowViewBase?, WindowRef>? _factory;
     private readonly Action<WindowRef>? _configure;
     private CancellationTokenSource? _preparation;
     private List<Action>? _apply;
@@ -41,9 +42,10 @@ internal sealed partial class WindowRequest
     private UIKernel.Receipt _wake;
     private Exception? _failure;
 
-    internal WindowRequest(WindowChannel channel, string resource, Func<WindowViewBase?, WindowRef> factory, Action<WindowRef> configure, bool withArgs)
+    internal WindowRequest(WindowChannel channel, WindowInstanceMode mode, string resource, Func<WindowChannel, WindowViewBase?, WindowRef> factory, Action<WindowRef> configure, bool withArgs)
     {
         _channel = channel;
+        _mode = mode;
         Owner = channel.Owner;
         _withArgs = withArgs;
         _path = resource;
@@ -51,10 +53,28 @@ internal sealed partial class WindowRequest
         _configure = configure;
     }
 
-    internal WindowRequest(WindowRef window, WindowAction action = WindowAction.Close)
+    internal void ResolveChannel()
     {
-        _channel = window.Channel!;
-        Owner = _channel.Owner;
+        if (_factory == null) return;
+        _channel = Owner.ResolveChannel(_channel!, _mode);
+        if (Dialog != null && _mode == WindowInstanceMode.Single)
+            Dialog.Owner.ReserveQuestion(Dialog, _channel.ViewType);
+    }
+
+    internal bool SameChannel(WindowRequest other)
+    {
+        if (Owner != other.Owner) return false;
+        if (Owner is not PanelContainerNode || _channel == other._channel) return true;
+        return _channel != null && _channel.ViewType == other._channel?.ViewType &&
+            (_factory == null || _mode == WindowInstanceMode.Single) &&
+            (other._factory == null || other._mode == WindowInstanceMode.Single) &&
+            (_factory != null || other._factory != null);
+    }
+
+    internal WindowRequest(ContainerNode owner, WindowRef window, WindowAction action)
+    {
+        _channel = window.Channel;
+        Owner = owner;
         Action = action;
         Opening = window;
         View = window.Instance;
@@ -262,7 +282,7 @@ internal sealed partial class WindowRequest
                     Check(token);
                     if (_pending != 0) return false;
                 }
-                Opening = _factory!(cached);
+                Opening = _factory!(_channel, cached);
                 var view = Opening.Instance ?? throw new InvalidOperationException("Factory returned no view.");
                 if (cached == null && view.State != NodeState.Detached) throw new InvalidOperationException("Expected a fresh view.");
                 View = view;
@@ -333,6 +353,7 @@ internal sealed partial class WindowRequest
             {
                 if (Owner is ModalContainerNode { BackdropMode: ModalBackdropMode.Shared } &&
                     (Destination != null || entry != Owner.Openings[0])) entry.Backdrop = null;
+                entry.Closed = true;
                 Owner.RemoveOpening(entry);
             }
         }
@@ -383,7 +404,7 @@ internal sealed partial class WindowRequest
                     else UIFailure.AddSecondary(failure, error);
                 }
             }
-            if (entry != Opening || Action != WindowAction.Close) entry.Detach();
+            entry.Detach();
         }
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
@@ -395,18 +416,23 @@ internal sealed partial class WindowRequest
         catch (Exception error) { Context.Report(error, "Cancel window preparation"); }
     }
 
-    internal ValueTask Cleanup(bool published)
+    internal void EndPreparation(bool published)
     {
         _ended = true;
+        Dependencies = null;
+        _wake = default;
+        _apply = null;
+        if (!published) FinishPresentation(false);
+    }
+
+    internal ValueTask Cleanup(bool published)
+    {
+        EndPreparation(published);
         if (Warm && _page!.Warming == this)
         {
             _page.Warming = null;
             _page.Result = null;
         }
-        Dependencies = null;
-        _wake = default;
-        _apply = null;
-        if (!published) FinishPresentation(false);
         if (!published && _configured) View!.FinishArgs(false);
         if (!published && NewOpening) View!.End(false);
         if (!published && NewOpening) Opening!.Detach();

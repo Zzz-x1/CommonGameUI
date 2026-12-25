@@ -34,7 +34,7 @@ public class WaitForCloseTests
     }
 
     [Fact]
-    public async Task ExitAnimationMustFinishBeforeWaitCompletes()
+    public Task ExitAnimationMustFinishBeforeWaitCompletes() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView());
         var panels = await Attach<PanelContainerNode>(ui); var window = await panels.OpenAsync<CounterView>();
@@ -42,11 +42,11 @@ public class WaitForCloseTests
         var waiting = window.WaitForCloseAsync(); var closing = panels.CloseAsync(window);
         Assert.False(waiting.IsCompleted); Assert.False(closing.IsCompleted);
         gate.Finish.SetResult(true); await closing; await waiting;
-    }
+    });
 
     [Theory]
     [InlineData(0)] [InlineData(1)] [InlineData(2)]
-    public async Task WaitIncludesCleanupForEveryWindowContainer(int kind)
+    public Task WaitIncludesCleanupForEveryWindowContainer(int kind) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<SlowDispose>(() => new SlowDispose());
         ContainerNode container = kind switch
@@ -74,10 +74,10 @@ public class WaitForCloseTests
         await closing; await waiting;
         Assert.Equal(NodeState.Disposed, window.State);
         await window.WaitForCloseAsync();
-    }
+    });
 
     [Fact]
-    public async Task HideAndCoverDoNotCloseAnOpening()
+    public Task HideAndCoverDoNotCloseAnOpening() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView()); ui.Register<ArgumentView>(() => new ArgumentView());
         var panels = await Attach<PanelContainerNode>(ui);
@@ -90,10 +90,10 @@ public class WaitForCloseTests
         await pages.PushAsync<ArgumentView>("details"); Assert.False(covered.IsCompleted);
         await pages.PopToAsync(page); Assert.False(covered.IsCompleted);
         await pages.PopAsync(playAnimation: true); await covered;
-    }
+    });
 
     [Fact]
-    public async Task CachedReopeningHasAnIndependentWait()
+    public Task CachedReopeningHasAnIndependentWait() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView(), cacheMode: NodeCacheMode.KeepAlive);
         var panels = await Attach<PanelContainerNode>(ui); var window = await panels.OpenAsync<CounterView>();
@@ -103,10 +103,10 @@ public class WaitForCloseTests
         var second = window.WaitForCloseAsync(); await first;
         Assert.False(second.IsCompleted); Assert.True(first.IsCompletedSuccessfully);
         await panels.CloseAsync(window); await second;
-    }
+    });
 
     [Fact]
-    public async Task CancelingWaitDoesNotCloseTheWindow()
+    public Task CancelingWaitDoesNotCloseTheWindow() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView());
         var panels = await Attach<PanelContainerNode>(ui); var window = await panels.OpenAsync<CounterView>();
@@ -115,10 +115,10 @@ public class WaitForCloseTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         Assert.True(window.IsInteractive); Assert.False(other.IsCompleted);
         await panels.CloseAsync(window); await other;
-    }
+    });
 
     [Fact]
-    public async Task CancelingWaitDuringCleanupDoesNotCancelCleanup()
+    public Task CancelingWaitDuringCleanupDoesNotCancelCleanup() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<SlowDispose>(() => new SlowDispose());
         var panels = await Attach<PanelContainerNode>(ui); var window = await panels.OpenAsync<SlowDispose>();
@@ -126,11 +126,11 @@ public class WaitForCloseTests
         var closing = panels.CloseAsync(window); await window.Started.Task; cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         Assert.False(closing.IsCompleted); window.Finish.SetResult(true); await closing;
-    }
+    });
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
-    public async Task DirectAndParentDisposalCompleteTheWaitAfterCleanup(bool parent)
+    public Task DirectAndParentDisposalCompleteTheWaitAfterCleanup(bool parent) => FrameTest.Run(async () =>
     {
         var ui = Create(); ui.Register<SlowDispose>(() => new SlowDispose());
         var panels = await Attach<PanelContainerNode>(ui); var window = await panels.OpenAsync<SlowDispose>();
@@ -138,10 +138,10 @@ public class WaitForCloseTests
         var disposal = parent ? ui.DisposeAsync().AsTask() : window.DisposeAsync().AsTask();
         await window.Started.Task; Assert.False(waiting.IsCompleted);
         window.Finish.SetResult(true); await disposal; await waiting; await ui.DisposeAsync();
-    }
+    });
 
     [Fact]
-    public async Task FailedPreparationKeepsWaitingAndCleanupFailurePropagatesOriginal()
+    public Task FailedPreparationKeepsWaitingAndCleanupFailurePropagatesOriginal() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView());
         var panels = await Attach<PanelContainerNode>(ui); var window = await panels.OpenAsync<CounterView>();
@@ -154,12 +154,12 @@ public class WaitForCloseTests
         Assert.Same(cleanup, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(window)));
         Assert.Same(cleanup, await Assert.ThrowsAsync<IOException>(() => waiting));
         Assert.Same(cleanup, await Assert.ThrowsAsync<IOException>(() => window.WaitForCloseAsync()));
-    }
+    });
 
     [Fact]
-    public async Task StructuralNodesWithoutAnOpeningRejectWait()
+    public Task StructuralNodesWithoutAnOpeningRejectWait() => FrameTest.Run(async () =>
     {
         await using var ui = Create();
         await Assert.ThrowsAsync<InvalidOperationException>(() => ui.Root.WaitForCloseAsync());
-    }
+    });
 }

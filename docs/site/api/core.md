@@ -177,12 +177,16 @@ Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cance
 ```csharp
 UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation PopToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 IReadOnlyList<IUINode> History { get; }
 IUINode? Current { get; }
 Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
-Task PopAsync(bool playAnimation = true, CancellationToken cancellationToken = default)
-Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
+Task PopAsync(bool playAnimation, CancellationToken cancellationToken = default)
+Task PopToAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
+
+同一栈使用一套调用方式。`PopAsync()` 操作强类型窗口。注册式节点需要显式传入 `playAnimation`，例如 `PopAsync(playAnimation: true)`。
 
 ### `EmbeddedTabs`
 
