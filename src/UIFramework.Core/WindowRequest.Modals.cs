@@ -55,6 +55,15 @@ internal sealed partial class WindowRequest
                 var entry = history[i];
                 if (entry.Dialog?.Expired == true)
                 {
+                    // A covered expiry must leave the top to its own close. If the
+                    // covering view was lost, promote the pending expiry to a close.
+                    if (Action == WindowAction.Expire && entry == Owner.Top)
+                    {
+                        if (entry.Dialog.Cancelled && entry.Closing == null)
+                            _ = Context.Kernel.Close(entry, default);
+                        destination = entry;
+                        continue;
+                    }
                     pending = Context.Kernel.CancelPages(entry.Instance!, out bool revoked) ?? pending;
                     // Cancellation callbacks may expire a dialog already visited.
                     again |= revoked;
@@ -98,10 +107,11 @@ internal sealed partial class WindowRequest
     {
         var modal = (ModalContainerNode)Owner;
         if (!published) Dialog?.Finish(failure, delivery);
-        if (_removed != null)
+        // A rolled-back return leaves covered dialogs to their own expiry request.
+        if (_removed != null && (published || Action == WindowAction.Expire))
         {
             foreach (var entry in _removed)
-                if (published || entry.Dialog?.Settled == true) entry.Dialog?.Finish(failure, delivery);
+                entry.Dialog?.Finish(failure, delivery);
         }
 
         modal.Outstanding--;

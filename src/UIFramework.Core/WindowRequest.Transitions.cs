@@ -27,7 +27,7 @@ internal sealed partial class WindowRequest
 
     private IUITransition? Choose(CancellationToken token)
     {
-        if (Warm || Reason == LifecycleReason.Show || Action is WindowAction.Restore or WindowAction.Expire)
+        if (Reason == LifecycleReason.Show || Action is WindowAction.Restore or WindowAction.Expire)
             return null;
         _source = Current as PageView;
         if (_source?.IsVisible != true) _source = null;

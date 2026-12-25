@@ -82,13 +82,17 @@ namespace UIFramework.Tests.Unity
             var equipment = (EquipmentView)bag.View.Tabs.GetChild("Equipment");
             Assert.AreSame(root.Find("Body/Equipment"), equipment.GetRoot());
             var materials = root.Find("Body/Materials").gameObject;
-            Assert.IsFalse(materials.activeInHierarchy);
+            await Task.Yield();
+            Assert.AreEqual(1, bag.View.Tabs.Children.Count);
+            Assert.IsFalse(materials.activeSelf);
             equipment.GetControl<Button>("Sort").onClick.Invoke();
             Assert.AreEqual(1, equipment.Sorts);
             var button = bag.View.GetControl<Button>("MaterialsButton");
             button.onClick.Invoke();
             Assert.IsFalse(button.IsInteractable());
             await bag.View.Switch;
+            var selected = bag.View.Tabs.GetChild("Materials");
+            Assert.AreSame(materials.transform, selected.GetRoot());
             Assert.IsTrue(button.IsInteractable() && materials.activeInHierarchy);
             Assert.IsFalse(equipment.GetRoot().gameObject.activeInHierarchy);
             await pages.PushAsync(item, 1001);
@@ -117,6 +121,8 @@ namespace UIFramework.Tests.Unity
             var again = await pages.PushAsync(inventory);
             Assert.AreSame(root, again.View.GetRoot());
             Assert.AreEqual(2, equipment.Opens);
+            Assert.AreSame(selected, again.View.Tabs.GetChild("Materials"));
+            Assert.IsFalse(materials.activeSelf);
             await pages.PopAsync();
             await pages.ClearCacheAsync<InventoryView>();
             Assert.AreEqual(4, _loader.Releases);

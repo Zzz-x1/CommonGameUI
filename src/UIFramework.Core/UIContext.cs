@@ -2,6 +2,47 @@ namespace UIFramework;
 
 public sealed class UIContext : IAsyncDisposable
 {
+    internal readonly struct CleanupTask(IUIHost host, Task task, Action<Exception>? failed = null)
+        : System.Runtime.CompilerServices.INotifyCompletion
+    {
+        public bool IsCompleted => task.IsCompleted;
+
+        public CleanupTask GetAwaiter()
+        {
+            return this;
+        }
+
+        public void OnCompleted(Action continuation)
+        {
+            if (host is not IUIFrameHost frames)
+            {
+                task.GetAwaiter().UnsafeOnCompleted(continuation);
+                return;
+            }
+
+            // Register the worker wake from the UI. A nested cleanup can also finish inside
+            // the UI pump under a different synchronization context, with no wake needed.
+            int owner = Environment.CurrentManagedThreadId;
+            var signal = new CancellationTokenSource();
+            var registration = frames.RegisterCancellation(signal.Token, continuation);
+            task.ContinueWith(_ =>
+            {
+                using (signal)
+                using (registration)
+                {
+                    if (Environment.CurrentManagedThreadId == owner) continuation();
+                    else signal.Cancel();
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        public void GetResult()
+        {
+            try { task.GetAwaiter().GetResult(); }
+            catch (Exception error) when (failed != null) { failed(error); }
+        }
+    }
+
     private readonly SynchronizationContext? _synchronization = SynchronizationContext.Current;
     internal void Post(Action action)
     {
@@ -57,7 +98,6 @@ public sealed class UIContext : IAsyncDisposable
                 if (Host is IUIFrameHost frames)
                 {
                     frames.Clock.Frame += _kernel.OnFrame;
-                    frames.Clock.Warmup += _kernel.Prewarm;
                 }
             }
             return _kernel;
@@ -71,7 +111,6 @@ public sealed class UIContext : IAsyncDisposable
         if (Host is IUIFrameHost frames)
         {
             frames.Clock.Frame -= _kernel.OnFrame;
-            frames.Clock.Warmup -= _kernel.Prewarm;
         }
         return _kernel.ShutdownAsync();
     }
@@ -525,7 +564,7 @@ public sealed class UIContext : IAsyncDisposable
     internal async Task CleanupAsync(Exception primary, Func<Task> cleanup)
     {
         Host.VerifyAccess();
-        try { await cleanup(); }
+        try { await new CleanupTask(Host, cleanup()); }
         catch (Exception secondary) { Report(secondary, "Cleanup after failure"); UIFailure.AddSecondary(primary, secondary); }
     }
 
@@ -545,11 +584,11 @@ public sealed class UIContext : IAsyncDisposable
     private async Task DisposeCoreAsync(ValueTask root)
     {
         Exception? first = null;
-        try { await root; } catch (Exception error) { first = error; }
-        try { await _resources.DisposeAsync(); }
+        try { await new CleanupTask(Host, root.AsTask()); } catch (Exception error) { first = error; }
+        try { await new CleanupTask(Host, _resources.DisposeAsync()); }
         catch (Exception error) { Report(error, "Dispose resources"); if (first == null) first = error; else UIFailure.AddSecondary(first, error); }
         foreach (var extension in Enumerable.Reverse(_contextExtensions))
-            try { await extension.DisposeAsync(); }
+            try { await new CleanupTask(Host, extension.DisposeAsync().AsTask()); }
             catch (Exception error) { Report(error, "Dispose context extension"); if (first == null) first = error; else UIFailure.AddSecondary(first, error); }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }

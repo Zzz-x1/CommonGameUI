@@ -15,6 +15,12 @@ await ui.DisposeAsync();
 // IReadOnlyList<Exception> secondary = UIFailure.GetSecondaryExceptions(error);
 ```
 
+## Resuming on the UI thread
+
+The framework changes state and invokes lifecycle callbacks on the host's UI thread. External tasks can finish on a worker. After success, failure or cancellation, the framework uses the host to resume on the UI thread before handling the result, cleaning up or invoking the next callback.
+
+If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. For example, switch back after a background save before calling `CloseSelfAsync()`.
+
 ## Open a page and continue after it closes
 
 For example, the caller refreshes the lobby after the player closes inventory. `OpenAsync/PushAsync` waits only for opening; `WaitForCloseAsync` waits for the player or other code to end that opening:

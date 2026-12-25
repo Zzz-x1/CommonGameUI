@@ -70,7 +70,7 @@ public static class MvvmModule
         }
         public async ValueTask DisposeAsync()
         {
-            var first = await MvvmRuntime.WaitForTasksAsync(_retired);
+            var first = await Runtime.WaitOnUiAsync(_retired);
             try { await _lease.Release(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
         }

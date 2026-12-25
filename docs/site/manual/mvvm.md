@@ -225,7 +225,7 @@ this.Bind("Player.Selected.Name", nameLabel.Bindable().Text, new BindingOptions
 
 ### 选择控件的刷新时机
 
-预热的 Tab 首次显示时，`OneTime` 读取 VM，`OneWayToViewModel` 将控件初值写入 VM。完成首次同步后，缓存重开会保留显示值和草稿。显式调用 `ResumeBinding` 会立即读取 VM 的最新值。之后的属性变化默认使用 `EndOfFrame`。到了 UI 帧刷新点，每条待刷新的绑定只读取一次各来源的最新值，更新一次控件。手动通知、setter 校正后的回显也遵循这个时机。
+Tab 首次显示时，`OneTime` 读取 VM，`OneWayToViewModel` 将控件初值写入 VM。完成首次同步后，缓存重开会保留显示值和草稿。显式调用 `ResumeBinding` 会立即读取 VM 的最新值。之后的属性变化默认使用 `EndOfFrame`。到了 UI 帧刷新点，每条待刷新的绑定只读取一次各来源的最新值，更新一次控件。手动通知、setter 校正后的回显也遵循这个时机。
 
 后续代码需要在当前调用内使用新的控件状态时，显式选择 `Immediate`，例如余额变化后立即禁用订单确认。同一 UI 线程上的多个窗口即使用不同的 Runtime，也会等一次同步编辑提交结束后再显示最终值。弹窗接管输入后，背景仍刷新显示。背景和正在切出或关闭的页面都会忽略迟到的点击和编辑。可见 Panel 原位换参时，提交前的操作仍作用于原数据。
 
@@ -306,7 +306,7 @@ this.ResumeBinding(nameof(HeroVm.Power));
 
 ### 自动复用的物品卡
 
-Unity uGUI 在配有视口和内容节点的 `ScrollRect` 上挂 `UIFramework.Mvvm.Unity.ListView`。将根节点带 Button、子节点 Text 带同名文本控件的预制体指定给 `RowPrefab`。Godot 使用继承 ScrollContainer 的 `UIFramework.Mvvm.Godot.ListView`，将以 Control 为根的场景指定给 `RowTemplate`。在检查器设置 `CellSize`、`Horizontal`、`Lanes`（竖向为列数，横向为行数）、`Spacing` 和 `Padding`。`Buffer` 指视口每侧额外保留的行或列数，`Budget` 只限制每次刷新新建的物理行数。插入或移动物品后，已有行会在本次刷新中移到新位置。绘制前，宿主先处理各列表的可见行，再用 `Clock.PrewarmBudget` 的剩余时间补缓冲行和预热 Tab。
+Unity uGUI 在配有视口和内容节点的 `ScrollRect` 上挂 `UIFramework.Mvvm.Unity.ListView`。将根节点带 Button、子节点 Text 带同名文本控件的预制体指定给 `RowPrefab`。Godot 使用继承 ScrollContainer 的 `UIFramework.Mvvm.Godot.ListView`，将以 Control 为根的场景指定给 `RowTemplate`。在检查器设置 `CellSize`、`Horizontal`、`Lanes`（竖向为列数，横向为行数）、`Spacing` 和 `Padding`。`Buffer` 指视口每侧额外保留的行或列数，`Budget` 只限制每次刷新新建的物理行数。插入或移动物品后，已有行会在本次刷新中移到新位置。绘制前，宿主先处理各列表的可见行，再用 `Clock.PrewarmBudget` 的剩余时间补缓冲行。同一帧泵的列表共享这份时间预算，默认每帧 1 毫秒。设为零时暂停补缓冲行，可见行仍按各列表的 `Budget` 推进，Tab 照常切换。`Clock.PrewarmOverruns` 累计耗尽剩余时间的同步缓冲行创建次数。
 
 下面的 Unity 示例中，两种 VM 都标记 `[ViewModel]`。InventoryVm 提供 `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();`。每个 ItemVm 有唯一稳定的 Id、标记 [FieldNotify] 的 Text 属性及标记 [Command] 的 Select 方法。在 UI 线程调用一次 BindCards。
 

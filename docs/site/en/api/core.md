@@ -184,7 +184,11 @@ Task PopToAsync(IUINode target, bool playAnimation = true, CancellationToken can
 
 ### `EmbeddedTabs`
 
+Call `BindView` in the parent’s `OnCreate` to register a factory for an existing child. Initial selection or the first switch request creates the View. See the [Tab guide](../manual/tabs.md).
+
 ```csharp
+string? CurrentName { get; }
+void BindView<TView>(string name) where TView : TabView, new()
 UIOperation SwitchAsync(string name, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 ```
