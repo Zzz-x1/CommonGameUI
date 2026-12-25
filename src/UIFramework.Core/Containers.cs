@@ -6,6 +6,7 @@ public abstract partial class ContainerNode : UINode
     private protected object? FocusBeforeOperation { get; private set; }
     private ContainerOperations? _operations;
     private ContainerOperations Operations { get { VerifyAccess(); return _operations ??= new ContainerOperations(this); } }
+    internal ContainerOperations? Queue => _operations;
     internal bool HasPendingOperations => _operations?.IsBusy == true;
     internal void BlockOperations(Exception failure) => Operations.Block(failure);
     internal override Task WaitForOperationsAsync() => _operations?.WhenIdle ?? Task.CompletedTask;
@@ -271,6 +272,11 @@ public abstract partial class ContainerNode : UINode
             outgoing?.Lifetime ?? default, incoming?.Lifetime ?? default);
         try
         {
+            if (outgoing != null && !ContainerOperations.Departing(outgoing))
+            {
+                await Operations.StopChildrenAsync(outgoing);
+                lifetime.Token.ThrowIfCancellationRequested();
+            }
             await TransitionFlow.PrepareAsync(this, exit, enter, direction, playAnimation, lifetime,
                 accompanyingAnimation, recoverAnimation);
             lifetime.Token.ThrowIfCancellationRequested();
@@ -378,6 +384,7 @@ public partial class PanelContainerNode : ContainerNode
             var record = RequireWindow(node);
             if (!record.Shown)
             {
+                await Queue!.StopChildrenAsync(node);
                 ct.ThrowIfCancellationRequested();
                 RemoveWindow(node);
                 await ReleaseClosedAsync(node);
@@ -464,6 +471,8 @@ public partial class StackContainerNode : ContainerNode
         var exit = Describe(current, LifecycleReason.Close, current, previous);
         var enter = previous == null ? null : Describe(previous, LifecycleReason.Return, current, previous);
         using var participants = CancellationTokenSource.CreateLinkedTokenSource(removed.Select(entry => entry.Node.Lifetime).Append(ct).ToArray());
+        await Queue!.StopChildrenAsync(current, removed);
+        participants.Token.ThrowIfCancellationRequested();
         await PrepareChangeAsync(exit, enter, participants.Token, playAnimation, TransitionDirection.Backward);
         // Removing an unrelated earlier page during preparation can shift the target index.
         _history.RemoveRange(_history.Count - removed.Length, removed.Length);
@@ -858,6 +867,8 @@ public partial class ModalContainerNode : ContainerNode
                 // Reveal the final destination behind the exiting top, not an intermediate modal.
                 using var participants = CancellationTokenSource.CreateLinkedTokenSource(
                     removed.Select(entry => entry.Node.Lifetime).Append(target?.Lifetime ?? default).Append(token).ToArray());
+                await Queue!.StopChildrenAsync(current, removed);
+                participants.Token.ThrowIfCancellationRequested();
                 foreach (var entry in removed.Skip(1)) entry.Node.StageVisibility(false);
                 UpdateBackdropInput();
                 var backdrop = BackdropMode == ModalBackdropMode.PerModal || target == null ? CurrentBackdrop : null;

@@ -55,6 +55,154 @@ public class TransitionBackdropTests
         }
     }
 
+    [Fact]
+    public async Task RegisteredPanelWaitsForChildTransitionBeforeCachingAndReopening()
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<CounterView>();
+        var tabs = await Attach<TabContainerNode>(shop);
+        var next = new CounterView();
+        int entries = 0;
+        next.AddLifecycle(new RecordingLifecycle { OnEntered = _ => entries++ });
+        await tabs.BindAsync("Equipment", new CounterView(), new MemoryElement());
+        await tabs.BindAsync("Materials", next, new MemoryElement());
+        await tabs.SwitchAsync("Equipment", playAnimation: false);
+
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        int cleanups = 0;
+        Task? fromCancellation = null;
+        next.Transition = Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            stop.Register(() => fromCancellation = tabs.SwitchAsync("Materials", playAnimation: false));
+            return writer.Task;
+        }, _ => cleanups++);
+
+        var change = tabs.SwitchAsync("Materials");
+        var queued = tabs.SwitchAsync("Materials", playAnimation: false);
+        var close = panels.CloseAsync(shop, playAnimation: false);
+        var late = tabs.SwitchAsync("Materials", playAnimation: false);
+        var before = (stop.IsCancellationRequested, close.IsCompleted, shop.IsCached, cleanups);
+        bool queuedCancelled = queued.IsCanceled && late.IsCanceled;
+        var reopen = panels.OpenAsync<CounterView>(playAnimation: false);
+        bool reopenedEarly = reopen.IsCompleted;
+        writer.SetResult(true);
+        var error = await Record.ExceptionAsync(() => change);
+        await close;
+        Assert.Same(shop, await reopen);
+        Assert.Equal((true, false, false, 0, false, "Equipment"),
+            (before.IsCancellationRequested, before.IsCompleted, before.IsCached, before.cleanups, reopenedEarly, tabs.CurrentName));
+        Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.Equal(1, cleanups);
+        Assert.True(queuedCancelled);
+        Assert.NotNull(fromCancellation);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fromCancellation);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => late);
+        // Entered counts OnEnteringAsync, which precedes animation.
+        Assert.Equal(1, next.Entered);
+        Assert.Equal(0, entries);
+        Assert.False(next.HasEntered);
+        Assert.Equal(0, next.Activated);
+        await tabs.SwitchAsync("Materials", playAnimation: false);
+        Assert.True(next.IsInteractive);
+        Assert.Equal(1, entries);
+    }
+
+    [Theory]
+    [InlineData("hidden")]
+    [InlineData("stack")]
+    [InlineData("modal")]
+    public async Task ClosingAnIntermediatePageStopsNestedWritersBeforeCache(string route)
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", windowMode: WindowInstanceMode.Multiple, cacheMode: NodeCacheMode.KeepAlive);
+        ui.Register(() => new ArgumentView(), "Top");
+        CounterView shop;
+        Func<Task> close;
+        if (route == "hidden")
+        {
+            var panels = await Attach<PanelContainerNode>(ui.Root);
+            shop = await panels.OpenAsync<CounterView>();
+            await panels.HideAsync(shop);
+            close = () => panels.CloseAsync(shop);
+        }
+        else if (route == "stack")
+        {
+            var stack = await Attach<StackContainerNode>(ui.Root);
+            var first = await stack.PushAsync<CounterView>();
+            shop = await stack.PushAsync<CounterView>();
+            await stack.PushAsync<ArgumentView>("cover");
+            close = () => stack.PopToAsync(first);
+        }
+        else
+        {
+            var modals = await Attach<ModalContainerNode>(ui.Root);
+            var first = await modals.OpenAsync<CounterView>();
+            shop = await modals.OpenAsync<CounterView>();
+            await modals.OpenAsync<ArgumentView>("cover");
+            close = () => modals.CloseToAsync(first);
+        }
+        var page = await Attach<UINode>(shop);
+        var tabs = await Attach<TabContainerNode>(page);
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        var target = new CounterView { Transition = Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            return writer.Task;
+        }) };
+        await tabs.BindAsync("Materials", target, new MemoryElement());
+        var change = tabs.SwitchAsync("Materials");
+        bool visible = shop.IsVisible;
+        var closing = close();
+        bool waiting = stop.IsCancellationRequested && !closing.IsCompleted && !shop.IsCached && shop.IsVisible == visible;
+        writer.SetResult(true);
+        await closing;
+        Assert.True(waiting);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
+        Assert.Null(tabs.Current);
+        Assert.True(shop.IsCached);
+    }
+
+    [Fact]
+    public async Task CancelledParentExitWaitsForAllChildWritersThenAllowsNewWork()
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "Shop", cacheMode: NodeCacheMode.KeepAlive);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<CounterView>();
+        var a = await Attach<TabContainerNode>(shop);
+        var b = new TabContainerNode();
+        await b.AttachAsync(shop, "Second", new MemoryElement());
+        var releases = new TaskCompletionSource<bool>();
+        int stops = 0;
+        IUITransition effect = Transitions.Async(context =>
+        {
+            context.CancellationToken.Register(() => stops++);
+            return releases.Task;
+        });
+        foreach (var tabs in new[] { a, b })
+            await tabs.BindAsync("Item", new CounterView { Transition = effect }, new MemoryElement());
+        var left = a.SwitchAsync("Item");
+        var right = b.SwitchAsync("Item");
+        using var cancel = new CancellationTokenSource();
+        var close = panels.CloseAsync(shop, cancellationToken: cancel.Token);
+        cancel.Cancel();
+        bool held = stops == 2 && !close.IsCompleted && !shop.IsInteractive;
+        releases.SetResult(true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => left);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => right);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => close);
+        Assert.True(held);
+        Assert.True(shop.IsInteractive);
+        await a.SwitchAsync("Item", playAnimation: false);
+        Assert.True(a.Current!.IsInteractive);
+    }
+
     [Fact] public async Task ContextDefaultIsInheritedAndCanBeOverriddenDisabledAndRestored()
     {
         await using var ui = Create(); var global = new Factory(); var local = new Factory();

@@ -48,6 +48,7 @@ await Task.WhenAll(closeLeft, closeRight);
 - Structural operations use FIFO within each container; different containers can run independently. Each task waits for its own animation and cleanup.
 - Requesting the active operation’s container or an ancestor from its lifecycle still fails. Initializing and awaiting child containers is allowed.
 - Cancellation before execution removes the request from execution. Active cancellation waits for restoration and cleanup. Parent disposal cancels and drains the queue.
+- When a registered page exits, the framework cancels active and queued requests in its child containers. It waits for child animations to stop writing and clean up before playing the exit. New child requests during that interval are cancelled. Reopening a cached page preserves the last committed tab.
 - [Transition effects](transitions.md) are optional. If an effect fails or cancels itself, the framework logs the original exception. Other effects and the window operation continue.
 - If window loading, required layout or native state changes fail, the framework attempts to restore the previous state and propagates the original error. Unsafe visibility, input or order restoration blocks further affected operations and requires explicit disposal.
 - Errors in notifications or cleanup after commit preserve the committed state. Use `UIFailure` to inspect secondary cleanup errors. Operation cancellation stays cancellation.
