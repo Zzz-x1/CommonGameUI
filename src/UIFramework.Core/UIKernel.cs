@@ -362,6 +362,12 @@ internal sealed partial class UIKernel(UIContext ui)
 
     internal UIOperation? CancelPages(PageView parent)
     {
+        return CancelPages(parent, out _);
+    }
+
+    internal UIOperation? CancelPages(PageView parent, out bool revoked)
+    {
+        revoked = false;
         if (parent.Groups == null) return null;
         UIOperation? pending = null;
         List<WindowRequest>? cancel = null;
@@ -383,6 +389,7 @@ internal sealed partial class UIKernel(UIContext ui)
         // Token callbacks can enqueue other work. Mark every affected request first.
         if (cancel != null)
         {
+            revoked = true;
             foreach (var request in cancel)
             {
                 request.CancelPlayback();
@@ -636,7 +643,6 @@ internal sealed partial class UIKernel(UIContext ui)
                 var background = (a.Window?.Warm == true).CompareTo(b.Window?.Warm == true);
                 return background == 0 ? a.Order.CompareTo(b.Order) : background;
             });
-        Slot? modal = null;
         bool background = false;
         int count = 0;
         for (int i = 0; i < _batch.Count; i++)
@@ -695,7 +701,6 @@ internal sealed partial class UIKernel(UIContext ui)
                 }
                 catch (Exception error) { Fail(slot, error); }
             }
-            if (slot.Window?.Owner is ModalContainerNode && slot.Failure == null) modal = slot;
             _batch[count++] = slot;
         }
         _batch.RemoveRange(count, _batch.Count - count);
@@ -704,14 +709,6 @@ internal sealed partial class UIKernel(UIContext ui)
         {
             _batch.Clear();
             return;
-        }
-        // A covered dialog can expire during any preparation in this batch.
-        // Wait for its writers before publication without replaying the upper window's exit.
-        if (modal != null && !modal.Token.IsCancellationRequested && modal.Window!.RevokeExpiredPages() is { } pending)
-        {
-            _batch.Remove(modal);
-            modal.Window.WaitingForExpiredPages = true;
-            WaitForChild(modal, pending);
         }
         if (background && _batch.Count > 1) _batch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
     }
@@ -761,16 +758,28 @@ internal sealed partial class UIKernel(UIContext ui)
 
     private void Validate()
     {
+        Slot? modalSlot = null;
         foreach (var slot in _batch)
         {
             if (slot.Failure != null) continue;
             if (slot.Window is { } request)
             {
-                if (request.Revoked) slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
-                else if (!slot.Token.IsCancellationRequested && !request.Valid) Fail(slot, new ObjectDisposedException("Window"));
+                if (request.Revoked || slot.Token.IsCancellationRequested) continue;
+                if (!request.Valid) Fail(slot, new ObjectDisposedException("Window"));
+                else if (request.Owner is ModalContainerNode) modalSlot = slot;
             }
             else if (slot.Current is not { } old || !Available(slot.Tabs, old, slot.Target))
                 Fail(slot, new ObjectDisposedException(slot.Target.Name));
+        }
+
+        // A covered dialog can expire in a validation error callback.
+        // Wait for its writers before publication without replaying the upper window's exit.
+        if (modalSlot != null && !modalSlot.Token.IsCancellationRequested &&
+            modalSlot.Window!.ResolveModal() is { } pending)
+        {
+            _batch.Remove(modalSlot);
+            modalSlot.Window.WaitingForExpiredPages = true;
+            WaitForChild(modalSlot, pending);
         }
 
         _previousOwner = _nextOwner = ui.InputOwnerNode;
@@ -778,12 +787,12 @@ internal sealed partial class UIKernel(UIContext ui)
         foreach (var slot in _batch)
         {
             if (slot.Failure != null) continue;
-            if (slot.Token.IsCancellationRequested)
+            if (slot.Window?.Revoked == true) slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
+            else if (slot.Token.IsCancellationRequested)
                 slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(slot.Token));
             else if (slot.Window is { Owner: ModalContainerNode } modal)
             {
                 _modal = slot;
-                modal.ResolveModal();
                 _nextOwner = modal.Next;
             }
         }

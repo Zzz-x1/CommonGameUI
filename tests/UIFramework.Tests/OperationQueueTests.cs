@@ -51,8 +51,9 @@ public sealed class OperationQueueTests
         var failed = a.OpenAsync<CounterView>(); var next = a.OpenAsync<CounterView>();
         Assert.False(next.IsCompleted); Assert.NotNull(await b.OpenAsync<CounterView>());
         gate.Finish.SetResult(true);
-        Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => failed));
-        Assert.NotNull(await next); Assert.Single(a.Children);
+        Assert.Same(await failed, await next);
+        Assert.Same(gate.Failure, Assert.Single(((TestHost)ui.Log).Errors));
+        Assert.Single(a.Children);
     }
 
     [Fact] public async Task PendingCancellationDoesNotRunOrDelayFollowingRequest()
@@ -85,11 +86,18 @@ public sealed class OperationQueueTests
     [Fact] public async Task DuplicateClosePreservesOriginalFailureThenAllowsExplicitRetry()
     {
         await using var ui = Create(); ui.Register(() => new CounterView(), "page"); var panels = await Attach<PanelContainerNode>(ui.Root);
-        var node = await panels.OpenAsync<CounterView>(); var gate = new Gate { Failure = new IOException("close") }; node.Transition = gate;
-        var a = panels.CloseAsync(node); var b = panels.CloseAsync(node); gate.Finish.SetResult(true);
-        Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => a));
-        Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => b)); Assert.True(node.IsActive);
-        node.Transition = new InstantTransition(); await panels.CloseAsync(node);
+        var node = await panels.OpenAsync<CounterView>();
+        var failure = new IOException("close");
+        var gate = new TaskCompletionSource<bool>();
+        node.ExitPreparation = gate.Task;
+        var a = panels.CloseAsync(node);
+        var b = panels.CloseAsync(node);
+        gate.SetException(failure);
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => a));
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => b));
+        Assert.True(node.IsActive);
+        node.ExitPreparation = null;
+        await panels.CloseAsync(node);
     }
 
     [Fact] public async Task QueuedOldTargetsCannotChangeCachedReopening()
@@ -177,12 +185,18 @@ public sealed class OperationQueueTests
 
     [Fact] public async Task RestorationFailureBlocksQueuedAndNewRequestsUntilDisposal()
     {
-        await using var ui = Create(); var gate = new Gate { Failure = new IOException("play"), RestoreFailure = new IOException("restore") };
-        ui.Register(() => new CounterView { Transition = gate }); var panels = await Attach<PanelContainerNode>(ui.Root);
-        var failed = panels.OpenAsync<CounterView>(); var queued = panels.OpenAsync<CounterView>(); gate.Finish.SetResult(true);
-        Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => failed));
-        Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => queued));
-        Assert.Same(gate.Failure, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
-        Assert.Contains(gate.RestoreFailure, UIFailure.GetSecondaryExceptions(gate.Failure!));
+        await using var ui = Create();
+        var gate = new Gate { Failure = new IOException("play"), RestoreFailure = new IOException("cleanup") };
+        ui.Register(() => new CounterView { Transition = gate }, "panel");
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var failed = panels.OpenAsync<CounterView>();
+        var queued = panels.OpenAsync<CounterView>();
+        var host = (TestHost)ui.Host;
+        var unsafeOrder = host.Loaded.Single().RestoreOrderFailure = new IOException("restore order");
+        gate.Finish.SetResult(true);
+        Assert.Same(unsafeOrder, await Assert.ThrowsAsync<IOException>(() => failed));
+        Assert.Same(unsafeOrder, await Assert.ThrowsAsync<IOException>(() => queued));
+        Assert.Same(unsafeOrder, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
+        Assert.Equal(new[] { gate.Failure, gate.RestoreFailure, unsafeOrder }, host.Errors);
     }
 }

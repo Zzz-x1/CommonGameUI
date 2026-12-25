@@ -48,6 +48,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
             ?? throw new InvalidOperationException("Container operations require execution context flow.");
         internal readonly HashSet<Request> Dependencies = new();
         internal Request? Predecessor;
+        internal UINode? Leaving;
+        internal IReadOnlyList<PresentationSession>? Removed;
         internal readonly CancellationTokenSource Cancellation;
         internal readonly CancellationToken Token;
         internal CancellationTokenRegistration Registration;
@@ -61,6 +63,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
         {
             Registration.Dispose(); Cancellation.Dispose();
             for (var frame = Caller; frame != null; frame = frame.Previous) frame.Request?.Dependencies.Remove(this);
+            Leaving = null;
+            Removed = null;
             Dependencies.Clear(); Predecessor = null; Caller = null; Context = null;
         }
     }
@@ -98,6 +102,67 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal Task CurrentTask => _active!.Completion;
     internal Task WhenIdle => _draining ? _idle!.Task : _drain ?? Task.CompletedTask;
 
+    // A retained page keeps its Lifetime across openings. Stop only the queues
+    // below departing pages and reject new child work until this request releases.
+    internal async Task StopChildrenAsync(UINode page, IReadOnlyList<PresentationSession>? removed = null)
+    {
+        // Custom containers may use the protected presentation helper without
+        // a queued navigation request. They own their operation lifetime.
+        if (_active is not { } request) return;
+        request.Leaving = page;
+        request.Removed = removed;
+        List<ContainerOperations>? queues = null;
+        void Collect(UINode node)
+        {
+            if (node is ContainerNode { Queue: { } queue } && (queue.IsBusy || queue._failure != null))
+            {
+                if (queue._active is { } child)
+                {
+                    if (Reaches(child, request, new HashSet<Request>()))
+                        throw new InvalidOperationException("Circular dependency while waiting for a child operation.");
+                    request.Dependencies.Add(child);
+                }
+                (queues ??= new()).Add(queue);
+            }
+            for (int i = 0; i < node.ChildrenCore.Count; i++)
+                Collect(node.ChildrenCore[i]);
+        }
+
+        if (removed == null) Collect(page);
+        else
+            for (int i = 0; i < removed.Count; i++)
+                Collect(removed[i].Node);
+        if (queues == null) return;
+
+        // A writer may be awaiting another queue. Release pending callers and
+        // signal all writers before waiting for any one of them to finish.
+        foreach (var queue in queues)
+        {
+            while (queue._pending.Count != 0)
+            {
+                var pending = queue._pending.Dequeue();
+                pending.Release();
+                pending.Fail(new OperationCanceledException(pending.Token));
+            }
+            try { queue._active?.Cancellation.Cancel(); }
+            catch (Exception error) { owner.Context.Report(error, "Stop child operation"); }
+        }
+        foreach (var queue in queues)
+            await queue.WhenIdle;
+        foreach (var queue in queues)
+            if (queue._failure != null) ExceptionDispatchInfo.Capture(queue._failure).Throw();
+    }
+
+    internal static bool Departing(UINode node)
+    {
+        if (node.Parent is not ContainerNode parent || parent.Queue?._active is not { } request) return false;
+        if (request.Leaving == node) return true;
+        if (request.Removed is { } removed)
+            for (int i = 1; i < removed.Count; i++)
+                if (removed[i].Node == node) return true;
+        return false;
+    }
+
     internal void Block(Exception failure) => _failure ??= failure;
     internal void Verify(bool allowCached = false)
     {
@@ -105,8 +170,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
         owner.Context.VerifyStructure();
         if (_failure != null) ExceptionDispatchInfo.Capture(_failure).Throw();
         for (UINode? node = owner; node != null; node = node.Parent)
+        {
             if (node.State is NodeState.Disposing or NodeState.Disposed)
                 throw new ObjectDisposedException(node.Name);
+            if (Departing(node)) throw new OperationCanceledException();
+        }
         if (owner.State != NodeState.Ready || owner.IsCached && !allowCached)
             throw new InvalidOperationException($"Container {owner.Name} is not available.");
         for (var frame = UINode.CurrentOperation; frame != null; frame = frame.Previous)
@@ -209,6 +277,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     {
         if (_failure != null) ExceptionDispatchInfo.Capture(_failure).Throw();
         for (UINode? node = owner; node != null; node = node.Parent)
-            if (node.State is NodeState.Disposing or NodeState.Disposed) throw new OperationCanceledException();
+            if (node.State is NodeState.Disposing or NodeState.Disposed || Departing(node))
+                throw new OperationCanceledException();
     }
 }

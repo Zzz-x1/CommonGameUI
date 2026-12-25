@@ -41,7 +41,7 @@ public sealed partial class PriceView : WindowView<PriceArgs>
 
 结构体参数无需标记。在 `OnSetArgs` 和 `OnOpen` 中通过 `Parameters` 读取本次参数。异步准备完成后，即将入场的页面通过 `ArgsSource()` 显示新值，再布局、播放动画。缓存的详情页从盾牌换成剑，第一帧就显示剑。提交时不会为这次交付再画一次。
 
-其他页面观察这个窗口时，整批提交后才看到新参数。原位更新可见 Panel 也遵守这条规则，每次成功换参只刷新一次相关绑定，即使值相同。取消或失败会还原 `Parameters` 并丢弃本次入场显示。显示回调可能在提交前执行，请在 `OnEntered` 中处理需要成功进入的业务。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
+其他页面观察这个窗口时，整批提交后才看到新参数。原位更新可见 Panel 也遵守这条规则，每次成功换参只刷新一次相关绑定，即使值相同。窗口操作取消或失败会还原 `Parameters` 并丢弃本次入场显示。仅有转场效果出错时，窗口仍可提交新参数。显示回调可能在提交前执行，请在 `OnEntered` 中处理需要成功进入的业务。单独改变金币只通知相关成员。对可空的中间 VM 使用 `args.Player.Gold.WhenNull(0)`。计算属性可用 `[FieldNotify("Player.Gold", nameof(Price))]` 声明跨 VM 依赖，路径上的 VM 属性都要标记。
 
 ## 编辑价格区间
 

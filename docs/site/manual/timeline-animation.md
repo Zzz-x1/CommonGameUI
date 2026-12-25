@@ -46,8 +46,8 @@ Timeline 在首次等待前采样起点，按未缩放时间播放。主动停�
 
 - 自定义转场通过对应引擎 Host.NextFrameAsync 等待帧，随后检查取消 token；不要把等待任务绑定到即将销毁的控件。
 - 示例恢复白色和单位缩放；资源原值不同时，捕获并恢复实际值。
-- 首次等待前应用起点；需要等待布局时先遮挡进入页，避免闪烁。
+- 首次等待前应用起点。需要等待布局时，可先把入场内容的透明度设为零，避免闪烁。
 - 自定义动画实现 IUITransition／IUITransitionRun，每次 Create 保存独立状态；Restore 在成功和失败后同步清理。
-- ReportProgress 使用单调 0..1 时间。跳过与 Partner 图片转场由项目实现，参考 Demo。
+- ReportProgress 使用单调 0..1 时间。跳过和跨页图标动画由项目实现。临时图标的挂载位置见[自定义转场可以修改什么](transitions.md#自定义转场可以修改什么)。
 
 [转场](transitions.md) · [Samples](../samples/index.md)

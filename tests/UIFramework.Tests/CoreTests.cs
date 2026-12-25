@@ -8,7 +8,7 @@ public class MemoryElement : IUIElement
     public bool Visible, Interactive;
     public int Disposals;
     public Exception? DisposeFailure;
-    public Exception? EnableFailure;
+    public Exception? EnableFailure, RestoreOrderFailure;
     public void SetVisible(bool value) => Visible = value;
     public void SetInteractive(bool value)
     {
@@ -21,7 +21,10 @@ public class MemoryElement : IUIElement
         Raises++;
     }
     public object CaptureOrder() => 0;
-    public void RestoreOrder(object order) { }
+    public void RestoreOrder(object order)
+    {
+        if (RestoreOrderFailure != null) throw RestoreOrderFailure;
+    }
     public ValueTask DisposeAsync()
     {
         Disposals++;
@@ -83,17 +86,29 @@ public class CounterView : UINode
 {
     public int Initialized, Entered, Exited, Activated;
     public Exception? InitializeFailure, EnterFailure, DisposeFailure;
+    public Task? ExitPreparation;
     protected override Task OnInitializeAsync(CancellationToken token)
     { Initialized++; if (InitializeFailure != null) throw InitializeFailure; return Task.CompletedTask; }
     protected override Task OnEnteringAsync(LifecycleContext context, CancellationToken token)
     { Entered++; if (EnterFailure != null) throw EnterFailure; return Task.CompletedTask; }
-    protected override Task OnExitingAsync(LifecycleContext context, CancellationToken token) { Exited++; return Task.CompletedTask; }
+    protected override Task OnExitingAsync(LifecycleContext context, CancellationToken token)
+    {
+        Exited++;
+        return ExitPreparation ?? Task.CompletedTask;
+    }
     protected override void OnActivated(StateChangeContext context) => Activated++;
     protected override Task OnDisposeAsync() { if (DisposeFailure != null) throw DisposeFailure; return Task.CompletedTask; }
 }
 
 public sealed class ArgumentView : UINode<string> { }
-public sealed class BoolDialog : DialogNode<bool> { }
+public sealed class BoolDialog : DialogNode<bool>
+{
+    public Exception? ExitFailure;
+    protected override Task OnExitingAsync(LifecycleContext context, CancellationToken token)
+    {
+        return ExitFailure == null ? Task.CompletedTask : Task.FromException(ExitFailure);
+    }
+}
 public sealed class ReentrantView : UINode
 {
     protected override async Task OnEnteringAsync(LifecycleContext context, CancellationToken token) => await Context.DisposeAsync();
@@ -110,6 +125,10 @@ public sealed class FailureTransition(Exception failure) : IUITransition, IUITra
 
 public class CoreTests
 {
+    private sealed class FailingPage : CounterView
+    {
+    }
+
     private static (UIContext UI, TestHost Host) Create()
     {
         var host = new TestHost(); return (new UIContext(host, host, host), host);
@@ -184,8 +203,8 @@ public class CoreTests
         var (ui, host) = Create(); var stack = await Attach<StackContainerNode>(ui);
         ui.Register<CounterView>(() => new CounterView()); var first = await stack.PushAsync<CounterView>();
         var error = new InvalidOperationException("enter failed");
-        ui.Register<ArgumentView>(() => new ArgumentView { Transition = new FailureTransition(error) }, "page");
-        Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PushAsync<ArgumentView>("args")));
+        ui.Register(() => new FailingPage { EnterFailure = error }, "page");
+        Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(() => stack.PushAsync<FailingPage>()));
         Assert.Single(stack.History); Assert.Single(stack.Children); Assert.True(first.IsVisible);
         Assert.Equal(1, host.Loaded.Single().Disposals); await ui.DisposeAsync();
     }

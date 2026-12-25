@@ -146,11 +146,13 @@ namespace StarCourt.UnityDemo.Tests
                     var player = page.gameObject.AddComponent<Animation>(); clip = new AnimationClip { legacy = true };
                     clip.SetCurve("", typeof(CanvasGroup), "m_Alpha", AnimationCurve.Linear(0, 0, 1, 1)); player.AddClip(clip, "enter"); player.AddClip(clip, "exit");
                 }
-                var node = new UINode { Transition = timeline ? EngineUI.Transitions.Animation(null, "enter", "exit", _ => Assert.Fail("Restoring a destroyed timeline")) : EngineUI.Transitions.Fade(1) };
+                bool restored = false;
+                var node = new UINode { Transition = timeline ? EngineUI.Transitions.Animation(null, "enter", "exit", _ => restored = true) : EngineUI.Transitions.Fade(1) };
                 await tabs.BindAsync("Page", node, page); var binding = tabs.BindLifetime(rect.gameObject);
                 var pending = tabs.SwitchAsync("Page"); UnityEngine.Object.Destroy(rect.gameObject);
                 try { await pending; Assert.Fail("Expected cancellation"); } catch (OperationCanceledException) { }
                 await binding.Completion; Assert.That(tabs.State, Is.EqualTo(NodeState.Disposed));
+                Assert.IsFalse(restored, "A destroyed timeline received a restore callback.");
                 if (clip) UnityEngine.Object.Destroy(clip);
             }
         }

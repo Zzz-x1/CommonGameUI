@@ -70,11 +70,11 @@ gameLoop.BeforeUILayout += frames.Tick;
 
 - Instantiate hidden displays on the UI thread; borrowed instances do not destroy parent resources.
 - Preserve business button state while gating input; restore drawing order and focus.
-- Propagate original cancellation/create/cleanup failures and release native objects.
+- Propagate original window loading, required layout and native restoration errors. Release native objects. On cancellation, wait for players to stop writing.
 - Closing one instance must not release resources still held by another.
 
 Custom animation implements IUITransition/IUITransitionRun. Backdrops implement IUIBackdropFactory/IUIBackdrop and observe dismiss tasks. See [Core API](../api/core.md).
 
 Verify loading, cancellation, input, focus, animation restoration and resource release in the engine. Core tests do not replace native tests.
 
-Error records error messages; Exception records original exceptions and operation context. Unity uses Debug.LogException for exceptions. Logging does not replace exception propagation.
+Error records error messages; Exception records original exceptions and operation context. Unity uses Debug.LogException for exceptions. Operation errors still propagate to callers. For [optional transition effects](../manual/transitions.md), the framework logs the exception and continues the window operation.

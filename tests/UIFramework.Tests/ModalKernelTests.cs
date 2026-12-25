@@ -871,7 +871,7 @@ public sealed class ModalKernelTests
     }
 
     [Fact]
-    public async Task FailedModalPlaybackHoldsItsMaskAndBackgroundUntilCleanup()
+    public async Task OptionalModalFailureKeepsTheMaskAndWaitsForTheOtherWriter()
     {
         await using var ui = await Create();
         var native = new TaskCompletionSource<bool>();
@@ -880,17 +880,33 @@ public sealed class ModalKernelTests
             enter: Transitions.Async(_ => native.Task),
             shared: Transitions.Async(_ => throw bad)));
         host.Tick();
-        var mask = Assert.Single(masks.Made);
-        Assert.True(mask.Visible);
-        Assert.Equal(1, Assert.Single(loader.Loaded).Raises);
-        Assert.Equal(0, mask.Disposals);
-        Assert.False(request.IsCompleted || background.IsInteractive || mask.Interactive);
-        native.SetResult(true);
+        Backdrop mask;
+        try
+        {
+            mask = Assert.Single(masks.Made);
+            Assert.True(mask.Visible);
+            Assert.Equal(1, Assert.Single(loader.Loaded).Raises);
+            Assert.Equal(0, mask.Disposals);
+            Assert.False(request.IsCompleted || background.IsInteractive || mask.Interactive);
+        }
+        finally
+        {
+            native.SetResult(true);
+            host.Tick();
+        }
+        var opening = request.GetResult();
+        Assert.Same(bad, Assert.Single(host.Errors));
+        var view = opening.View;
+        Assert.True(view.IsInteractive && mask.Interactive);
+        Assert.False(background.IsInteractive);
+        var close = modal.CloseAsync(opening);
         host.Tick();
-        Assert.Same(bad, Assert.Throws<Exception>(() => request.GetResult()));
+        close.GetResult();
         Assert.True(background.IsInteractive);
         Assert.Equal(1, mask.Disposals);
-        Assert.Equal(1, Assert.Single(loader.Loaded).Disposals);
+        Assert.Equal(0, Assert.Single(loader.Loaded).Disposals);
         Assert.Null(modal.Current);
+        Assert.True(view.IsCached);
+        Assert.Same(view, Open());
     }
 }

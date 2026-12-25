@@ -55,6 +55,7 @@ public sealed partial class ListViewTests
         Assert.Equal(new[] { 10, 11 }, outside);
         Assert.Equal(outside, page.Balances);
         Assert.Equal(3, page.Ids.Count);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]
@@ -83,6 +84,7 @@ public sealed partial class ListViewTests
         }
         Assert.Equal(new[] { 101, 102 }, page.Ids);
         Assert.Equal(1, page.View.Created);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]
@@ -138,6 +140,7 @@ public sealed partial class ListViewTests
         Assert.Equal(1, data.Items[1].Clicks);
         buffer.SetResult(true);
         Assert.Equal(3, view.Setup);
+        Assert.Empty(host.Errors);
         await ui.DisposeAsync();
     }
 
@@ -255,15 +258,16 @@ public sealed partial class ListViewTests
         data.Items[1].Count = 9;
         ui.GetMvvm().FlushBindings();
         Assert.Equal(1, row.Count);
-        var error = new IOException("Stopped return");
+        using var stop = new CancellationTokenSource();
         int sampled = -1;
-        var back = pages.PopAsync(transition: Transitions.Async(_ =>
+        var back = pages.PopAsync(stop.Token, Transitions.Async(_ =>
         {
             sampled = row.Count;
-            return Task.FromException(error);
+            stop.Cancel();
+            return Task.CompletedTask;
         }));
         host.Tick();
-        Assert.Same(error, Assert.Throws<IOException>(back.GetResult));
+        Assert.ThrowsAny<OperationCanceledException>(back.GetResult);
         Assert.Equal(9, sampled);
         Assert.False(shop.IsVisible);
         Assert.True(row.Ready);
