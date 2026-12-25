@@ -216,9 +216,13 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         Exception? first = null;
         try
         {
-            if (assets is IViewModelAssetLifecycle lifecycle) await lifecycle.DisposeAsync(value);
-            else if (value is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
+            ValueTask disposal = default;
+            if (assets is IViewModelAssetLifecycle lifecycle) disposal = lifecycle.DisposeAsync(value);
+            else if (value is IAsyncDisposable asyncDisposable) disposal = asyncDisposable.DisposeAsync();
             else if (value is IDisposable disposable) disposable.Dispose();
+
+            if (disposal.IsCompleted) disposal.GetAwaiter().GetResult();
+            else await new UiTask(disposal.AsTask(), this);
         }
         catch (Exception error) { Failure(ref first, error); }
         try { assets?.Release(value); } catch (Exception error) { Failure(ref first, error); }

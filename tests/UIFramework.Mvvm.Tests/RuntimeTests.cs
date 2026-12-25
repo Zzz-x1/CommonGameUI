@@ -96,7 +96,14 @@ public class RuntimeTests
     private sealed class Assets : IViewModelAssets, IViewModelAssetLifecycle
     {
         public readonly List<object> Initialized = new();
-        public ValueTask DisposeAsync(object instance) { ((OwnedVm)instance).Dispose(); return default; }
+        public Func<ValueTask>? Disposing;
+        public Action? Releasing;
+
+        public ValueTask DisposeAsync(object instance)
+        {
+            ((OwnedVm)instance).Dispose();
+            return Disposing?.Invoke() ?? default;
+        }
         public Action<OwnedVm>? Initializer;
         public void Initialize(object instance) { Initialized.Add(instance); Initializer?.Invoke((OwnedVm)instance); }
         public bool CanCreate(Type type) => false;
@@ -107,7 +114,12 @@ public class RuntimeTests
         public void Remap(object template, object instance, Func<object, object> resolve)
         { var source = (OwnedVm)template; var clone = (OwnedVm)instance; clone.Other = source.Other == null ? null : (OwnedVm)resolve(source.Other); clone.Items = new(source.Items.Select(item => (OwnedVm)resolve(item))); }
         public Exception? ReleaseError;
-        public void Release(object value) { Released.Add(value); if (ReleaseError != null) throw ReleaseError; }
+        public void Release(object value)
+        {
+            Releasing?.Invoke();
+            Released.Add(value);
+            if (ReleaseError != null) throw ReleaseError;
+        }
     }
     private sealed class Click : ICommandTarget
     { public bool Enabled; public event Action? Invoked; public void SetEnabled(bool value) => Enabled = value; public void Press() => Invoked!(); public void Dispose() { } }
@@ -791,6 +803,81 @@ public class RuntimeTests
             if (closeNode) await ui.DisposeAsync();
             else Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
             Assert.Equal(1, vm.Disposals);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkerDisposalResumesAssetAndVmCleanupOnUi(bool assetFirst)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var host = new ManualHost();
+            var runtime = new MvvmRuntime(host);
+            var ui = new UIContext(host, new Loader(), host);
+            var assets = new Assets();
+            ui.ConfigureMvvm(runtime, assets: assets);
+            var node = await Node(ui, "Order");
+            // The scope releases its two owned models in reverse creation order.
+            if (!assetFirst) node.CreateViewModel<OwnedVm>("Asset");
+            var dialog = node.CreateViewModel<ClosingVm>("Dialog");
+            if (assetFirst) node.CreateViewModel<OwnedVm>("Asset");
+
+            var calls = new List<(string Step, int Thread)>();
+            var pending = new TaskCompletionSource();
+            assets.Disposing = () =>
+            {
+                calls.Add(("dispose asset", Environment.CurrentManagedThreadId));
+                return assetFirst ? new ValueTask(pending.Task) : default;
+            };
+            assets.Releasing = () =>
+            {
+                calls.Add(("release asset", Environment.CurrentManagedThreadId));
+            };
+            dialog.Release = () =>
+            {
+                calls.Add(("dispose dialog", Environment.CurrentManagedThreadId));
+                return assetFirst ? Task.CompletedTask : pending.Task;
+            };
+            var original = new IOException("order");
+            var cleanup = new InvalidOperationException("cleanup");
+            dialog.Action = async _ =>
+            {
+                await node.DisposeAsync();
+                throw original;
+            };
+            var button = new Click();
+            node.BindCommand("Dialog.Close", button);
+            button.Press();
+            var idle = runtime.WhenIdleAsync();
+            Assert.Single(calls);
+            var worker = new Thread(() => pending.SetException(cleanup));
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+            Assert.Single(calls);
+            Assert.Empty(assets.Released);
+            Assert.False(idle.IsCompleted);
+
+            runtime.ObserveTasks();
+            Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => idle.WaitAsync(TimeSpan.FromSeconds(3))));
+            Assert.Same(cleanup, Assert.Single(UIFailure.GetSecondaryExceptions(original)));
+            Assert.Equal(new Exception[] { original, cleanup }, host.Errors);
+            var disposeAsset = ("dispose asset", host.ThreadId);
+            var releaseAsset = ("release asset", host.ThreadId);
+            var disposeDialog = ("dispose dialog", host.ThreadId);
+            Assert.Equal(assetFirst
+                ? new[] { disposeAsset, releaseAsset, disposeDialog }
+                : new[] { disposeDialog, disposeAsset, releaseAsset }, calls);
+            Assert.Single(assets.Released);
+            Assert.Equal(0, runtime.PendingTaskCount);
+            Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
         }
         finally
         {

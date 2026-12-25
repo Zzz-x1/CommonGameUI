@@ -36,7 +36,7 @@ ValueTask DisposeAsync();
 
 命令内等待 Runtime 关闭时，先结束绑定，VM 保留到命令返回后释放。外部 `DisposeAsync` 等待完整释放；`IsDisposed` 表示完整清理已经结束。
 
-Unity 和 Godot 自动驱动刷新。自定义宿主用 `MvvmFrameDriver.Attach(runtime)` 登记 Runtime，在 UI 帧刷新点调用一次 `Tick()`。命令可能在后台线程完成时，等待命令或关闭期间也要在 UI 线程继续处理回调并调用 `Tick()`。无引擎测试可用 `runtime.FlushBindings()` 同步刷新待处理的属性。延迟转换或显示失败时，帧入口会在执行其余绑定后传播原始异常。
+Unity 和 Godot 自动驱动刷新。自定义宿主在 UI 线程上创建 `MvvmRuntime`，用 `MvvmFrameDriver.Attach(runtime)` 登记，在每帧的 UI 刷新点调用一次 `Tick()`。命令或 VM 清理可能在后台线程完成时，等待和关闭期间也要在同一 UI 线程继续处理回调并调用 `Tick()`。无引擎测试可用 `runtime.FlushBindings()` 同步刷新待处理的属性。延迟转换或显示失败时，帧入口会在执行其余绑定后传播原始异常。
 
 ## Context 与 Node
 
