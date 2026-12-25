@@ -93,6 +93,7 @@ ValueTask UIElement.DisposeAsync()
 
 ## Parameter notes
 
+- `lease.PrewarmInstance()` creates a hidden Control outside the scene tree. The first mount runs `_Ready` before framework initialization.
 - Create requires owner in the scene tree; defaults are UIResourceLoader and Host logging.
 - The default `UIResourceLoader.LoadAsync` calls `ResourceLoader.Load` synchronously on the scene thread and returns a completed task; loading cannot be interrupted, and cancellation is checked afterward.
 - targetPath is relative to the root; null means root. Attach/bind borrow Controls.

@@ -83,6 +83,7 @@ void UIHost.Exception(Exception exception, string context)
 Task FramePump.NextFrameAsync()
 UIResourceLoader(UIHost host)
 Task<IUIResource> UIResourceLoader.LoadAsync(string resource, CancellationToken token)
+static IPrewarmableUIResource UIResourceLoader.FromPrefab(GameObject prefab, Action release)
 UIElement(UIHost host, RectTransform rect, bool owned = false)
 RectTransform UIElement.Rect { get; }
 UIHost UIElement.Host { get; }
@@ -96,6 +97,7 @@ ValueTask UIElement.DisposeAsync()
 
 ## Parameter notes
 
+- A custom loader can return `UIResourceLoader.FromPrefab(prefab, release)` to reuse inactive cloning and mounting. The resource calls `release` once when its final hold ends.
 - Create requires valid Canvas/EventSystem, configures a frame pump and defaults to Resources loading.
 - targetPath is relative to the root; null means root. Attach/bind borrow RectTransforms.
 - Simple uses from→to and AnimationCurve, default EaseInOut. Offset uses pixels, RelativeOffset uses rect size, and Scale/Alpha multiply authored values.

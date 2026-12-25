@@ -27,10 +27,14 @@ public class MemoryElement : IUIElement
     {
         if (RestoreOrderFailure != null) throw RestoreOrderFailure;
     }
-    public ValueTask DisposeAsync()
+    internal void Release()
     {
         Disposals++;
         if (DisposeFailure != null) throw DisposeFailure;
+    }
+    public ValueTask DisposeAsync()
+    {
+        Release();
         return default;
     }
 }
@@ -71,17 +75,41 @@ public sealed class TestHost : IUIHost, ITestFrameHost, IUILog, IUIResourceLoade
     }
 }
 
-public sealed class MemoryResource(TestHost host) : IUIResource
+public sealed class MemoryResource(TestHost host) : IPrewarmableUIResource
 {
     public int Disposals;
     public Action? OnDispose;
     public Exception? InstantiateFailure, DisposeFailure;
-    public IUIElement Instantiate(IUIElement? mount)
+    private MemoryElement? _prepared;
+
+    private MemoryElement Create()
     {
         if (InstantiateFailure != null) throw InstantiateFailure;
-        var element = new MemoryElement(); host.Loaded.Add(element); return element;
+        var element = new MemoryElement();
+        host.Loaded.Add(element);
+        return element;
     }
-    public void Dispose() { Disposals++; OnDispose?.Invoke(); if (DisposeFailure != null) throw DisposeFailure; }
+
+    public void PrewarmInstance()
+    {
+        _prepared ??= Create();
+    }
+
+    public IUIElement Instantiate(IUIElement? mount)
+    {
+        var element = _prepared ?? Create();
+        _prepared = null;
+        return element;
+    }
+
+    public void Dispose()
+    {
+        Disposals++;
+        _prepared?.Release();
+        _prepared = null;
+        OnDispose?.Invoke();
+        if (DisposeFailure != null) throw DisposeFailure;
+    }
 }
 
 public class CounterView : UINode

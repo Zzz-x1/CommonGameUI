@@ -14,7 +14,22 @@ namespace UIFramework.Unity
         private static LifetimeRunner _instance;
         private readonly List<LifetimeBinding> _bindings = new List<LifetimeBinding>();
         private readonly List<Task> _pending = new List<Task>();
+        private Transform _inactiveRoot;
         internal FramePump Frames { get; private set; }
+
+        // Instantiating an active prefab directly under a live Canvas would run Awake and OnEnable.
+        internal Transform InactiveRoot
+        {
+            get
+            {
+                if (_inactiveRoot) return _inactiveRoot;
+                var root = new GameObject("Prewarmed UI", typeof(RectTransform));
+                root.SetActive(false);
+                root.transform.SetParent(transform, false);
+                _inactiveRoot = root.transform;
+                return _inactiveRoot;
+            }
+        }
         internal static LifetimeRunner Get()
         {
             if (_instance) return _instance;

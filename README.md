@@ -23,7 +23,7 @@
 - Stack：页面历史，返回上页或指定实例。
 - Tab：绑定资源内页面，按名称切换。
 - Modal／Dialog：嵌套弹窗、遮罩与等待答案。
-- 生命周期、资源预加载、条件转场与原生时间轴；可选 Source Generator。
+- 生命周期、[资源预加载与实例预热](docs/site/manual/resources.md)、条件转场与原生时间轴；可选 Source Generator。
 - 可选 [MVVM](docs/site/manual/mvvm.md)：Cecil 通知、三种 VM 来源、双向绑定、命令、列表及两端 GUI。
 
 默认只提供结构 Root，项目定义业务挂载和返回规则。

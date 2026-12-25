@@ -83,6 +83,7 @@ void UIHost.Exception(Exception exception, string context)
 Task FramePump.NextFrameAsync()
 UIResourceLoader(UIHost host)
 Task<IUIResource> UIResourceLoader.LoadAsync(string resource, CancellationToken token)
+static IPrewarmableUIResource UIResourceLoader.FromPrefab(GameObject prefab, Action release)
 UIElement(UIHost host, RectTransform rect, bool owned = false)
 RectTransform UIElement.Rect { get; }
 UIHost UIElement.Host { get; }
@@ -96,6 +97,7 @@ ValueTask UIElement.DisposeAsync()
 
 ## 参数要点
 
+- 自定义加载器可返回 `UIResourceLoader.FromPrefab(prefab, release)`，复用预制体的关闭创建与挂载流程。最后一份持有结束时调用一次 `release`。
 - Create 要求有效 Canvas／EventSystem，配置帧泵，默认使用 Resources loader。
 - targetPath 相对根；null 表示根。挂载／绑定借用 RectTransform。
 - Simple 使用 from→to 和 AnimationCurve，默认 EaseInOut。Offset 为像素，RelativeOffset 按矩形尺寸；Scale／Alpha 乘原值。

@@ -6,7 +6,7 @@ namespace UIFramework.Tests
 {
     public sealed class TrackedLoader : IUIResourceLoader
     {
-        private sealed class Resource : IUIResource
+        private sealed class Resource : IPrewarmableUIResource
         {
             private readonly IUIResource _inner;
             private readonly TrackedLoader _owner;
@@ -15,6 +15,11 @@ namespace UIFramework.Tests
             {
                 _owner = owner;
                 _inner = inner;
+            }
+
+            public void PrewarmInstance()
+            {
+                ((IPrewarmableUIResource)_inner).PrewarmInstance();
             }
 
             public IUIElement Instantiate(IUIElement? mount)

@@ -26,6 +26,10 @@ public interface IUIResource : IDisposable
 {
     IUIElement Instantiate(IUIElement? mount);
 }
+public interface IPrewarmableUIResource : IUIResource
+{
+    void PrewarmInstance();
+}
 public interface IUIHost
 {
     void VerifyAccess();
@@ -40,6 +44,8 @@ public interface IUILog
     void Exception(Exception exception, string context);
 }
 ```
+
+Implement `IPrewarmableUIResource` to support `lease.PrewarmInstance()`. Keep one unmounted, inactive instance. On `Instantiate`, take it once and mount it at the requested location. Dispose any unused instance when releasing the resource. A resource that implements only `IUIResource` can still be preloaded. Explicit prewarming then throws `NotSupportedException`.
 
 ## Connect
 

@@ -81,6 +81,7 @@ public partial class DemoApp : Control
             _login!.Text("Account", "正在准备星庭资源…");
             using var lobby = await _ui.PreloadAsync<LobbyView>();
             using var shell = await _ui.PreloadAsync<ShellView>();
+            lobby.PrewarmInstance();
             Store.Count("login");
             await _shells.HideAsync(_login);
             Shell = await _shells.OpenAsync<ShellView>();

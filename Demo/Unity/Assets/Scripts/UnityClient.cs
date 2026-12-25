@@ -32,6 +32,7 @@ namespace StarCourt.UnityDemo
         public ModalContainerNode Modals { get; private set; }
         public ClientStore Store { get; private set; }
         public LobbyView Home { get; private set; }
+        private UIResourceLease _lobby;
         public bool Busy { get; private set; }
         public Task Ready { get; private set; }
         public Task WhenIdleAsync() => Task.WhenAll(Task.WhenAll(_tasks.ToArray()), UI.WhenMvvmIdleAsync());
@@ -79,6 +80,8 @@ namespace StarCourt.UnityDemo
             Navigation.SetActive(false);
             var wallet = new WalletNode(); await wallet.AttachToAsync(UI.Root, "Wallet", Wallet.rectTransform);
             wallet.Bind("Player.Wallet", Wallet.Bindable().Text);
+            _lobby = await UI.PreloadAsync<LobbyView>();
+            _lobby.PrewarmInstance();
             await Pages.PushAsync<LoginView>();
         }
         public Task RunAsync(IUINode owner, Func<Task> action) => RunAsync(async () =>
@@ -105,6 +108,7 @@ namespace StarCourt.UnityDemo
         public Task EnterAsync() => RunAsync(async () =>
         {
             Home = await Pages.PushAsync<LobbyView>();
+            _lobby.Dispose();
             Navigation.SetActive(true);
         });
         public Task OpenAsync(string route) => RunAsync(async () =>

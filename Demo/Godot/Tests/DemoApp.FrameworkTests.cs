@@ -216,8 +216,13 @@ public partial class DemoApp
             return new Resource(this, await inner.LoadAsync(resource, token));
         }
 
-        private sealed class Resource(CountingLoader owner, IUIResource inner) : IUIResource
+        private sealed class Resource(CountingLoader owner, IUIResource inner) : IPrewarmableUIResource
         {
+            public void PrewarmInstance()
+            {
+                ((IPrewarmableUIResource)inner).PrewarmInstance();
+            }
+
             public IUIElement Instantiate(IUIElement? mount)
             {
                 owner.Instances++;
@@ -243,18 +248,39 @@ public partial class DemoApp
         var a = await first;
         var b = await second;
         Check(loader.Loads == 1 && loader.Instances == 0 && ui.Root.Children.Count == 0, "Preload did not share a pure resource acquisition.");
+        // The generated Array<int> view truncates 64-bit object IDs. Read the original Variants.
+        static IEnumerable<ulong> DetachedIds()
+        {
+            foreach (Variant id in (Godot.Collections.Array)Node.GetOrphanNodeIds())
+                yield return id.AsUInt64();
+        }
+        var existing = DetachedIds().ToHashSet();
+        a.PrewarmInstance();
+        b.PrewarmInstance();
+        Control PreparedRoot()
+        {
+            return DetachedIds().Except(existing)
+                .Select(GodotObject.InstanceFromId).OfType<Control>()
+                .Single(control => control.GetParent() == null && !control.IsQueuedForDeletion() && control.Name == "Compare");
+        }
+        var prepared = PreparedRoot();
+        Check(!prepared.IsInsideTree() && !prepared.Visible && ui.Root.Children.Count == 0, "Prewarm entered the tree or created a logical window.");
         var panels = await ui.Root.CreateContainerAsync<PanelContainerNode>("ResourceCase", GetNode<Control>("FloatingMount"));
         var window = await panels.OpenAsync<UINode>(playAnimation: false);
+        Check(ReferenceEquals(prepared, window.GetRoot()), "First open did not use the prewarmed scene.");
         a.Dispose();
         b.Dispose();
         Check(loader.Loads == 1 && loader.Instances == 1 && loader.Releases == 0 && window.GetRoot().IsInsideTree(), "Releasing preload damaged the opened window or reloaded its resource.");
         await panels.CloseAsync(window, playAnimation: false);
         Check(loader.Releases == 1, "Closing the last instance kept its resource hold.");
         var remaining = await ui.PreloadAsync<UINode>();
+        remaining.PrewarmInstance();
+        var unused = PreparedRoot();
         await ui.DisposeAsync();
+        Check(!GodotObject.IsInstanceValid(unused), "Unused prewarmed scene survived resource disposal.");
         remaining.Dispose();
         Check(loader.Loads == 2 && loader.Releases == 2 && loader.Instances == 1, "Context retained a preload or instantiated it.");
-        GD.Print("PASS resources: acquisition, pure/shared preload, independent instance hold, explicit/context release");
+        GD.Print("PASS resources: shared preload, detached prewarm, first open identity, unused instance cleanup");
     }
 
     private async Task RunAdapterSelfTestAsync()

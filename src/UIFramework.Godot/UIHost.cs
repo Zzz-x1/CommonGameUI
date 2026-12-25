@@ -91,13 +91,19 @@ public sealed class UIResourceLoader : IUIResourceLoader
         return Task.FromResult<IUIResource>(new SceneResource(_host, resource, scene));
     }
 
-    private sealed class SceneResource(UIHost host, string path, PackedScene scene) : IUIResource
+    private sealed class SceneResource(UIHost host, string path, PackedScene scene) : IPrewarmableUIResource
     {
         private PackedScene? _scene = scene;
-        public IUIElement Instantiate(IUIElement? mount)
+        private Control? _prepared;
+
+        public void PrewarmInstance()
         {
             host.VerifyAccess();
-            if (!(mount is UIElement target)) throw new InvalidOperationException("A Godot scene needs an explicit Control mount.");
+            _prepared ??= CreateHidden();
+        }
+
+        private Control CreateHidden()
+        {
             var instance = (_scene ?? throw new ObjectDisposedException(nameof(SceneResource))).Instantiate();
             if (!(instance is Control control))
             {
@@ -105,8 +111,25 @@ public sealed class UIResourceLoader : IUIResourceLoader
                 throw new InvalidOperationException($"UI resource '{path}' must have a Control root.");
             }
             control.Visible = false;
-            try { target.Control.AddChild(control); return new UIElement(control, owned: true); }
-            catch (Exception ex) { UI.Cleanup(ex, control.Free); throw; }
+            return control;
+        }
+
+        public IUIElement Instantiate(IUIElement? mount)
+        {
+            host.VerifyAccess();
+            if (!(mount is UIElement target)) throw new InvalidOperationException("A Godot scene needs an explicit Control mount.");
+            var control = _prepared ?? CreateHidden();
+            _prepared = null;
+            try
+            {
+                target.Control.AddChild(control);
+                return new UIElement(control, owned: true);
+            }
+            catch (Exception ex)
+            {
+                UI.Cleanup(ex, control.Free);
+                throw;
+            }
         }
         public void Dispose()
         {
@@ -114,6 +137,8 @@ public sealed class UIResourceLoader : IUIResourceLoader
             // Drop this owner's reference. Godot may share the same wrapper with other users.
             // Disposing that shared PackedScene would invalidate their managed reference.
             _scene = null;
+            _prepared?.Free();
+            _prepared = null;
         }
     }
 }
