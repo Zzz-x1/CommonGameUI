@@ -79,6 +79,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     private readonly ConcurrentQueue<LinkedListNode<Observation>> _completed = new();
     private readonly int _owner = Environment.CurrentManagedThreadId;
     private readonly ConcurrentQueue<Action> _pendingContinuations = new();
+    private int _pendingDrains;
     private Exception? _idleFailure;
     private readonly HashSet<(IMvvmObject Vm, string Name)> _running = new(new CommandIdentity());
     internal bool IsRunning(IMvvmObject vm, string name) => _running.Contains((vm, name));
@@ -90,6 +91,7 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
     public IUILog Log { get; }
     internal int PendingTaskCount => _tasks.Count;
     public bool IsDisposed => _dispose?.IsCompleted == true;
+    internal bool CanDetach => IsDisposed && _pendingDrains == 0;
     public void Observe(Task task)
     {
         Observe(task, null);
@@ -117,7 +119,10 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
         {
             // Explicit waiters also observe operations that finish in a concurrent frame tick.
             var batch = _tasks.ToArray();
-            await new UiTask(Task.WhenAll(batch.Select(entry => entry.Signal)), this);
+            // The frame can consume every receipt before the host delivers a posted waiter.
+            _pendingDrains++;
+            try { await new UiTask(Task.WhenAll(batch.Select(entry => entry.Signal)), this); }
+            finally { _pendingDrains--; }
             first = await WaitForTasksAsync(batch.Select(entry => entry.Task), first);
             DrainCompleted(ref first);
         }

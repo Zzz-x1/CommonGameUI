@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using UIFramework.Mvvm;
 using UIFramework.Tests;
@@ -37,6 +38,14 @@ public class ClosingVm : IDisposable, IAsyncDisposable
 
 public class RuntimeTests
 {
+    private sealed class HeldPosts(BlockingCollection<Action> posts) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            posts.Add(() => callback(state));
+        }
+    }
+
     private sealed class InlineContext : SynchronizationContext
     {
         public override void Post(SendOrPostCallback callback, object? state)
@@ -803,6 +812,66 @@ public class RuntimeTests
             if (closeNode) await ui.DisposeAsync();
             else Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => ui.DisposeAsync().AsTask()));
             Assert.Equal(1, vm.Disposals);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FrameDriverKeepsDisposedRuntimeUntilLastIdleCallbackArrives(bool fail)
+    {
+        var previous = SynchronizationContext.Current;
+        using var posts = new BlockingCollection<Action>();
+        SynchronizationContext.SetSynchronizationContext(new HeldPosts(posts));
+        try
+        {
+            var runtime = new MvvmRuntime();
+            var driver = new MvvmFrameDriver();
+            driver.Attach(runtime);
+            var task = new TaskCompletionSource();
+            runtime.Observe(task.Task);
+            var first = runtime.WhenIdleAsync();
+            var second = runtime.WhenIdleAsync();
+            var failure = new IOException("order");
+            var worker = new Thread(() =>
+            {
+                if (fail) task.SetException(failure);
+                else task.SetResult();
+            });
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(3)));
+
+            // Observation and shutdown finish before either posted waiter reaches the UI queue.
+            var observed = Record.Exception(driver.Tick);
+            if (fail) Assert.Same(failure, observed);
+            else Assert.Null(observed);
+            Assert.Equal(0, runtime.PendingTaskCount);
+            Assert.True(runtime.DisposeAsync().IsCompletedSuccessfully);
+            driver.Tick();
+            Assert.True(runtime.IsDisposed);
+            Assert.False(driver.IsEmpty);
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+
+            for (int delivered = 1; delivered <= 2; delivered++)
+            {
+                Assert.True(posts.TryTake(out var callback, TimeSpan.FromSeconds(3)));
+                var dispatch = new Thread(callback.Invoke);
+                dispatch.Start();
+                Assert.True(dispatch.Join(TimeSpan.FromSeconds(3)));
+                driver.Tick();
+                Assert.Equal(delivered, (first.IsCompleted ? 1 : 0) + (second.IsCompleted ? 1 : 0));
+                Assert.Equal(delivered == 2, driver.IsEmpty);
+            }
+            foreach (var idle in new[] { first, second })
+            {
+                if (fail) Assert.Same(failure, idle.Exception!.InnerException);
+                else Assert.True(idle.IsCompletedSuccessfully);
+            }
         }
         finally
         {
