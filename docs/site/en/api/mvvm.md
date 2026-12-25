@@ -6,7 +6,7 @@ Projects do not construct, enable or dispose a Runtime. Core invokes the module 
 
 ## Generated binding members
 
-`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. Commands and two-way input stay disabled during entry.
+`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. The window rejects new commands and two-way writes during entry and in-place updates.
 
 The assembly declaring an argument struct generates its `ArgsSource()` extension. To migrate a shared `PriceArgs` in a library named `Contracts`, follow these steps.
 

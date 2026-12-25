@@ -230,7 +230,9 @@ this.Bind("Player.Selected.Name", nameLabel.Bindable().Text, new BindingOptions
 
 Tab 首次显示时，`OneTime` 读取 VM，`OneWayToViewModel` 将控件初值写入 VM。完成首次同步后，缓存重开会保留显示值和草稿。显式调用 `ResumeBinding` 会立即读取 VM 的最新值。之后的属性变化默认使用 `EndOfFrame`。到了 UI 帧刷新点，每条待刷新的绑定只读取一次各来源的最新值，更新一次控件。手动通知、setter 校正后的回显也遵循这个时机。
 
-后续代码需要在当前调用内使用新的控件状态时，显式选择 `Immediate`，例如余额变化后立即禁用订单确认。同一 UI 线程上的多个窗口即使用不同的 Runtime，也会等一次同步编辑提交结束后再显示最终值。弹窗接管输入后，背景仍刷新显示。背景和正在切出或关闭的页面都会忽略迟到的点击和编辑。可见 Panel 原位换参时，提交前的操作仍作用于原数据。
+后续代码需要在当前调用内使用新的控件状态时，显式选择 `Immediate`，例如余额变化后立即禁用订单确认。同一 UI 线程上的多个窗口即使用不同的 Runtime，也会等一次同步编辑提交结束后再显示最终值。弹窗接管输入后，背景仍刷新显示。背景和正在切出或关闭的页面都会忽略迟到的点击和编辑。
+
+可见 Panel 原位换参时，绑定继续读取上次提交的数据。窗口暂停接受新点击、命令和编辑，启用 `KeepAlive` 时也一样。已开始的命令可以继续执行。提交后，新输入作用于新数据。若失败或取消，回滚完成后恢复对原数据的操作。
 
 ```csharp
 this.Bind<bool>("Order.CanConfirm", SetConfirmEnabled,

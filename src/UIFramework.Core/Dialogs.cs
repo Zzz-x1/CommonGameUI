@@ -89,12 +89,21 @@ public partial class ModalContainerNode
     internal bool Recheck;
     internal IUIBackdropFactory? Factory => _backdropDisabled ? null : _backdropFactory ?? Context.DefaultBackdropFactory;
 
-    internal void VerifyModal()
+    internal void VerifyModal(bool opening)
     {
-        if (_modals.Count != 0 || HasPendingOperations || Context.IsModalInputBlocked ||
-            Context.PendingModal != null && Context.PendingModal != this ||
+        if (_modals.Count != 0 || HasPendingOperations)
+            throw new InvalidOperationException("This container is already using registered modals.");
+        if (!opening) return;
+        if (Context.IsModalInputBlocked || Context.PendingModal != null && Context.PendingModal != this ||
             Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this)
             throw new InvalidOperationException("Another modal container owns input or is preparing a modal operation.");
+        VerifyActiveForOpen();
+    }
+
+    internal void VerifyActiveForOpen()
+    {
+        if (!IsActive)
+            throw new InvalidOperationException("Cannot open a dialog in an inactive container.");
     }
 
     public UIOperation<WindowRef<TView>> OpenAsync<TView>(Window<TView> window,
@@ -139,6 +148,7 @@ public partial class ModalContainerNode
     {
         VerifyAccess();
         if (Top?.Instance is not { } view) return Context.PendingModal == this;
+        if (Context.InputOwnerNode != view) return false;
         if (view.IsInteractive && Top.Dialog?.Settled != true) view.Dismiss?.Invoke(source);
         return true;
     }

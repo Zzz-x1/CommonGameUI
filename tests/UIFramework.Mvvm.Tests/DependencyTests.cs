@@ -450,7 +450,7 @@ public sealed class DependencyTests
         var host = new UIFramework.Tests.ManualHost();
         await using var ui = new UIContext(host, new Loader(), host);
         var node = new UINode();
-        await node.AttachAsync(ui.Root, "Shop");
+        await node.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var wallet = new WalletVm { Gold = 12 };
         var quote = new QuoteVm { Player = wallet, Price = 7 };
         node.SetViewModel("Offer", quote);

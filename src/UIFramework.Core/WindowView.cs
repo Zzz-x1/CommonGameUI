@@ -122,7 +122,9 @@ public abstract partial class PageView : UINode, IInputProtection
             else if (protect == this)
             {
                 ButtonLocks += busy ? 1 : -1;
-                if (State == NodeState.Ready && (busy || IsInteractive)) Element?.SetInteractive(!busy);
+                if (State != NodeState.Ready) return;
+                if (busy) Element?.SetInteractive(false);
+                else if (CanRouteInput) ApplyInput();
             }
             else if (button is IWindowButtonGate target && State == NodeState.Ready) Protect(target, busy);
         }

@@ -227,11 +227,11 @@ public partial class DemoApp : Control
     {
         get
         {
-            if (_exiting || Busy || SkipCinematic != null || Modals is not { IsInteractive: true })
+            if (_exiting || Busy || SkipCinematic != null || Modals == null)
                 return false;
             if (Modals.Current != null)
                 return Modals.Current.IsInteractive;
-            if (Floating is not { IsInteractive: true })
+            if (!Modals.IsInteractive || Floating is not { IsInteractive: true })
                 return false;
             return _login is { IsInteractive: true } || Shell is { IsInteractive: true } && Shell.Pages.IsInteractive;
         }

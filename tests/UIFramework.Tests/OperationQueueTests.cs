@@ -27,6 +27,154 @@ public sealed class OperationQueueTests
     private static async Task<T> Attach<T>(UINode parent) where T : UINode, new()
     { var node = new T(); await node.AttachAsync(parent, typeof(T).Name); return node; }
 
+    [Fact]
+    public async Task QueuedPanelExitsProtectOnlyTheirOpeningUntilTheLastRequestEnds()
+    {
+        await using var ui = Create();
+        ui.Register(() => new CounterView(), "page", windowMode: WindowInstanceMode.Multiple);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var first = await panels.OpenAsync<CounterView>();
+        var second = await panels.OpenAsync<CounterView>();
+        var third = await panels.OpenAsync<CounterView>();
+        var gate = new Gate();
+        first.Transition = gate;
+        var active = panels.HideAsync(first);
+        using var hideToken = new CancellationTokenSource();
+        using var closeToken = new CancellationTokenSource();
+        var native = Assert.IsType<MemoryElement>(second.Element);
+        var host = (TestHost)ui.Host;
+        var focus = host.Focus = new MemoryFocus(native);
+        Task? reentrant = null;
+        native.Disabled = () =>
+        {
+            host.ClearFocus();
+            reentrant = panels.ShowAsync(second);
+        };
+        var hide = panels.HideAsync(second, cancellationToken: hideToken.Token);
+        var close = panels.CloseAsync(second, cancellationToken: closeToken.Token);
+        var queued = (first.IsInteractive, second.IsInteractive, third.IsInteractive);
+        var blocked = !native.Interactive;
+        hideToken.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hide);
+        var stillBlocked = !second.IsInteractive && !native.Interactive;
+        closeToken.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => close);
+        var restored = second.IsInteractive && native.Interactive && !active.IsCompleted;
+        var restoredFocus = host.Focus;
+        gate.Finish.SetResult(true);
+        await active;
+        Assert.Equal((false, false, true), queued);
+        Assert.True(blocked);
+        Assert.True(stillBlocked);
+        Assert.True(restored);
+        Assert.Same(focus, restoredFocus);
+        Assert.NotNull(reentrant);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => reentrant);
+        Assert.True(third.IsInteractive);
+    }
+
+    [Fact]
+    public async Task RegisteredContainerCannotAcceptInputUntilOpenCommits()
+    {
+        await using var ui = Create();
+        var gate = new Gate();
+        var child = new StackContainerNode { Transition = gate };
+        ui.Register(() => child, "child");
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var open = panels.OpenAsync<StackContainerNode>();
+        await gate.Started.Task;
+        var during = (child.IsActive, child.IsInteractive, Assert.IsType<MemoryElement>(child.Element).Interactive);
+        gate.Finish.SetResult(true);
+        await open;
+        Assert.Equal((false, false, false), during);
+        Assert.True(child.IsInteractive);
+    }
+
+    [Fact]
+    public async Task CancelingQueuedPanelHidePreservesNestedStackOperationLock()
+    {
+        await using var ui = Create();
+        ui.Register(() => new StackContainerNode(), "stack");
+        ui.Register(() => new CounterView(), "page");
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var stack = await panels.OpenAsync<StackContainerNode>();
+        var native = Assert.IsType<MemoryElement>(stack.Element);
+        var page = await stack.PushAsync<CounterView>();
+        var sibling = await panels.OpenAsync<CounterView>();
+        var siblingGate = new Gate();
+        sibling.Transition = siblingGate;
+        var blocking = panels.HideAsync(sibling);
+        var popGate = new Gate();
+        page.Transition = popGate;
+        var pop = stack.PopAsync(playAnimation: true);
+        using var cancel = new CancellationTokenSource();
+        var hide = panels.HideAsync(stack, cancellationToken: cancel.Token);
+        try
+        {
+            Assert.False(hide.IsCompleted);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hide);
+            Assert.False(blocking.IsCompleted);
+            Assert.False(pop.IsCompleted);
+            Assert.True(stack.IsVisible);
+            Assert.False(stack.IsInteractive);
+            Assert.False(native.Interactive);
+        }
+        finally
+        {
+            siblingGate.Finish.SetResult(true);
+            popGate.Finish.SetResult(true);
+        }
+        await Task.WhenAll(blocking, pop);
+        Assert.Empty(stack.History);
+        Assert.True(stack.IsInteractive && native.Interactive);
+    }
+
+    [Fact]
+    public async Task PanelHideDrainsNestedPopAndKeepsStackLockedUntilShownAgain()
+    {
+        await using var ui = Create();
+        ui.Register(() => new StackContainerNode(), "stack");
+        ui.Register(() => new CounterView(), "page");
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var stack = await panels.OpenAsync<StackContainerNode>();
+        var native = Assert.IsType<MemoryElement>(stack.Element);
+        var page = await stack.PushAsync<CounterView>();
+        var hideGate = new Gate();
+        stack.Transition = hideGate;
+        var writer = new TaskCompletionSource<bool>();
+        CancellationToken stop = default;
+        page.Transition = Transitions.Async(context =>
+        {
+            stop = context.CancellationToken;
+            return writer.Task;
+        });
+        var pop = stack.PopAsync(playAnimation: true);
+        var hide = panels.HideAsync(stack);
+        try
+        {
+            Assert.True(stop.IsCancellationRequested);
+            Assert.False(hide.IsCompleted || pop.IsCompleted || hideGate.Started.Task.IsCompleted);
+            Assert.False(stack.IsInteractive || native.Interactive);
+            writer.SetResult(true);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pop);
+            await hideGate.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Same(page, stack.Current);
+            Assert.False(hide.IsCompleted || stack.IsInteractive || native.Interactive);
+        }
+        finally
+        {
+            writer.TrySetResult(true);
+            hideGate.Finish.SetResult(true);
+        }
+        await hide;
+        Assert.False(stack.IsVisible || stack.IsInteractive || native.Interactive);
+        await panels.ShowAsync(stack, playAnimation: false);
+        Assert.Same(page, Assert.Single(stack.History));
+        Assert.True(page.IsInteractive && stack.IsInteractive && native.Interactive);
+        Assert.All(((TestHost)ui.Host).Errors, error => Assert.IsAssignableFrom<OperationCanceledException>(error));
+    }
+
     [Fact] public async Task CompletionContinuationStartsNextOperationAndLocksInputImmediately()
     {
         await using var ui = Create(); var enter = new Gate(); var exit = new Gate();
@@ -96,6 +244,7 @@ public sealed class OperationQueueTests
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => a));
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => b));
         Assert.True(node.IsActive);
+        Assert.True(node.IsInteractive);
         node.ExitPreparation = null;
         await panels.CloseAsync(node);
     }
@@ -109,7 +258,7 @@ public sealed class OperationQueueTests
         var oldHide = panels.HideAsync(node); var duplicateClose = panels.CloseAsync(node);
         gate.Finish.SetResult(true); await close; Assert.Same(node, await reopen);
         await Assert.ThrowsAsync<InvalidOperationException>(() => oldHide); await duplicateClose;
-        Assert.True(node.IsActive); Assert.True(panels.TryGet<CounterView>(out _));
+        Assert.True(node.IsActive); Assert.True(node.IsInteractive); Assert.True(panels.TryGet<CounterView>(out _));
     }
 
     [Fact] public async Task TargetStateOperationsAndEmptyPopAreIdempotent()

@@ -199,6 +199,390 @@ public sealed class ModalKernelTests
         return call.GetResult().View;
     }
 
+    private async Task<(PanelContainerNode Panels, WindowRef<Settings> Shop)> AttachShopDialogs(UIContext ui)
+    {
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var open = panels.OpenAsync(settings);
+        host.Tick();
+        var shop = open.GetResult();
+        modal.ConfigureBackdrop(masks);
+        await modal.AttachAsync(shop.View, "ShopDialogs");
+        return (panels, shop);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HiddenPanelRejectsNewModalsBeforeLoading(bool questionDialog)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        var hide = panels.HideAsync(shop);
+        host.Tick();
+        hide.GetResult();
+        Assert.False(modal.IsActive);
+
+        UIOperation rejected = questionDialog ? modal.ShowDialogAsync(question, "Leave?") : modal.OpenAsync(settings);
+        Assert.Null(ui.PendingModal);
+        host.Tick();
+        Assert.True(rejected.IsCompleted);
+        var failure = Assert.Throws<InvalidOperationException>(rejected.GetResult);
+        Assert.Same(failure, Assert.Single(host.Errors));
+        Assert.Single(loader.Loaded);
+        Assert.Empty(masks.Made);
+        Assert.Null(modal.Current);
+        Assert.Null(ui.InputOwner);
+
+        var show = panels.ShowAsync(shop);
+        host.Tick();
+        show.GetResult();
+        var answer = modal.ShowDialogAsync(question, "Leave?");
+        host.Tick();
+        Assert.Same(Current, ui.InputOwner);
+        Current.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
+    }
+
+    [Fact]
+    public async Task HiddenPanelAllowsDialogCancellationButRejectsQueuedOpening()
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        using var cancel = new CancellationTokenSource();
+        var active = modal.ShowDialogAsync(question, "First", cancel.Token);
+        host.Tick();
+        var next = modal.EnqueueDialogAsync(question, "Second");
+        var hide = panels.HideAsync(shop);
+        host.Tick();
+        hide.GetResult();
+        cancel.Cancel();
+        host.Tick();
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => active.GetResult());
+        Assert.True(next.IsCompleted);
+        Assert.Throws<InvalidOperationException>(() => next.GetResult());
+        Assert.Equal(2, loader.Loaded.Count);
+        Assert.Single(masks.Made);
+        Assert.Null(modal.Current);
+        Assert.Null(ui.InputOwner);
+    }
+
+    private async Task<(ModalContainerNode System, Question Reconnect, UIOperation<bool> Result, MemoryFocus Focus)>
+        ShowReconnect(UIContext ui, PanelContainerNode panels, WindowRef<Settings> shop, bool showShop)
+    {
+        var hide = panels.HideAsync(shop);
+        host.Tick();
+        hide.GetResult();
+        Assert.Null(ui.InputOwner);
+        var system = new ModalContainerNode();
+        system.ConfigureBackdrop(masks);
+        await system.AttachAsync(ui.Root, "SystemDialogs");
+        var result = system.ShowDialogAsync(question, "Reconnect?");
+        host.Tick();
+        var reconnect = Assert.IsType<Question>(system.Current);
+        host.FocusHost = loader;
+        var focus = new MemoryFocus(reconnect.Element!);
+        Assert.True(host.TryFocus(reconnect.Element, focus));
+        if (showShop)
+        {
+            var show = panels.ShowAsync(shop);
+            host.Tick();
+            show.GetResult();
+        }
+        AssertReconnectOwnsInput(ui, reconnect, focus);
+        return (system, reconnect, result, focus);
+    }
+
+    private void AssertReconnectOwnsInput(UIContext ui, Question reconnect, MemoryFocus focus)
+    {
+        Assert.Same(reconnect, ui.InputOwner);
+        Assert.Same(focus, host.CaptureFocus());
+        Assert.True(reconnect.IsInteractive);
+        Assert.True(Assert.IsType<MemoryElement>(reconnect.Element).Interactive);
+        Assert.True(masks.Made[^1].Interactive);
+        Assert.Equal(1, reconnect.Activations);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData("cancel", false)]
+    [InlineData("cancel", true)]
+    [InlineData("close", false)]
+    [InlineData("close", true)]
+    [InlineData("dispose", false)]
+    [InlineData("dispose", true)]
+    public async Task RetainedQuestionCanEndWhileReconnectOwnsInput(string action, bool showShop)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        var lower = action == "cancel" ? null : Open();
+        using var token = new CancellationTokenSource();
+        var answer = modal.ShowDialogAsync(question, "Buy?", token.Token);
+        host.Tick();
+        var confirm = Current;
+        var (system, reconnect, result, focus) = await ShowReconnect(ui, panels, shop, showShop);
+        var exits = 0;
+        var close = action == "close" ? modal.CloseAsync(confirm.Self, transition: Transitions.Async(_ =>
+        {
+            exits++;
+            return Task.CompletedTask;
+        })) : null;
+        if (action == "cancel") token.Cancel();
+        if (action == "dispose") await confirm.DisposeAsync();
+        host.Tick();
+        host.Tick();
+        close?.GetResult();
+        Assert.Equal(action == "close" && showShop ? 1 : 0, exits);
+        Assert.Throws<OperationCanceledException>(() => answer.GetResult());
+        Assert.Same(lower, modal.Current);
+        Assert.Equal(1, confirm.Closes);
+        Assert.Equal(1, confirm.Activations);
+        Assert.Equal(1, Assert.IsType<MemoryElement>(confirm.Element).Disposals);
+        if (lower != null)
+        {
+            Assert.False(lower.IsInteractive);
+            Assert.Equal(1, lower.Activations);
+        }
+        AssertReconnectOwnsInput(ui, reconnect, focus);
+        Assert.False(result.IsCompleted);
+        Assert.True(system.RequestDismiss(DismissSource.Escape));
+        host.Tick();
+        Assert.False(result.GetResult());
+        Assert.Same(showShop ? lower : null, ui.InputOwner);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetainedCoveredQuestionExpiresWithoutReactivatingItsCover(bool showShop)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        using var token = new CancellationTokenSource();
+        var answer = modal.ShowDialogAsync(question, "Buy?", token.Token);
+        host.Tick();
+        var confirm = Current;
+        var cover = Open();
+        var mask = Assert.Single(masks.Made);
+        var (_, reconnect, _, focus) = await ShowReconnect(ui, panels, shop, showShop);
+        token.Cancel();
+        host.Tick();
+        host.Tick();
+        Assert.Throws<OperationCanceledException>(() => answer.GetResult());
+        Assert.Equal(1, confirm.Closes);
+        Assert.Equal(1, confirm.Activations);
+        Assert.Same(cover, modal.Current);
+        Assert.Equal(1, cover.Activations);
+        Assert.False(cover.IsInteractive);
+        Assert.Same(mask, modal.CurrentBackdrop);
+        Assert.False(mask.Interactive);
+        Assert.Equal(0, mask.Disposals);
+        AssertReconnectOwnsInput(ui, reconnect, focus);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyTheInputOwnerConsumesEscapeAndBackdrop(bool showShop)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        var answer = modal.ShowDialogAsync(question, "Buy?");
+        host.Tick();
+        var confirm = Current;
+        var shopMask = Assert.Single(masks.Made);
+        var (system, reconnect, result, focus) = await ShowReconnect(ui, panels, shop, showShop);
+        await shopMask.Dismiss();
+        Assert.False(modal.RequestDismiss(DismissSource.Escape));
+        Assert.Equal(0, confirm.Dismissals);
+        Assert.False(answer.IsCompleted);
+        await masks.Made[^1].Dismiss();
+        Assert.Equal(1, reconnect.Dismissals);
+        AssertReconnectOwnsInput(ui, reconnect, focus);
+        Assert.True(system.RequestDismiss(DismissSource.Escape));
+        host.Tick();
+        Assert.False(result.GetResult());
+        Assert.Equal(2, reconnect.Dismissals);
+        if (!showShop)
+        {
+            Assert.Null(ui.InputOwner);
+            var show = panels.ShowAsync(shop);
+            host.Tick();
+            show.GetResult();
+        }
+        Assert.Same(confirm, ui.InputOwner);
+        Assert.True(shopMask.Interactive);
+        confirm.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RetainedAndOwningDialogsCanCloseInTheSameFrame(bool ownerFirst, bool hasLower)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var (panels, shop) = await AttachShopDialogs(ui);
+        var lower = hasLower ? Open() : null;
+        var answer = modal.ShowDialogAsync(question, "Buy?");
+        host.Tick();
+        var confirm = Current;
+        var (system, reconnect, result, _) = await ShowReconnect(ui, panels, shop, showShop: true);
+        var closeOwner = ownerFirst ? system.CloseAsync(reconnect.Self) : null;
+        var closeShop = modal.CloseAsync(confirm.Self);
+        closeOwner ??= system.CloseAsync(reconnect.Self);
+        host.Tick();
+        closeShop.GetResult();
+        closeOwner.GetResult();
+        Assert.Throws<OperationCanceledException>(() => answer.GetResult());
+        Assert.Throws<OperationCanceledException>(() => result.GetResult());
+        Assert.Same(lower, ui.InputOwner);
+        Assert.Null(system.Current);
+        Assert.Same(lower, modal.Current);
+        Assert.True(lower?.IsInteractive ?? shop.View.IsInteractive);
+        Assert.Equal(1, confirm.Activations);
+        Assert.Equal(1, confirm.Closes);
+        Assert.Equal(1, reconnect.Closes);
+        Assert.Equal(1, masks.Made[1].Disposals);
+        Assert.Equal(hasLower ? 0 : 1, masks.Made[0].Disposals);
+        Assert.Equal(hasLower, masks.Made[0].Interactive);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HidingTypedPanelReleasesNestedDialogInput(bool anotherDialog)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var window = new Window<Settings>("Window", windowMode: WindowInstanceMode.Multiple);
+        var open = panels.OpenAsync(window);
+        var other = panels.OpenAsync(window);
+        host.Tick();
+        var shop = open.GetResult();
+        var lobby = other.GetResult().View;
+        modal.ConfigureBackdrop(masks);
+        await modal.AttachAsync(shop.View, "ShopDialogs", new MemoryElement());
+        var answer = modal.ShowDialogAsync(question, "Leave?");
+        host.Tick();
+        var confirm = Current;
+        Assert.Same(confirm, ui.InputOwner);
+        Assert.True(confirm.IsInteractive);
+        Assert.False(lobby.IsInteractive);
+
+        var hide = panels.HideAsync(shop);
+        host.Tick();
+        hide.GetResult();
+        host.Tick();
+        Assert.False(shop.View.IsVisible);
+        Assert.False(confirm.IsVisible);
+        Assert.False(confirm.IsInteractive);
+        Assert.Same(confirm, modal.Current);
+        Assert.False(answer.IsCompleted);
+        lobby.Other.Click();
+        var mask = Assert.Single(masks.Made);
+        var nativeLobby = Assert.IsType<MemoryElement>(lobby.Element);
+        Assert.Null(ui.InputOwner);
+        Assert.True(lobby.IsInteractive);
+        Assert.True(nativeLobby.Interactive);
+        Assert.Equal(1, lobby.Inspected);
+        Assert.False(mask.Interactive);
+
+        if (anotherDialog)
+        {
+            var otherDialogs = new ModalContainerNode();
+            otherDialogs.DisableBackdrop();
+            await otherDialogs.AttachAsync(ui.Root, "SystemDialogs");
+            var otherOpen = otherDialogs.OpenAsync(settings);
+            host.Tick();
+            var system = otherOpen.GetResult();
+            var show = panels.ShowAsync(shop);
+            host.Tick();
+            show.GetResult();
+            Assert.Same(system.View, ui.InputOwner);
+            Assert.False(confirm.IsInteractive);
+            Assert.False(mask.Interactive);
+            var close = otherDialogs.CloseAsync(system);
+            host.Tick();
+            close.GetResult();
+        }
+        else
+        {
+            var display = Assert.IsType<MemoryElement>(confirm.Element);
+            var failure = display.EnableFailure = new IOException("restore confirmation");
+            var failed = panels.ShowAsync(shop);
+            host.Tick();
+            Assert.Same(failure, Assert.Throws<IOException>(failed.GetResult));
+            Assert.Null(ui.InputOwner);
+            Assert.False(shop.View.IsVisible);
+            Assert.False(mask.Interactive);
+            Assert.True(nativeLobby.Interactive);
+            Assert.Same(failure, Assert.Single(host.Errors));
+            display.EnableFailure = null;
+            var retry = panels.ShowAsync(shop);
+            host.Tick();
+            retry.GetResult();
+        }
+        Assert.Same(confirm, ui.InputOwner);
+        Assert.True(confirm.IsInteractive);
+        Assert.True(mask.Interactive);
+        Assert.False(lobby.IsInteractive);
+        confirm.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
+        Assert.Equal(anotherDialog ? 0 : 1, host.Errors.Count);
+    }
+
+    [Fact]
+    public async Task NestedDialogRoutesThroughPanelButRejectsPanelClicks()
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var window = new Window<Settings>("Settings", windowMode: WindowInstanceMode.Multiple);
+        var open = panels.OpenAsync(window);
+        var other = panels.OpenAsync(window);
+        host.Tick();
+        var panel = open.GetResult().View;
+        var sibling = other.GetResult().View;
+        modal.ConfigureBackdrop(masks);
+        await modal.AttachAsync(panel, "Dialogs", new MemoryElement());
+        var answer = modal.ShowDialogAsync(question, "Leave?");
+        Assert.False(panel.IsInteractive);
+        host.Tick();
+
+        Assert.Same(Current, ui.InputOwner);
+        Assert.True(panel.IsActive);
+        Assert.False(panel.IsInteractive);
+        Assert.False(modal.IsInteractive);
+        Assert.True(Assert.IsType<MemoryElement>(panel.Element).Interactive);
+        Assert.True(Current.IsInteractive);
+        panel.Other.Click();
+        sibling.Other.Click();
+        Assert.Equal(0, panel.Inspected);
+        Assert.Equal(0, sibling.Inspected);
+        var mask = Assert.Single(masks.Made);
+        Assert.True(mask.Interactive);
+        await mask.Dismiss();
+        Assert.Equal(1, Current.Dismissals);
+        Current.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
+        panel.Other.Click();
+        sibling.Other.Click();
+        Assert.Equal(1, panel.Inspected);
+        Assert.Equal(1, sibling.Inspected);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

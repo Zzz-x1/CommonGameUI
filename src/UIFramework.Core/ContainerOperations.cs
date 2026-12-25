@@ -7,6 +7,8 @@ internal class PresentationSession(ContainerNode container, UINode node)
     internal readonly Guid ContainerId = container.Id;
     internal readonly UINode Node = node;
     internal bool Ended;
+    internal int PendingExits;
+    internal object? ExitFocus;
     internal Task? EndTask, CloseTask;
     private readonly TaskCompletionSource<Task> _closed = new();
 

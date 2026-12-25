@@ -357,7 +357,7 @@ internal sealed partial class BindingScope
 
     internal IListRow? ListRow { get; set; }
     internal bool AcceptsInput => !Previewing && !Hidden &&
-        (ListRow == null || ListRow.CanInteract) && Node.Context.AllowsControlInput(Node);
+        (ListRow == null || ListRow.CanInteract) && Node.IsInteractive;
 
     internal IDisposable Connect(BindingMember[] sources, BindingUpdateTiming timing, Action<TypedConnection> apply,
         ICommandTarget? command = null, IListBinding? list = null)

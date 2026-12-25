@@ -274,7 +274,12 @@ public class RuntimeTests
     private static UIContext Context(MvvmRuntime runtime, Config? config = null, Assets? assets = null)
     { var ui = new UIContext(new Host(), new Loader(), new Log()); ui.ConfigureMvvm(runtime, _ => config, assets); return ui; }
     private static ViewModelSource Source(string name, ViewModelCreation mode, object? template = null) => new() { Name = name, Type = typeof(OwnedVm), Creation = mode, Template = template };
-    private static async Task<UINode> Node(UIContext ui, string name) { var node = new UINode(); await node.AttachAsync(ui.Root, name); return node; }
+    private static async Task<UINode> Node(UIContext ui, string name)
+    {
+        var node = new UINode();
+        await node.AttachAsync(ui.Root, name, initiallyVisible: true);
+        return node;
+    }
 
     [Fact] public async Task CommandMayCloseItsCachedWindowWithoutDisposingTheModel()
     {
@@ -561,7 +566,7 @@ public class RuntimeTests
         return UiPump.Run(async () =>
         {
             var runtime = new MvvmRuntime(new Log()); var ui = Context(runtime);
-            var parent = await Node(ui, "Parent"); var node = new UINode(); await node.AttachAsync(parent, "Window");
+            var parent = await Node(ui, "Parent"); var node = new UINode(); await node.AttachAsync(parent, "Window", initiallyVisible: true);
             var vm = node.CreateViewModel<ClosingVm>("Dialog");
             var closed = new TaskCompletionSource(); var finish = new TaskCompletionSource();
             vm.Action = async token =>
@@ -600,11 +605,14 @@ public class RuntimeTests
             var panels = new PanelContainerNode(); await panels.AttachAsync(ui.Root, "Windows");
             var blocker = await panels.OpenAsync<UINode>(); var node = await panels.OpenAsync<UINode>();
             var gate = new QueuedCloseGate(); blocker.Transition = gate;
-            var blocking = panels.HideAsync(blocker); var vm = node.CreateViewModel<ClosingVm>("Dialog");
+            var blocking = panels.HideAsync(blocker);
+            var duringHide = (blocker.IsInteractive, node.IsInteractive);
+            var vm = node.CreateViewModel<ClosingVm>("Dialog");
             vm.Action = async token => { await panels.CloseAsync(node); Assert.False(token.IsCancellationRequested); Assert.Equal(0, vm.Disposals); };
             var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
             Assert.Equal(NodeState.Ready, node.State); gate.Finish.SetResult(); await blocking;
             await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal((false, true), duringHide);
             Assert.Equal(NodeState.Disposed, node.State); Assert.Equal(1, vm.Disposals);
         });
     }
@@ -687,7 +695,7 @@ public class RuntimeTests
             ui.ConfigureMvvm(runtime);
             var parent = await Node(ui, "Parent");
             var child = new UINode();
-            await child.AttachAsync(parent, "Child");
+            await child.AttachAsync(parent, "Child", initiallyVisible: true);
             var parentVm = parent.CreateViewModel<ClosingVm>("Dialog");
             var childVm = child.CreateViewModel<ClosingVm>("Dialog");
             var parentCancelled = new TaskCompletionSource();

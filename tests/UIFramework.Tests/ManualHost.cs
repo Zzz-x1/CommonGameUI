@@ -7,6 +7,7 @@ internal sealed class ManualHost : IUIHost, IUIFrameHost, IUILog
 
     internal readonly List<Exception> Errors = new();
     internal Action? Reported;
+    internal IUIHost? FocusHost { get; set; }
 
     public void Exception(Exception error, string context)
     {
@@ -66,20 +67,21 @@ internal sealed class ManualHost : IUIHost, IUIFrameHost, IUILog
 
     public object? CaptureFocus()
     {
-        return null;
+        return FocusHost?.CaptureFocus();
     }
 
     public bool ContainsFocus(IUIElement scope, object target)
     {
-        return false;
+        return FocusHost?.ContainsFocus(scope, target) == true;
     }
 
     public bool TryFocus(IUIElement? scope, object? target)
     {
-        return false;
+        return FocusHost?.TryFocus(scope, target) == true;
     }
 
     public void ClearFocus()
     {
+        FocusHost?.ClearFocus();
     }
 }

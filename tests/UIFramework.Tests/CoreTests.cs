@@ -9,11 +9,13 @@ public class MemoryElement : IUIElement
     public int Disposals;
     public Exception? DisposeFailure;
     public Exception? EnableFailure, RestoreOrderFailure;
+    public Action? Disabled;
     public void SetVisible(bool value) => Visible = value;
     public void SetInteractive(bool value)
     {
         if (value && EnableFailure != null) throw EnableFailure;
         Interactive = value;
+        if (!value) Disabled?.Invoke();
     }
     public int Raises;
     public void BringToFront()
@@ -331,11 +333,11 @@ public class CoreTests
     [Fact] public async Task InteractionRestoreFailureCannotReplaceOriginalLoadException()
     {
         var (ui, host) = Create(); ui.Register<CounterView>(() => new CounterView(), "page");
-        var element = new MemoryElement(); var panels = new PanelContainerNode();
-        await panels.AttachAsync(ui.Root, "Panels", element);
+        var element = new MemoryElement(); var stack = new StackContainerNode();
+        await stack.AttachAsync(ui.Root, "Stack", element);
         var primary = new IOException("load"); var secondary = new InvalidOperationException("restore input");
         host.LoadFailure = primary; element.EnableFailure = secondary;
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
+        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => stack.PushAsync<CounterView>()));
         Assert.Contains(secondary, UIFailure.GetSecondaryExceptions(primary));
         element.EnableFailure = null; await ui.DisposeAsync();
     }

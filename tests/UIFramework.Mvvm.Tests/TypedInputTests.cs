@@ -42,7 +42,7 @@ public sealed class TypedInputTests : IUIResourceLoader
         var host = new ManualHost();
         await using var ui = new UIContext(host, this, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var picker = new Picker();
         var selected = new BindingSource<PlayerVm>();
         var binding = page.GetBinder().TwoWay(picker, selected.AsSource().Selected.Amount.WhenNull(0),
@@ -85,7 +85,7 @@ public sealed class TypedInputTests : IUIResourceLoader
         var host = new ManualHost();
         await using var ui = new UIContext(host, this, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Range");
+        await page.AttachAsync(ui.Root, "Range", initiallyVisible: true);
         var bind = page.GetBinder();
         var lower = new PlayerVm { Gold = 1 };
         var upper = new PlayerVm { Gold = 8 };
@@ -117,7 +117,7 @@ public sealed class TypedInputTests : IUIResourceLoader
         var host = new ManualHost();
         await using var ui = new UIContext(host, this, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var picker = new Picker();
         var old = new PlayerVm();
         var selected = new BindingSource<PlayerVm> { Value = old };
@@ -148,7 +148,7 @@ public sealed class TypedInputTests : IUIResourceLoader
         var host = new ManualHost();
         await using var ui = new UIContext(host, this, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var picker = new Picker();
         var vm = new PlayerVm();
         var writes = new List<int>();
@@ -193,8 +193,10 @@ public sealed class TypedInputTests : IUIResourceLoader
         Assert.Equal(2, picker.Displays.Count);
     }
 
-    [Fact]
-    public async Task TwoWayEditsFollowPublishedArgumentsWhileReplacementPrepares()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArgumentEditsWaitForCommitOrRollback(bool rollback)
     {
         var host = new ManualHost();
         await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
@@ -213,17 +215,22 @@ public sealed class TypedInputTests : IUIResourceLoader
         var update = panel.OpenAsync(offer, new OfferArgs(next, old, 2));
         host.Tick();
         Assert.Same(next, view.Parameters.Player);
+        Assert.False(view.IsInteractive);
         picker.Edit!(4);
-        Assert.Equal(4, old.Gold);
+        Assert.Equal(3, old.Gold);
         Assert.Equal(7, next.Gold);
-        gate.SetResult(1);
+        Assert.Equal(3, Assert.Single(picker.Displays));
+        if (rollback) gate.SetException(new IOException());
+        else gate.SetResult(1);
         host.Tick();
-        update.GetResult();
+        if (rollback) Assert.Throws<IOException>(() => update.GetResult());
+        else update.GetResult();
+        Assert.Same(rollback ? old : next, view.Parameters.Player);
+        Assert.True(view.IsInteractive);
         ui.GetMvvm().FlushBindings();
         picker.Edit!(8);
-        Assert.Equal(4, old.Gold);
-        Assert.Equal(8, next.Gold);
-        Assert.Equal(new[] { 3, 4, 7, 8 }, picker.Displays);
+        Assert.Equal(rollback ? (8, 7) : (3, 8), (old.Gold, next.Gold));
+        Assert.Equal(rollback ? new[] { 3, 8 } : new[] { 3, 7, 8 }, picker.Displays);
     }
 
     [Fact]
@@ -268,7 +275,7 @@ public sealed class TypedInputTests : IUIResourceLoader
         var host = new ManualHost();
         await using var ui = new UIContext(host, this, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var vm = new QuoteVm();
         var source = vm.AsSource().Price;
         var picker = new Picker();
@@ -288,7 +295,7 @@ public sealed class TypedInputTests : IUIResourceLoader
         var host = new ManualHost();
         await using var ui = new UIContext(host, this, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var picker = new Picker();
         var vm = new IndexedNotificationTests.BaseVm { Fault = new IOException("setter") };
         var value = vm.AsSource().Value;
@@ -307,7 +314,7 @@ public sealed class TypedInputTests : IUIResourceLoader
         var host = new ManualHost();
         await using var ui = new UIContext(host, this, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var picker = new Picker();
         picker.Displays.Capacity = 512;
         var vm = new PlayerVm();

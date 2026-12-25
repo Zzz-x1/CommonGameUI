@@ -457,14 +457,16 @@ public sealed class TypedSourceTests
         Assert.Single(page.Fixed);
     }
 
-    [Fact]
-    public async Task ArgumentCommandSwitchesOwnerOnlyWhenReplacementCommits()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArgumentCommandWaitsForCommitOrRollback(bool rollback)
     {
         var host = new UIFramework.Tests.ManualHost();
         await using var ui = new UIContext(host, new Loader(), host);
         var panel = new PanelContainerNode();
         await panel.AttachAsync(ui.Root, "Shop");
-        var offer = new Window<OfferView, OfferArgs>("Offer");
+        var offer = new Window<OfferView, OfferArgs>("Offer", cacheMode: NodeCacheMode.KeepAlive);
         var old = new PlayerVm { Gold = 300 };
         var next = new PlayerVm { Gold = 500 };
         var open = panel.OpenAsync(offer, new OfferArgs(old, next, 1));
@@ -477,17 +479,21 @@ public sealed class TypedSourceTests
         var replace = panel.OpenAsync(offer, new OfferArgs(next, old, 2));
         host.Tick();
         Assert.Same(next, view.Parameters.Player);
+        Assert.False(view.IsInteractive);
         button.Click!();
         await ui.WhenMvvmIdleAsync();
-        Assert.Equal(200, old.Gold);
+        Assert.Equal(300, old.Gold);
         Assert.Equal(500, next.Gold);
-        gate.SetResult(1);
+        if (rollback) gate.SetException(new IOException());
+        else gate.SetResult(1);
         host.Tick();
-        replace.GetResult();
+        if (rollback) Assert.Throws<IOException>(() => replace.GetResult());
+        else replace.GetResult();
+        Assert.Same(rollback ? old : next, view.Parameters.Player);
+        Assert.True(view.IsInteractive);
         button.Click!();
         await ui.WhenMvvmIdleAsync();
-        Assert.Equal(200, old.Gold);
-        Assert.Equal(400, next.Gold);
+        Assert.Equal(rollback ? (200, 500) : (300, 400), (old.Gold, next.Gold));
     }
 
     [Fact]
@@ -563,7 +569,7 @@ public sealed class TypedSourceTests
         await using var ui = new UIContext(host, new Loader(), host);
         ui.ConfigureMvvm(runtime);
         var node = new UINode();
-        await node.AttachAsync(ui.Root, "Offer");
+        await node.AttachAsync(ui.Root, "Offer", initiallyVisible: true);
         var a = new PlayerVm { Gold = 100 };
         var b = new PlayerVm { Gold = 200 };
         var selected = new BindingSource<PlayerVm> { Value = a };

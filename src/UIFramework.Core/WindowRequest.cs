@@ -15,7 +15,6 @@ internal sealed partial class WindowRequest
     internal IUITransition? Transition;
     private readonly WindowChannel? _channel;
     private readonly bool _withArgs;
-    internal bool ReplacingArguments => _withArgs && !NewOpening;
     private List<WindowRef>? _removed;
     internal IReadOnlyList<WindowRef>? Removed => _removed;
     internal bool MayRemove => _removed != null || Owner is ModalContainerNode;
@@ -448,6 +447,13 @@ internal sealed partial class WindowRequest
         catch (Exception error) { Context.Report(error, "Cancel window preparation"); }
     }
 
+    internal void RollbackArguments()
+    {
+        if (!_configured) return;
+        View!.FinishArgs(false);
+        _configured = false;
+    }
+
     internal ValueTask Cleanup(bool published)
     {
         _ended = true;
@@ -455,7 +461,7 @@ internal sealed partial class WindowRequest
         _wake = default;
         _apply = null;
         if (!published) FinishPresentation(false);
-        if (!published && _configured) View!.FinishArgs(false);
+        if (!published) RollbackArguments();
         if (!published && NewOpening) View!.End(false);
         if (!published && NewOpening) Opening!.Detach();
         if (_preparation != null)

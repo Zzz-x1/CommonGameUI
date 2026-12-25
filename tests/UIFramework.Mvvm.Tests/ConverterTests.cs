@@ -84,7 +84,7 @@ public sealed class ConverterTests
     [Fact] public async Task TwoWayUsesSeparatelyConfiguredReverseConverter()
     {
         await using var ui = new UIContext(new Host(), new Loader());
-        var node = new UINode(); await node.AttachAsync(ui.Root, "View");
+        var node = new UINode(); await node.AttachAsync(ui.Root, "View", initiallyVisible: true);
         var vm = new PlayerVm { Gold = 7 }; node.SetViewModel("Player", vm);
         var target = new Target();
         node.Bind("Player.Gold", target, Converters.Configure("FormatNumber", Prefix + "Parse", BindingMode.TwoWay, ConverterInput.ViewModel, "", false, null));

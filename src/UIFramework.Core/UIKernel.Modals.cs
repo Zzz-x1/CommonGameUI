@@ -4,7 +4,8 @@ internal sealed partial class UIKernel
 {
     private readonly List<ModalContainerNode> _promote = new();
     private readonly List<(UINode Node, bool Active)> _activation = new();
-    private Slot? _modal;
+    private readonly List<Slot> _modalChanges = new();
+    private Slot? _inputChange;
     private UINode? _previousOwner, _nextOwner;
     internal bool Delivering { get; private set; }
 
@@ -43,21 +44,21 @@ internal sealed partial class UIKernel
         if (slot.Token.IsCancellationRequested) return;
         try
         {
-            modal.VerifyModal();
-            if (slot.Window!.Action != WindowAction.Open) return;
-            if (modal.Top != null || ui.PendingModal != null) return;
+            var opening = slot.Window!.Action == WindowAction.Open;
+            modal.VerifyModal(opening);
+            if (!opening || modal.Top != null || ui.PendingModal != null) return;
             ui.PendingModal = modal;
-            GateBackground(ui.Root, false);
+            BlockBackground(ui.Root);
         }
         catch (Exception error) { Fail(slot, error); }
     }
 
-    private static void GateBackground(UINode node, bool enable)
+    private static void BlockBackground(UINode node)
     {
         if (!node.CanActivate || !node.InputUnlocked) return;
-        node.Element?.SetInteractive(enable);
+        node.Element?.SetInteractive(false);
         foreach (var child in node.ChildrenCore)
-            GateBackground(child, enable);
+            BlockBackground(child);
     }
 
     private static bool CanEnable(UINode node)
@@ -65,6 +66,36 @@ internal sealed partial class UIKernel
         for (var parent = node; parent != null; parent = parent.Parent)
             if (!parent.InputUnlocked || !parent.CanActivate) return false;
         return true;
+    }
+
+    private Slot? ModalChange(ModalContainerNode modal)
+    {
+        foreach (var slot in _modalChanges)
+            if (slot.Key == modal && slot.Failure == null) return slot;
+        return null;
+    }
+
+    // Resolve retained dialogs against the pending panel visibility without
+    // mutating any node before the batch's native writes have succeeded.
+    internal UINode? ProjectedTop(ModalContainerNode modal)
+    {
+        var change = ModalChange(modal);
+        var top = change != null ? change.Window!.Next : modal.Current?.Node;
+        if (top?.State != NodeState.Ready || change == null && !top.LocallyVisible) return null;
+        for (UINode? node = modal; node != null; node = node.Parent)
+        {
+            var visible = node.LocallyVisible;
+            if (node.Parent is PanelContainerNode)
+            {
+                foreach (var slot in _batch)
+                {
+                    if (slot.Failure != null || slot.Window?.Owner != node.Parent) continue;
+                    if (slot.Current == node || slot.Window.Next == node) visible = slot.Window.Next == node;
+                }
+            }
+            if (!visible) return null;
+        }
+        return top;
     }
 
     private void StageModal(Slot slot, WindowRequest request)
@@ -103,39 +134,48 @@ internal sealed partial class UIKernel
             {
                 if (entry.Backdrop == null) continue;
                 if (modal.BackdropMode == ModalBackdropMode.Shared && (next != null || entry != prior)) continue;
-                if (entry == prior) WriteBackdrop(entry.Backdrop, true, true);
-                WriteBackdrop(entry.Backdrop, false, true);
+                if (entry.Instance == _previousOwner) WriteBackdrop(entry.Backdrop, true, true);
+                if (entry.Instance!.IsVisible) WriteBackdrop(entry.Backdrop, false, true);
             }
         }
         if (prior != next)
         {
-            if (prior?.Backdrop != null && (request.NewOpening || prior.Backdrop == next?.Backdrop))
+            if (prior?.Backdrop != null && prior.Instance == _previousOwner && (request.NewOpening || prior.Backdrop == next?.Backdrop))
                 WriteBackdrop(prior.Backdrop, true, true);
             if (next?.Backdrop is { } backdrop)
             {
                 if (!request.NewOpening) Raise(backdrop);
                 else if (!request.Previewing && backdrop != prior?.Backdrop) WriteBackdrop(backdrop, false, false);
-                WriteBackdrop(backdrop, true, false);
+                if (_nextOwner == next.Instance) WriteBackdrop(backdrop, true, false);
                 if (!request.NewOpening) Raise(next.Instance!.Element!);
             }
         }
-        if (_previousOwner != _nextOwner || ui.PendingModal != null || request.Action != WindowAction.Expire || prior?.Instance?.InputUnlocked == false)
-            StageInput(ui.Root, true, !WaitingForFirst(slot), slot);
     }
 
     // Only a change of modal ownership can affect otherwise untouched branches.
     // Never rewrite a node whose visibility is already part of the batch.
-    private void StageInput(UINode node, bool active, bool enabled, Slot slot)
+    private void StageInput(UINode node, bool active, bool enabled, bool ancestorEnabled = false)
     {
-        if (!node.CommittedVisible) return;
+        if (!node.LocallyVisible) return;
         foreach (var change in _changes)
             if (change.Old == node || change.Next == node) return;
-        active &= node.CanActivate && UIContext.AllowsInput(node, _nextOwner);
-        enabled &= active && (node == _nextOwner ? node.ButtonLocks == 0 && !slot.ProtectNext : node.InputUnlocked);
+        active &= node.LocallyActive && UIContext.AllowsInput(node, _nextOwner);
+        var changeSlot = node.Parent is ModalContainerNode parent ? ModalChange(parent) : null;
+        enabled &= active && (node == changeSlot?.Window?.Next ? node.ButtonLocks == 0 && !changeSlot.ProtectNext : node.InputUnlocked);
+        if (node is ModalContainerNode retained && retained.CurrentBackdrop is { } mask &&
+            (ModalChange(retained) is not { } update || update.Window!.Next == retained.Current?.Node))
+        {
+            var owned = retained == _previousOwner?.Parent;
+            if (owned != (retained == _nextOwner?.Parent)) WriteBackdrop(mask, true, owned);
+        }
         if (node.PublishedActive != active) _activation.Add((node, active));
-        WriteValue(node, true, node.IsInteractive, enabled);
+        // Enabling a native parent may also enable a locked child (Godot).
+        var previous = node.CanRouteInput;
+        if (ancestorEnabled && !previous && !enabled) node.Element?.SetInteractive(false);
+        else WriteValue(node, true, previous, enabled);
+        if (node.Element != null) ancestorEnabled = enabled && (ancestorEnabled || !previous);
         foreach (var child in node.ChildrenCore)
-            StageInput(child, active, enabled, slot);
+            StageInput(child, active, enabled, ancestorEnabled);
     }
 
     private bool WaitingForFirst(Slot slot)
@@ -146,14 +186,11 @@ internal sealed partial class UIKernel
     private void PublishModal(Slot slot)
     {
         var modal = (ModalContainerNode)slot.Key;
-        ui.PendingModal = WaitingForFirst(slot) ? modal : null;
-        if (_previousOwner == null && _nextOwner != null) ui.TrackModal(modal, true);
-        if (_previousOwner != null && _nextOwner == null) ui.TrackModal(modal, false);
-        ui.InputOwnerNode = _nextOwner;
-        _previousOwner?.ProtectInput(false);
-        _nextOwner?.ProtectInput(slot.ProtectNext);
-        foreach (var change in _activation)
-            change.Node.PublishedActive = change.Active;
+        if (slot == _inputChange) ui.PendingModal = WaitingForFirst(slot) ? modal : null;
+        if (slot.Window!.NewOpening && modal.Openings.Count == 1) ui.TrackModal(modal, true);
+        if (modal.Top == null) ui.TrackModal(modal, false);
+        if (_previousOwner?.Parent == modal) _previousOwner.ProtectInput(false);
+        slot.Window.Next?.ProtectInput(slot.ProtectNext);
         if (slot.Window!.Dialog != null) Watch(slot.Window.Dialog);
     }
 

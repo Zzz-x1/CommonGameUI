@@ -76,6 +76,89 @@ public class ModalOwnershipTests
         Assert.True(lower.IsInteractive);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RetainedRegisteredDialogEndsWithoutDisturbingReconnect(bool cancel, bool covered)
+    {
+        await using var ui = Create(out var host);
+        ui.Register(() => new BoolDialog(), "Confirm");
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<Window>();
+        var modals = await Attach<ModalContainerNode>(shop);
+        using var token = new CancellationTokenSource();
+        var answer = modals.ShowDialogAsync<BoolDialog, bool>(cancellationToken: token.Token);
+        var confirm = Assert.IsType<BoolDialog>(modals.Current);
+        var cover = covered ? await modals.OpenAsync<Window>() : null;
+        await panels.HideAsync(shop);
+        var system = await Attach<ModalContainerNode>(ui.Root);
+        var reconnect = await system.OpenAsync<Window>();
+        var focus = host.Focus = new MemoryFocus(reconnect.Element!);
+
+        if (cancel) token.Cancel();
+        else await modals.CloseAsync(confirm);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => answer);
+        Assert.Equal(NodeState.Disposed, confirm.State);
+        Assert.Same(cover, modals.Current);
+        if (cover != null)
+        {
+            Assert.False(cover.IsInteractive);
+            await modals.CloseAsync(cover);
+        }
+        Assert.Null(modals.Current);
+        Assert.Same(reconnect, ui.InputOwner);
+        Assert.True(reconnect.IsInteractive);
+        Assert.Same(focus, host.Focus);
+        Assert.Empty(host.Errors);
+    }
+
+    [Fact]
+    public async Task ExplicitCloseStillRequiresTheTopRegisteredModal()
+    {
+        await using var ui = Create(out _);
+        var modals = await Attach<ModalContainerNode>(ui.Root);
+        var lower = await modals.OpenAsync<Window>();
+        var top = await modals.OpenAsync<Window>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => modals.CloseAsync(lower));
+        Assert.Same(top, ui.InputOwner);
+        await modals.CloseAsync(top);
+        Assert.Same(lower, modals.Current);
+    }
+
+    [Fact]
+    public async Task RetainedRegisteredBackdropCannotDismissOrBlockReconnect()
+    {
+        await using var ui = Create(out var host);
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<Window>();
+        var modals = await Attach<ModalContainerNode>(shop);
+        var confirm = await modals.OpenAsync<Window>();
+        confirm.DismissRequested = _ => throw new InvalidOperationException("Wrong owner.");
+        await panels.HideAsync(shop);
+        var system = await Attach<ModalContainerNode>(ui.Root);
+        var reconnect = await system.OpenAsync<Window>();
+        await panels.ShowAsync(shop);
+        Assert.False(await modals.RequestDismissAsync());
+        var gate = new TaskCompletionSource<bool>();
+        confirm.Transition = Transitions.Async(_ => gate.Task);
+        var close = modals.CloseAsync(confirm);
+        try
+        {
+            Assert.Same(reconnect, ui.InputOwner);
+            Assert.Same(reconnect.Element, host.Focus);
+            Assert.True(reconnect.IsInteractive);
+            Assert.True(Assert.IsType<MemoryElement>(reconnect.Element).Interactive);
+        }
+        finally
+        {
+            gate.SetResult(true);
+            await close;
+        }
+        Assert.Same(reconnect, ui.InputOwner);
+        Assert.Empty(host.Errors);
+    }
+
     [Fact] public async Task StackCoverAndReturnAndTabHideAndSwitchFollowCommittedVisibility()
     {
         await using var ui = Create(out _);
@@ -86,15 +169,39 @@ public class ModalOwnershipTests
         await tabs.BindAsync("Offers", offers);
         await tabs.BindAsync("History", history);
         var modals = await Attach<ModalContainerNode>(offers);
-        var confirm = await modals.OpenAsync<Window>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => modals.OpenAsync<Window>());
         Assert.Null(ui.InputOwner);
-        await tabs.SwitchAsync("Offers"); Assert.Same(confirm, ui.InputOwner);
+        Assert.Null(modals.Current);
+        await tabs.SwitchAsync("Offers");
+        var confirm = await modals.OpenAsync<Window>();
+        Assert.Same(confirm, ui.InputOwner);
         await tabs.SwitchAsync("History"); Assert.Null(ui.InputOwner); Assert.True(history.IsInteractive);
         await tabs.SwitchAsync("Offers"); Assert.Same(confirm, ui.InputOwner);
         var details = await pages.PushAsync<Window>();
         Assert.Null(ui.InputOwner); Assert.True(details.IsInteractive);
         await pages.PopAsync(playAnimation: true); Assert.Same(confirm, ui.InputOwner);
         await tabs.HideAsync(); Assert.Null(ui.InputOwner);
+    }
+
+    [Fact]
+    public async Task HidingRegisteredPanelOnlyLocksItsOwnSubtreeUntilCancellation()
+    {
+        await using var ui = Create(out _);
+        ui.Register(() => new PausableWindow());
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<PausableWindow>();
+        var lobby = await panels.OpenAsync<Window>();
+        using var cancel = new CancellationTokenSource();
+        var hide = panels.HideAsync(shop, cancellationToken: cancel.Token);
+        await shop.Exiting.Task;
+        var locked = !shop.IsInteractive;
+        var available = lobby.IsInteractive && Assert.IsType<MemoryElement>(lobby.Element).Interactive;
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hide);
+        Assert.True(locked);
+        Assert.True(available);
+        Assert.True(shop.IsInteractive);
+        Assert.True(lobby.IsInteractive);
     }
 
     [Fact] public async Task CancelingParentHideRetainsModalAndFocus()

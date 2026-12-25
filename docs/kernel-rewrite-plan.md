@@ -487,6 +487,17 @@ Unity 和 Godot 的装备对比用例分别核对两张卡的内容与位置。U
 - MVVM 的 `AncestorCancellationReachesItsCommandBeforeWaitingForChildren` 一次遇到 `ObjectDisposedException`，全套重跑及单独复跑 5 次通过。前置版本同一测试复跑 20 次有 2 次遇到 `ArgumentException`。此次未调整命令执行逻辑。
 - Unity 2022.3.62f3 原生 12 项、客户端 47 项通过。资源生成和两次测试日志均确认两个无头参数及空渲染设备。包内 7 个程序集及符号文件与 Release 输出逐字节一致。仅隔离副本适配旧版包依赖、UI 引用与客户端 Weaver。Godot 4.7.2 .NET 无头 Core 场景、客户端 192 项和寿命 19 项通过。未验证 Unity 6、图形效果或导出包。
 
+### 10.6 统一控件输入判定
+
+**场景。** 商店内嵌确认框时，购买按钮必须停用，确认框和遮罩仍能响应。详情换参期间，显示的物品和待交付的参数可能不同，暂停该页的新操作。隐藏一个独立窗口时，其他窗口仍能使用。完整规则见[输入保护](design-decisions.md#输入保护)。
+
+**跨容器验收。** 商店打开确认框后隐藏。没有其他弹窗时，重新显示商店应恢复原确认框的输入与焦点。若根容器已打开重连提示，Esc 和遮罩点击只交给重连提示。分别在商店隐藏和重新显示后取消未作答的确认框，清理后等待方应收到 `OperationCanceledException`，重连提示保留输入与焦点。验证两套接口仍拒绝在未激活或其他容器占用输入时打开新弹窗，已有弹窗的 `CloseAsync`、取消、过期和销毁仍遵守栈顺序和生命周期，且不会激活隐藏的容器。
+
+- [x] **Core。** 公开的 `IsInteractive` 表示节点自己的控件能否响应。内部 `CanRouteInput` 保留通往子页的原生输入通路。隐藏父窗口时保留未作答的弹窗，同时释放输入。重新显示时尊重当前弹窗归属。已覆盖[嵌套弹窗、遮罩和原生恢复失败](../tests/UIFramework.Tests/ModalKernelTests.cs)。
+- [x] **View 与 MVVM。** 普通点击、命令和双向编辑共用 `IsInteractive`。删除 `AllowsControlInput()` 及换参期间的输入例外。保留预览、隐藏和行复用检查。需要接收输入的测试节点显式显示，同时验证[隐藏节点拒绝输入](../tests/UIFramework.Mvvm.Tests/ModalInputTests.cs)。
+- [x] **操作边界。** 换参期间拒绝新命令和编辑。失败或取消时，在[原生输入恢复前还原参数](../tests/UIFramework.Tests/TypedContainerTests.cs)。注册式窗口只保护目标实例，[同级窗口可发起关闭](../tests/UIFramework.Tests/OperationQueueTests.cs)。已有操作、按钮组和弹窗作答按原有时序结束。
+- [x] **交付。** `bec0515` 上独立验证本节改动。Release 通过 Core 423、MVVM 339、生成器 19 项。Godot 4.7.2 .NET 无头 Core 场景、客户端 192 项和寿命 19 项通过。Unity 2022.3.62f3 隔离兼容工程 Play Mode 通过 Core 12 项、客户端 47 项，含对工作线程调用在写入或记录日志前即被拒绝的检查。所有启动均核对 `-batchmode -nographics` 和空渲染设备。包内 Core、MVVM 的 DLL 与 PDB 和 Release 产物逐字节一致。未验证 Unity 6、图形渲染或导出包。
+
 ### 其余阶段 10 工作
 
 **基础验收依赖 4、5。** 两端先用普通 View 验证打开、返回、确认与关闭。启用列表和编辑器时再纳入 8、9 的用例。 前面每步都同步相应调用方与资源。最后串联两端的登录、设置、商店购买、奖励、背包排序返回、对比卡、邀请取消和缓存重开。对照 [Godot Demo 测试](https://github.com/Zzz-x1/CommonGameUI/tree/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Tests) 与 [Unity 流程测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Tests/ClientFlowTests.cs)。验证从普通 View 逐页采用可选 MVVM，不需要修改已经可用的普通页面。
@@ -755,7 +766,7 @@ private async Task OpenItemAsync(int itemId)
 
 - **绑定成员选择。** 用强类型 C#、字符串重载和可视化配置分别绑定同一个物品标题和点击动作。验证三者首次显示、局部刷新和换绑后的点击结果一致。修改名称时只刷新标题。改名后，旧强类型引用编译失败，旧配置在预览或绑定时明确报错。检查来源缺失、目标类型不符、错误成员种类。分别统计同型行首次创建与后续更新时的路径解析次数、耗时及分配。
 - **来源声明、缓存与替换。** 对照固定实例与显式可替换来源。业务字段保存 A，来源切换为 B。固定实例继续跟随 A，可替换绑定和输入改用 B。虚拟行换绑后首次点击操作新物品。
-- **窗口参数。** 对照[失败和取消的参数更新](../tests/UIFramework.Tests/WindowKernelTests.cs#L253)。首次绑定在参数可用后读取。单实例 Panel 更新准备期间仍响应原 VM，成功时跟随新 VM，失败、取消和迟到结果不能串到新绑定。结构体只换一个字段时所有参数绑定均刷新一次，独立来源保持不变。验证只读标量、两个同类型成员、同时替换两个成员、互换左右及指向同一实例。即时和普通组合绑定都不应读到新旧混合的参数。
+- **窗口参数。** 对照[失败和取消的参数更新](../tests/UIFramework.Tests/WindowKernelTests.cs#L253)。首次绑定在参数可用后读取。单实例 Panel 更新准备期间展示仍跟随原 VM，拒绝新的命令和编辑。成功时跟随新 VM，失败、取消和迟到结果不能串到新绑定。结构体只换一个字段时所有参数绑定均刷新一次，独立来源保持不变。验证只读标量、两个同类型成员、同时替换两个成员、互换左右及指向同一实例。即时和普通组合绑定都不应读到新旧混合的参数。
 - **VM 所有权。** 对照[共享来源替换](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L176)和[缓存重开](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Mvvm.Tests/RuntimeTests.cs#L207)。替换来源后，旧操作完成不改变新按钮状态。覆盖失败、取消、重复设置、缓存重开和销毁。绑定释放时只解除其订阅，业务 VM 仍由提供者管理。
 - **跨页面共享。** 让商店、商品行与购买弹窗共享一个玩家实例或可替换来源。核对余额同步、不同订单互相独立、替换账号、隐藏恢复及休眠重开。页面销毁不释放共享实例，未显式共享的页面保持隔离。
 - **静态样本与运行时隔离。** Unity 和 Godot 两端用样本展示“可购买”和“余额不足”。验证预览期间业务 VM 的构造、getter、setter 和命令调用次数均为零，退出时恢复控件及列表。实际玩家余额为 0、样本为 12,000 时，游戏首帧必须显示 0。缺失运行时来源时明确报错。实时预览不作为验收条件。

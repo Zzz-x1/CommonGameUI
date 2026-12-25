@@ -65,7 +65,9 @@ static Task WaitForCloseAsync(this IUINode node, CancellationToken cancellationT
 
 ## UINode / `UINode<TArgs>`
 
-普通节点初始隐藏；Context 在未挂载时不可取。状态属性由框架维护；Transition=null 表示继承。AddLifecycle 可在挂载前或初始化期间、处理器开始初始化前注册，集合条目工厂的配置回调属于后者；处理器开始初始化后注册直接报错。RemoveLifecycle 可在静止的 Ready 状态取消后续通知，但已初始化行为仍在销毁时清理。Attach 不支持重挂载。
+普通节点初始隐藏。要让普通节点从挂载起就显示，请在 `AttachAsync` 中传入 `initiallyVisible: true`。控件能否接受新操作还取决于激活状态、输入锁和模态输入范围，见 [IsInteractive](../manual/input-and-focus.md)。
+
+Context 在未挂载时不可取。状态属性由框架维护；Transition=null 表示继承。AddLifecycle 可在挂载前或初始化期间、处理器开始初始化前注册，集合条目工厂的配置回调属于后者；处理器开始初始化后注册直接报错。RemoveLifecycle 可在静止的 Ready 状态取消后续通知，但已初始化行为仍在销毁时清理。Attach 不支持重挂载。
 
 ```csharp
 Guid Id { get; }
@@ -245,7 +247,7 @@ Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken =
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 
-`CloseCurrentAsync` 关闭并销毁当前顶层，恢复下层的输入与焦点；最后一层关闭后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
+`CloseCurrentAsync` 关闭并销毁本容器的栈顶弹窗。若它持有输入，下层弹窗恢复输入与焦点。其他容器持有的输入与焦点不变。关闭最后一层后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
 
 ### `DialogNode<TResult>`
 

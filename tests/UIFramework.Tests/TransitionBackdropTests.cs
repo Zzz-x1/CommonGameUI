@@ -402,10 +402,11 @@ public class TransitionBackdropTests
         Assert.Same(failure, Assert.Single(host.Errors));
         Assert.True(Assert.Single(recipe.Runs).Restored);
         Assert.Equal(backdropFails ? 1 : 0, display.Restores);
-        Assert.True(modals.IsInteractive);
+        Assert.Equal(!opening, modals.IsInteractive);
         if (opening)
         {
             Assert.NotNull(modals.Current);
+            Assert.True(modals.Current.IsInteractive);
             Assert.Same(modals.Current, ui.InputOwner);
             Assert.True(display.Visible && display.Interactive);
         }
@@ -437,7 +438,7 @@ public class TransitionBackdropTests
             : modals.CloseAsync(view!, cancellationToken: cancellation.Token);
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.Equal(2, stopped); Assert.True(modals.IsInteractive);
+        Assert.Equal(2, stopped); Assert.Equal(opening, modals.IsInteractive);
         if (opening) { Assert.Null(modals.Current); Assert.Null(ui.InputOwner); Assert.Equal(1, factory.Displays[0].Disposals); }
         else { Assert.Same(view, modals.Current); Assert.True(view!.IsInteractive); Assert.True(factory.Displays[0].Visible); }
     }

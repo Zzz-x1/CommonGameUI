@@ -26,7 +26,7 @@ public sealed class CommandParameterTests
     [Fact] public async Task ParameterPathReadsLatestNestedValue()
     {
         await using var ui = new UIContext(new Host(), new Loader());
-        var node = new UINode(); await node.AttachAsync(ui.Root, "Test");
+        var node = new UINode(); await node.AttachAsync(ui.Root, "Test", initiallyVisible: true);
         var vm = new ParameterVm { Selection = new ParameterVm { Id = 1 } }; node.SetViewModel("Shop", vm);
         var button = new Button(); node.BindCommand("Shop.Buy", button, new CommandBindingOptions { ParameterPath = "Shop.Selection.Id" });
         vm.Selection = new ParameterVm { Id = 9 }; button.Press(); await ui.WhenMvvmIdleAsync(); Assert.Equal(9, vm.Received);
@@ -34,7 +34,7 @@ public sealed class CommandParameterTests
     }
     [Fact] public async Task ConstantsAreParsedOnceAndTypesAreStrict()
     {
-        await using var ui = new UIContext(new Host(), new Loader()); var node = new UINode(); await node.AttachAsync(ui.Root, "Test");
+        await using var ui = new UIContext(new Host(), new Loader()); var node = new UINode(); await node.AttachAsync(ui.Root, "Test", initiallyVisible: true);
         var vm = new ParameterVm(); node.SetViewModel("Shop", vm); var button = new Button();
         node.BindCommand("Shop.Buy", button, new CommandBindingOptions { Mode = CommandParameterMode.Constant, ConstantText = "42" }); button.Press(); await ui.WhenMvvmIdleAsync(); Assert.Equal(42, vm.Received);
         Assert.Equal(typeof(int), ((IMvvmObject)vm).Describe().Single(m => m.Name == "Buy").ParameterType);
