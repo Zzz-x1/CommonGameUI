@@ -5,6 +5,16 @@ using UIFramework.Tests;
 
 public partial class Main
 {
+    private sealed class BusyPage : WindowView
+    {
+        internal readonly TaskCompletionSource<bool> Save = new();
+
+        protected override void OnCreate()
+        {
+            BindClick("Close", () => Save.Task, protect: this);
+        }
+    }
+
     private sealed class Draft : WindowView
     {
         internal int Requests;
@@ -96,5 +106,29 @@ public partial class Main
         question.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
         Check(await invitation && ui.InputOwner == null, "Invitation result");
         Check(loader.Releases == 3 && _errors.Count == 0, "Dialog cleanup");
+
+        var panels = await ui.Root.CreateContainerAsync<PanelContainerNode>("Panels");
+        var window = new Window<BusyPage>("res://Item.tscn");
+        var parent = (await panels.OpenAsync(window)).View;
+        var children = await parent.CreateContainerAsync<PanelContainerNode>("Children");
+        var child = (await children.OpenAsync(window)).View;
+        var childButton = child.GetControl<Button>("Close");
+        childButton.EmitSignal(BaseButton.SignalName.Pressed);
+        parent.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
+        Check(!child.IsInteractive && !parent.IsInteractive, "Page locks");
+        parent.Save.SetResult(true);
+        while (!parent.IsInteractive) await host.NextFrameAsync();
+        Check(!child.IsInteractive && childButton.MouseFilter == MouseFilterEnum.Ignore,
+            "Parent unlock must preserve the child lock");
+        var retry = modal.ShowDialogAsync(confirm, "Retry?");
+        while (modal.Current == null && !retry.IsCompleted) await host.NextFrameAsync();
+        if (retry.IsCompleted) retry.GetResult();
+        Check(modal.RequestDismiss(DismissSource.Escape) && !await retry, "Retry dismissal");
+        Check(!child.IsInteractive && childButton.MouseFilter == MouseFilterEnum.Ignore,
+            "Modal return must preserve the child lock");
+        child.Save.SetResult(true);
+        while (!child.IsInteractive) await host.NextFrameAsync();
+        Check(childButton.MouseFilter != MouseFilterEnum.Ignore, "Child unlock");
+        Check(_errors.Count == 0, "Nested page input");
     }
 }

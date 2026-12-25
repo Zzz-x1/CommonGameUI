@@ -59,7 +59,7 @@ public sealed class MvvmTests
     [Fact] public async Task TwoWayNormalizesAndUnsubscribes()
     {
         await using var runtime = new MvvmRuntime(); var ui = new UIContext(new Host(), new Loader()); ui.ConfigureMvvm(runtime);
-        var node = new UINode(); await node.AttachAsync(ui.Root, "View"); var vm = new PlayerVm { Amount = 25 }; node.SetViewModel("Player", vm);
+        var node = new UINode(); await node.AttachAsync(ui.Root, "View", initiallyVisible: true); var vm = new PlayerVm { Amount = 25 }; node.SetViewModel("Player", vm);
         var target = new Target(); node.Bind("Player.Amount", target, BindingMode.TwoWay); Assert.Equal(25, target.Value);
         target.Edit(150);
         Assert.Equal(100, vm.Amount);

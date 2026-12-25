@@ -187,7 +187,7 @@ public class TransitionBackdropTests
             Assert.True(view!.IsInteractive); Assert.True(display.Visible); Assert.True(display.Interactive);
             Assert.Equal(0, display.Disposals);
         }
-        Assert.True(modals.IsInteractive);
+        Assert.Equal(opening, modals.IsInteractive);
     }
 
     [Theory] [InlineData(true)] [InlineData(false)]
@@ -210,7 +210,7 @@ public class TransitionBackdropTests
             : modals.CloseAsync(view!, cancellationToken: cancellation.Token);
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.Equal(2, stopped); Assert.True(modals.IsInteractive);
+        Assert.Equal(2, stopped); Assert.Equal(opening, modals.IsInteractive);
         if (opening) { Assert.Null(modals.Current); Assert.Null(ui.InputOwner); Assert.Equal(1, factory.Displays[0].Disposals); }
         else { Assert.Same(view, modals.Current); Assert.True(view!.IsInteractive); Assert.True(factory.Displays[0].Visible); }
     }

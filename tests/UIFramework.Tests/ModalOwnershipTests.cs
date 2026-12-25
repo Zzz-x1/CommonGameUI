@@ -97,6 +97,27 @@ public class ModalOwnershipTests
         await tabs.HideAsync(); Assert.Null(ui.InputOwner);
     }
 
+    [Fact]
+    public async Task HidingRegisteredPanelOnlyLocksItsOwnSubtreeUntilCancellation()
+    {
+        await using var ui = Create(out _);
+        ui.Register(() => new PausableWindow());
+        var panels = await Attach<PanelContainerNode>(ui.Root);
+        var shop = await panels.OpenAsync<PausableWindow>();
+        var lobby = await panels.OpenAsync<Window>();
+        using var cancel = new CancellationTokenSource();
+        var hide = panels.HideAsync(shop, cancellationToken: cancel.Token);
+        await shop.Exiting.Task;
+        var locked = !shop.IsInteractive;
+        var available = lobby.IsInteractive && Assert.IsType<MemoryElement>(lobby.Element).Interactive;
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hide);
+        Assert.True(locked);
+        Assert.True(available);
+        Assert.True(shop.IsInteractive);
+        Assert.True(lobby.IsInteractive);
+    }
+
     [Fact] public async Task CancelingParentHideRetainsModalAndFocus()
     {
         await using var ui = Create(out var host);

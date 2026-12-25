@@ -48,7 +48,7 @@ public sealed class CallbackInputTests
         var host = new Host();
         await using var ui = new UIContext(host, host, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var cart = new PlayerVm { Amount = 5 };
         page.SetViewModel("Cart", cart);
         var picker = new Picker<int> { Value = 80 };
@@ -92,7 +92,7 @@ public sealed class CallbackInputTests
         var host = new Host();
         await using var ui = new UIContext(host, host, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Filter");
+        await page.AttachAsync(ui.Root, "Filter", initiallyVisible: true);
         var left = new PlayerVm { Gold = 1 };
         var right = new PlayerVm { Gold = 8 };
         page.SetViewModel("Low", left);
@@ -130,7 +130,7 @@ public sealed class CallbackInputTests
         var host = new Host();
         await using var ui = new UIContext(host, host, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Offer");
+        await page.AttachAsync(ui.Root, "Offer", initiallyVisible: true);
         var vm = new PlayerVm();
         page.SetViewModel("Offer", vm);
         var picker = new Picker<string>();
@@ -158,7 +158,7 @@ public sealed class CallbackInputTests
         var host = new Host();
         await using var ui = new UIContext(host, host, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var cart = new PlayerVm();
         page.SetViewModel("Cart", cart);
         var picker = new Picker<int>();
@@ -185,7 +185,7 @@ public sealed class CallbackInputTests
         var host = new Host();
         await using var ui = new UIContext(host, host, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var old = new PlayerVm { Gold = 10 };
         var vm = new PlayerVm { Selected = old, Amount = 2 };
         page.SetViewModel("Shop", vm);
@@ -272,7 +272,7 @@ public sealed class CallbackInputTests
         var host = new Host();
         await using var ui = new UIContext(host, host, host);
         var page = new UINode();
-        await page.AttachAsync(ui.Root, "Shop");
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
         var old = new PlayerVm { Gold = 1 };
         var next = new PlayerVm { Gold = 9 };
         var cart = new PlayerVm { Selected = old };

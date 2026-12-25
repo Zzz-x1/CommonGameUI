@@ -8,6 +8,7 @@ public sealed class ModalInputTests
     private sealed class Button : ICommandTarget
     {
         public event Action? Invoked;
+        public Action<int>? Edit;
         public Action Click => Invoked!;
         public void SetEnabled(bool value)
         {
@@ -22,6 +23,97 @@ public sealed class ModalInputTests
 
     private sealed class WarningView : WindowView
     {
+    }
+
+    private static Button BindControls(UINode owner, PlayerVm player)
+    {
+        var button = new Button();
+        var binder = owner.GetBinder();
+        binder.Command(button, player.AsSource().Buy);
+        binder.TwoWay(button, player.AsSource().Gold, static (_, _) => { }, static (control, write) =>
+        {
+            control.Edit = write;
+            return () => control.Edit = null;
+        });
+        return button;
+    }
+
+    [Fact]
+    public async Task DefaultHiddenNodeRejectsCommandsAndEdits()
+    {
+        var host = new ManualHost();
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var owner = new UINode();
+        await owner.AttachAsync(ui.Root, "Shop");
+        var player = new PlayerVm { Gold = 300 };
+        var controls = BindControls(owner, player);
+        Assert.False(owner.IsVisible);
+        Assert.False(owner.IsInteractive);
+        controls.Click();
+        await ui.WhenMvvmIdleAsync();
+        Assert.Equal(300, player.Gold);
+        controls.Edit!(42);
+        Assert.Equal(300, player.Gold);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NestedDialogAcceptsCommandsAndEditsWhileItsPanelRejectsBoth(bool child)
+    {
+        var host = new ManualHost();
+        await using var ui = new UIContext(host, new TypedSourceTests.Loader(), host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var open = panels.OpenAsync(new Window<WarningView>("Shop"));
+        host.Tick();
+        var panel = open.GetResult().View;
+        var modal = new ModalContainerNode();
+        modal.DisableBackdrop();
+        await modal.AttachAsync(panel, "Dialogs");
+        var shop = new PlayerVm { Gold = 300 };
+        var background = BindControls(panel, shop);
+        var click = background.Click;
+        var edit = background.Edit!;
+        edit(400);
+        Assert.Equal(400, shop.Gold);
+
+        var confirm = modal.OpenAsync(new Window<ConfirmView>("Confirm"));
+        host.Tick();
+        var dialog = confirm.GetResult();
+        var buyer = new PlayerVm { Gold = 300 };
+        UINode target = dialog.View;
+        if (child)
+        {
+            target = new UINode();
+            await target.AttachAsync(dialog.View, "Controls", initiallyVisible: true);
+        }
+        var foreground = BindControls(target, buyer);
+        Assert.Same(dialog.View, ui.InputOwner);
+        Assert.False(panel.IsInteractive);
+        Assert.True(dialog.View.IsInteractive);
+        click();
+        foreground.Click();
+        await ui.WhenMvvmIdleAsync();
+        Assert.Equal((400, 200), (shop.Gold, buyer.Gold));
+        edit(42);
+        foreground.Edit!(55);
+        Assert.Equal((400, 55), (shop.Gold, buyer.Gold));
+
+        var close = modal.CloseAsync(dialog);
+        Assert.False(target.IsInteractive);
+        foreground.Click();
+        foreground.Edit!(75);
+        await ui.WhenMvvmIdleAsync();
+        Assert.Equal(55, buyer.Gold);
+        host.Tick();
+        close.GetResult();
+        Assert.True(panel.IsInteractive);
+        edit(500);
+        Assert.Equal(500, shop.Gold);
+        click();
+        await ui.WhenMvvmIdleAsync();
+        Assert.Equal(400, shop.Gold);
     }
 
     [Theory]

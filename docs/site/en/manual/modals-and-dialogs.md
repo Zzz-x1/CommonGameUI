@@ -32,7 +32,7 @@ var confirm = new UIFramework.Window<ConfirmView, string, bool>("res://Confirm.t
 bool reset = await modals.ShowDialogAsync(confirm, "Restore defaults?", cancellationToken: token);
 ```
 
-The first accepted answer owns this opening. Escape answers `false` here. Backdrop clicks leave the question open. `Cancel()`, closing an unanswered window or cancellation before an answer produces `OperationCanceledException` after cleanup. Later cancellation leaves an accepted answer intact. A failed close or cleanup delivers its original error. Multiple callers may await the same operation. A second direct request for the same Single question fails independently.
+A button callback on the current dialog can still call `Complete` while holding its own `protect: this` lock. The first accepted answer owns this opening. Escape answers `false` here. Backdrop clicks leave the question open. `Cancel()`, closing an unanswered window or cancellation before an answer produces `OperationCanceledException` after cleanup. Later cancellation leaves an accepted answer intact. A failed close or cleanup delivers its original error. Multiple callers may await the same operation. A second direct request for the same Single question fails independently.
 
 Use `EnqueueDialogAsync` for an unrelated invitation. Each call has its own answer. Waiting requests reserve no view or input and may expire individually. Cancelling a covered question removes only that opening. The next invitation waits until the container is empty, cleanup has completed and direct waiters have resumed. A reward opened immediately by a close waiter therefore appears first.
 

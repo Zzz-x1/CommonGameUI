@@ -227,7 +227,9 @@ A two-way binding initially displays the VM value. Player input writes to the VM
 
 When a prewarmed tab first appears, `OneTime` reads the VM and `OneWayToViewModel` writes the initial control value to the VM. Reopening a cached page preserves these values and drafts after the initial sync. Calling `ResumeBinding` explicitly reads the latest VM value immediately. Subsequent property changes default to `EndOfFrame`. At the UI frame boundary each dirty binding reads its latest source values once and updates the control once. Manual notifications and the display of a value corrected by a setter use the same timing.
 
-Use `Immediate` when the control must be up to date before the current call returns, such as disabling order confirmation when the budget changes. Windows on the same UI thread display the final values after a synchronous edit completes, even across separate runtimes. The background keeps updating behind a modal. Both the background and pages being replaced or closed ignore late clicks and edits. A visible panel receiving new arguments keeps using the previous data until commit.
+Use `Immediate` when the control must be up to date before the current call returns, such as disabling order confirmation when the budget changes. Windows on the same UI thread display the final values after a synchronous edit completes, even across separate runtimes. The background keeps updating behind a modal. Both the background and pages being replaced or closed ignore late clicks and edits.
+
+During an in-place argument update on a visible Panel, bindings keep reading the last committed data. The window ignores new clicks, commands and edits, even with `KeepAlive` enabled. Commands already running can continue. New input targets the new data after commit or the original data once a failed or canceled update rolls back.
 
 ```csharp
 this.Bind<bool>("Order.CanConfirm", SetConfirmEnabled,

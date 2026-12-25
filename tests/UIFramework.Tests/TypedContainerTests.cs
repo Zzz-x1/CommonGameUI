@@ -27,6 +27,7 @@ public sealed class TypedContainerTests
         internal TaskCompletionSource<bool>? Cleanup;
         internal Exception? RaiseFailure, RestoreFailure, HideFailure;
         internal int Raises, Released;
+        internal Action? Enabled;
 
         public IUIElement Instantiate(IUIElement? mount)
         {
@@ -61,6 +62,7 @@ public sealed class TypedContainerTests
 
         public void SetInteractive(bool interactive)
         {
+            if (interactive) Enabled?.Invoke();
         }
 
         public ValueTask DisposeAsync()
@@ -144,6 +146,16 @@ public sealed class TypedContainerTests
         internal UIOperation Back()
         {
             return CloseSelfAsync();
+        }
+    }
+
+    private sealed class Offer : WindowView<int>
+    {
+        internal readonly TaskCompletionSource<int> Gate = new();
+
+        protected override void OnSetArgs(int args)
+        {
+            if (args == 2) Prepare(_ => Gate.Task, _ => { });
         }
     }
 
@@ -388,6 +400,31 @@ public sealed class TypedContainerTests
         Assert.Equal(expected, whilePlaying);
         Assert.Equal(expected, afterFirst);
         Assert.Equal(expected, loader.Order);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ArgumentRollbackPrecedesNativeInputRestoration(bool cancel)
+    {
+        await using var ui = await Create();
+        var offer = new Window<Offer, int>("Offer", cacheMode: NodeCacheMode.KeepAlive);
+        var view = Tick(cards.OpenAsync(offer, 1)).View;
+        var observed = new List<(bool Interactive, int Item)>();
+        Assert.IsType<Display>(view.Element).Enabled = () => observed.Add((view.IsInteractive, view.Parameters));
+        using var token = new CancellationTokenSource();
+        var update = cards.OpenAsync(offer, 2, token.Token);
+        host.Tick();
+        Assert.False(view.IsInteractive);
+        Assert.Equal(2, view.Parameters);
+        if (cancel) token.Cancel();
+        else view.Gate.SetException(new IOException());
+        host.Tick();
+        if (cancel) Assert.ThrowsAny<OperationCanceledException>(() => update.GetResult());
+        else Assert.Throws<IOException>(() => update.GetResult());
+        Assert.Equal((true, 1), Assert.Single(observed));
+        Assert.True(view.IsInteractive);
+        Assert.Equal(1, view.Parameters);
     }
 
     [Fact]

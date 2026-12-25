@@ -32,7 +32,7 @@ var confirm = new UIFramework.Window<ConfirmView, string, bool>("res://Confirm.t
 bool reset = await modals.ShowDialogAsync(confirm, "Restore defaults?", cancellationToken: token);
 ```
 
-首次受理的答案属于本次打开。示例中 Esc 返回正常结果 `false`，点击遮罩继续等待。`Cancel()`、未作答就关闭或作答前取消都会在清理后以 `OperationCanceledException` 结束。作答后取消不会撤销答案。关闭或清理失败时交付原始异常。同一个操作可重复等待。重复直接发起同一单实例问题时，只拒绝新请求。
+使用 `protect: this` 时，当前弹窗的按钮回调仍可调用 `Complete` 作答。首次受理的答案属于本次打开。示例中 Esc 返回正常结果 `false`，点击遮罩继续等待。`Cancel()`、未作答就关闭或作答前取消都会在清理后以 `OperationCanceledException` 结束。作答后取消不会撤销答案。关闭或清理失败时交付原始异常。同一个操作可重复等待。重复直接发起同一单实例问题时，只拒绝新请求。
 
 独立邀请用 `EnqueueDialogAsync`，每次调用独享答案。尚未显示的请求不创建窗口，不占输入，可分别过期。已显示的邀请在被覆盖时取消，单独移除该层。容器清空、清理结束并恢复直接等待者后才复核队首。因此详情关闭后直接打开奖励，奖励会先于排队邀请出现。
 

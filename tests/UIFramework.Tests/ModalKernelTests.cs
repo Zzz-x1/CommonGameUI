@@ -194,6 +194,133 @@ public sealed class ModalKernelTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HidingTypedPanelReleasesNestedDialogInput(bool anotherDialog)
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var window = new Window<Settings>("Window", windowMode: WindowInstanceMode.Multiple);
+        var open = panels.OpenAsync(window);
+        var other = panels.OpenAsync(window);
+        host.Tick();
+        var shop = open.GetResult();
+        var lobby = other.GetResult().View;
+        modal.ConfigureBackdrop(masks);
+        await modal.AttachAsync(shop.View, "ShopDialogs", new MemoryElement());
+        var answer = modal.ShowDialogAsync(question, "Leave?");
+        host.Tick();
+        var confirm = Current;
+        Assert.Same(confirm, ui.InputOwner);
+        Assert.True(confirm.IsInteractive);
+        Assert.False(lobby.IsInteractive);
+
+        var hide = panels.HideAsync(shop);
+        host.Tick();
+        hide.GetResult();
+        host.Tick();
+        Assert.False(shop.View.IsVisible);
+        Assert.False(confirm.IsVisible);
+        Assert.False(confirm.IsInteractive);
+        Assert.Same(confirm, modal.Current);
+        Assert.False(answer.IsCompleted);
+        lobby.Other.Click();
+        var mask = Assert.Single(masks.Made);
+        var nativeLobby = Assert.IsType<MemoryElement>(lobby.Element);
+        Assert.Null(ui.InputOwner);
+        Assert.True(lobby.IsInteractive);
+        Assert.True(nativeLobby.Interactive);
+        Assert.Equal(1, lobby.Inspected);
+        Assert.False(mask.Interactive);
+
+        if (anotherDialog)
+        {
+            var otherDialogs = new ModalContainerNode();
+            otherDialogs.DisableBackdrop();
+            await otherDialogs.AttachAsync(ui.Root, "SystemDialogs");
+            var otherOpen = otherDialogs.OpenAsync(settings);
+            host.Tick();
+            var system = otherOpen.GetResult();
+            var show = panels.ShowAsync(shop);
+            host.Tick();
+            show.GetResult();
+            Assert.Same(system.View, ui.InputOwner);
+            Assert.False(confirm.IsInteractive);
+            Assert.False(mask.Interactive);
+            var close = otherDialogs.CloseAsync(system);
+            host.Tick();
+            close.GetResult();
+        }
+        else
+        {
+            var display = Assert.IsType<MemoryElement>(confirm.Element);
+            var failure = display.EnableFailure = new IOException("restore confirmation");
+            var failed = panels.ShowAsync(shop);
+            host.Tick();
+            Assert.Same(failure, Assert.Throws<IOException>(failed.GetResult));
+            Assert.Null(ui.InputOwner);
+            Assert.False(shop.View.IsVisible);
+            Assert.False(mask.Interactive);
+            Assert.True(nativeLobby.Interactive);
+            Assert.Same(failure, Assert.Single(host.Errors));
+            display.EnableFailure = null;
+            var retry = panels.ShowAsync(shop);
+            host.Tick();
+            retry.GetResult();
+        }
+        Assert.Same(confirm, ui.InputOwner);
+        Assert.True(confirm.IsInteractive);
+        Assert.True(mask.Interactive);
+        Assert.False(lobby.IsInteractive);
+        confirm.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
+        Assert.Equal(anotherDialog ? 0 : 1, host.Errors.Count);
+    }
+
+    [Fact]
+    public async Task NestedDialogRoutesThroughPanelButRejectsPanelClicks()
+    {
+        await using var ui = new UIContext(host, loader, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var window = new Window<Settings>("Settings", windowMode: WindowInstanceMode.Multiple);
+        var open = panels.OpenAsync(window);
+        var other = panels.OpenAsync(window);
+        host.Tick();
+        var panel = open.GetResult().View;
+        var sibling = other.GetResult().View;
+        modal.ConfigureBackdrop(masks);
+        await modal.AttachAsync(panel, "Dialogs", new MemoryElement());
+        var answer = modal.ShowDialogAsync(question, "Leave?");
+        Assert.False(panel.IsInteractive);
+        host.Tick();
+
+        Assert.Same(Current, ui.InputOwner);
+        Assert.True(panel.IsActive);
+        Assert.False(panel.IsInteractive);
+        Assert.False(modal.IsInteractive);
+        Assert.True(Assert.IsType<MemoryElement>(panel.Element).Interactive);
+        Assert.True(Current.IsInteractive);
+        panel.Other.Click();
+        sibling.Other.Click();
+        Assert.Equal(0, panel.Inspected);
+        Assert.Equal(0, sibling.Inspected);
+        var mask = Assert.Single(masks.Made);
+        Assert.True(mask.Interactive);
+        await mask.Dismiss();
+        Assert.Equal(1, Current.Dismissals);
+        Current.Yes.Click();
+        host.Tick();
+        Assert.True(answer.GetResult());
+        panel.Other.Click();
+        sibling.Other.Click();
+        Assert.Equal(1, panel.Inspected);
+        Assert.Equal(1, sibling.Inspected);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task SettingsSharesLeaveAcrossButtonsAndEscapeThenRetries(bool escapeFirst)

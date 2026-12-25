@@ -6,7 +6,7 @@ Projects do not construct, enable or dispose a Runtime. Core invokes the module 
 
 ## Generated binding members
 
-`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. Commands and two-way input stay disabled during entry.
+`WindowView<TArgs>.Parameters` is the only public argument property. It includes pending changes. Before opening playback, `this.ArgsSource()` supplies the new arguments to the entering page, its selected child pages and their rows. External bindings and in-place updates to visible windows switch scalar fields and nested VMs after the entire batch publishes. The window rejects new commands and two-way writes during entry and in-place updates.
 
 Update Core, MVVM, the Weaver and the generator together and rebuild the affected assemblies. Each assembly calling `ArgsSource()` for a struct needs the generator. The generated source and extension are internal to that assembly, so multiple features can share one argument type. The assembly defining just the struct needs no MVVM reference.
 

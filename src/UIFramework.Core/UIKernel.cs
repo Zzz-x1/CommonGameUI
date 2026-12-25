@@ -294,7 +294,7 @@ internal sealed partial class UIKernel(UIContext ui)
         {
             _queues.Add(key, (slot, slot));
             if (old == null) return slot;
-            var disable = old.IsInteractive;
+            var disable = old.CanRouteInput;
             old.ProtectInput(true);
             if (disable && old.Element != null)
             {
@@ -341,12 +341,6 @@ internal sealed partial class UIKernel(UIContext ui)
             (slot.Window != null || slot.Target.State == NodeState.Ready && slot.Tabs.Current != null)) return;
         slot.Runnable = true;
         _ready.Add(slot);
-    }
-
-    internal bool UpdatingArguments(WindowViewBase panel)
-    {
-        return panel.Self is { Published: true, Closing: null, Channel: { } channel } &&
-            _queues.TryGetValue(channel, out var queue) && queue.Head.Window is { ReplacingArguments: true };
     }
 
     internal bool IsExiting(PageView page)
@@ -784,9 +778,14 @@ internal sealed partial class UIKernel(UIContext ui)
             {
                 _modal = slot;
                 modal.ResolveModal();
-                _nextOwner = modal.Next;
             }
+            else if (ui.HasModals && slot.Window is { Owner: PanelContainerNode } panel &&
+                slot.Current is { ChildrenCore.Count: > 0 } current && current.LocallyVisible != (panel.Next != null))
+                _inputChange = slot;
         }
+        _inputChange = _modal ?? _inputChange;
+        if (_inputChange != null)
+            _nextOwner = (_modal == null ? null : ProjectedTop((ModalContainerNode)_modal.Key)) ?? ui.ResolveModalInput(this);
         foreach (var slot in _batch)
         {
             if (slot.Failure != null) continue;
@@ -904,20 +903,31 @@ internal sealed partial class UIKernel(UIContext ui)
         try
         {
             if (_modal != null) WriteModal(_modal);
+            else if (_previousOwner != _nextOwner) StageInput(ui.Root, true, ui.PendingModal == null);
             foreach (var change in _changes)
             {
                 var slot = change.Slot;
-                if (change.Old != null) WriteValue(change.Old, false, change.WasVisible, false);
+                if (change.Old != null)
+                {
+                    WriteValue(change.Old, false, change.WasVisible, false);
+                    if (_inputChange != null && change.Old.Parent is PanelContainerNode)
+                        foreach (var child in change.Old.ChildrenCore)
+                            StageInput(child, false, false);
+                }
                 if (change.Next == null) continue;
                 if (!change.Nested && slot.Window is { NewOpening: true }) RaiseOpening(slot);
                 var target = change.Next;
                 if (slot.Window?.Previewing != true)
                     WriteValue(target, false, target.IsVisible, change.Visible);
                 var enabled = !slot.ProtectNext && target.ButtonLocks == 0 && change.Active &&
-                    (change.Nested ? slot.Enabled : _modal == null ? target.Parent!.IsInteractive : CanEnable(target.Parent!)) &&
+                    (change.Nested ? slot.Enabled : _modal == null && _previousOwner == _nextOwner
+                        ? target.Parent!.CanRouteInput : CanEnable(target.Parent!)) &&
                     target.Element != null;
                 if (!change.Nested) slot.Enabled = enabled;
                 WriteValue(target, true, false, enabled);
+                if (_inputChange != null && target.Parent is PanelContainerNode)
+                    foreach (var child in target.ChildrenCore)
+                        StageInput(child, change.Active, enabled, enabled);
             }
         }
         catch (Exception error)
@@ -948,22 +958,20 @@ internal sealed partial class UIKernel(UIContext ui)
             else slot.Tabs.PublishSelection(slot.Target);
             if (slot == _modal) PublishModal(slot);
         }
-    }
-
-    private static void RestoreInput(UINode node)
-    {
-        if (!node.IsInteractive) return;
-        node.Element?.SetInteractive(true);
-        // A child canceled during its parent's exit could not enable itself under that protection.
-        if (node is not PageView { Groups: { } groups }) return;
-        foreach (var group in groups)
-            if (group.Selected?.View is { } selected) RestoreInput(selected);
+        if (_changes.Count != 0 && _inputChange != null)
+        {
+            ui.InputOwnerNode = _nextOwner;
+            foreach (var change in _activation)
+                change.Node.PublishedActive = change.Active;
+        }
     }
 
     private void ReleaseHeads()
     {
         foreach (var slot in _batch)
         {
+            // A native enable or a sibling notification may synchronously read Parameters.
+            if (!slot.Published && slot.Window is { NewOpening: false } request) request.RollbackArguments();
             RestorePreview(slot);
             slot.Enabled = false;
             slot.Registration.Dispose();
@@ -982,7 +990,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 if (key == ui.PendingModal)
                 {
                     ui.PendingModal = null;
-                    try { GateBackground(ui.Root, true); }
+                    try { ui.Root.ApplyInput(); }
                     catch (Exception error) { Stop(slot.Failure!, error); }
                 }
                 if (!slot.Published &&
@@ -991,7 +999,7 @@ internal sealed partial class UIKernel(UIContext ui)
                     old.ProtectInput(false);
                     try
                     {
-                        RestoreInput(old);
+                        old.ApplyInput();
                     }
                     catch (Exception error)
                     {
@@ -1042,7 +1050,7 @@ internal sealed partial class UIKernel(UIContext ui)
             if (!change.Nested && change.Enter != null) change.Next?.NotifyPresentation(subtree: true);
         foreach (var change in _changes)
         {
-            if (change.Slot == _modal && !change.Nested && !change.Removal) NotifyModal(change.Slot);
+            if (change.Slot == _inputChange && !change.Nested && !change.Removal) NotifyModal(change.Slot);
             change.Old?.DispatchPageState(change.Exit!, false, change.WasVisible, change.WasActive);
             if (change.Enter != null) change.Next!.DispatchPageState(change.Enter, true, change.Visible, change.Active);
         }
@@ -1057,7 +1065,7 @@ internal sealed partial class UIKernel(UIContext ui)
             }
         }
         _activation.Clear();
-        _modal = null;
+        _modal = _inputChange = null;
         _previousOwner = _nextOwner = null;
         _changes.Clear();
     }

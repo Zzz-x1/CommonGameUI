@@ -62,13 +62,17 @@ public class UINode : IUINode
     internal UIResourceLease? ResourceLease { get; set; }
     public NodeState State { get { VerifyAccess(); return field; } private set; }
     public bool IsVisible { get { VerifyAccess(); return _visible && (Parent?.IsVisible ?? true); } }
+    internal bool LocallyVisible => _committedVisible;
     internal bool CommittedVisible => _committedVisible && (Parent?.CommittedVisible ?? true);
     public bool IsActive { get { VerifyAccess(); return CommittedVisible && _interactive && Context.AllowsInput(this) && (Parent?.IsActive ?? true); } }
     internal int ButtonLocks;
+    internal bool LocallyActive => _interactive && _committedVisible;
     internal bool CanActivate => _interactive && CommittedVisible;
-    internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked;
-    internal bool CanAnswer => IsActive && !_inputLocked && Parent?.IsInteractive == true;
-    public bool IsInteractive => IsVisible && IsActive && InputUnlocked && Context.PendingModal == null && (Parent?.IsInteractive ?? true);
+    internal bool InputUnlocked => ButtonLocks == 0 && !_inputLocked && Presentation is not { PendingExits: > 0 };
+    internal bool CanAnswer => IsActive && Context.InputOwnerNode == this && !_inputLocked && Parent?.CanRouteInput == true;
+    internal bool CanRouteInput => IsVisible && IsActive && InputUnlocked && Context.PendingModal == null && (Parent?.CanRouteInput ?? true);
+    /// <summary>Whether this node's own controls can start a new action.</summary>
+    public bool IsInteractive => CanRouteInput && (Context.InputOwnerNode is not { } owner || UIContext.IsWithin(this, owner));
     public CancellationToken Lifetime { get { VerifyAccess(); return _lifetime.Token; } }
     private int _transitionOrder;
     /// <summary>Higher values draw on top during paired transitions; equal values use the container's default.</summary>
@@ -349,10 +353,19 @@ public class UINode : IUINode
         _visible = _committedVisible = visible; _interactive = interactive; ApplyState();
     }
     internal void StageVisibility(bool visible) { _visible = visible; ApplyState(); }
+    // A native ancestor can rewrite every descendant's input. Reapply child locks
+    // after enabling the parent without disturbing staged visibility.
+    internal void ApplyInput()
+    {
+        Element?.SetInteractive(CanRouteInput);
+        if (this is ModalContainerNode modal) modal.UpdateBackdropInput(updateVisibility: false);
+        foreach (var child in _children) child.ApplyInput();
+    }
+
     internal void ApplyState()
     {
         Element?.SetVisible(IsVisible);
-        Element?.SetInteractive(IsInteractive);
+        Element?.SetInteractive(CanRouteInput);
         OnApplyState();
         foreach (var child in _children) child.ApplyState();
     }
