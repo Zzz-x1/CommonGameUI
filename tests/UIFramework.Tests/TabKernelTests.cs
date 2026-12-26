@@ -477,7 +477,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             Assert.Throws<InvalidOperationException>(() => op.OnCompleted(Touch));
             Assert.Contains("thread", Assert.Throws<InvalidOperationException>(op.GetResult).Message);
             Assert.Throws<InvalidOperationException>(() => op.Finish(null));
-            Assert.Throws<InvalidOperationException>(op.Resume);
+            Assert.Throws<InvalidOperationException>(() => op.Resume(ui));
         }
         Worker(() =>
         {

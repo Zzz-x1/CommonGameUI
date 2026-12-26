@@ -4,9 +4,25 @@ Esc 先处理顶层弹窗，再关对比窗，再返回页面，最后确认退�
 
 ## 判断控件能否接收新输入
 
-手动处理按键时，检查控件所属节点的 `IsInteractive`。`BindClick`、MVVM 命令和双向写回都会检查它。节点隐藏、尚未完成入场、正在关闭，或自身及祖先有输入锁时，都不接受新操作。隐藏一张对比卡时，另一张仍可点击。如果第二张卡也申请关闭，内核开始执行关闭操作时，它才停止接受新操作。取消其中一条请求不会解除其他请求的保护。
+CommonGameUI 管理模态输入归属，并保护 `BindClick`、`BindDismiss`、MVVM 命令和双向写回。通过控件所属 View 的 `IsInteractive` 判断能否开始新操作。节点隐藏、尚未完成入场、正在关闭，或自身及祖先有输入锁时，都不接受新操作。内核开始执行操作时才施加保护。取消其中一条请求不会解除其他请求的保护。
 
-商店内弹出购买确认框时，商店可以保持激活，但它的 `IsInteractive` 为 `false`。只有 `UIContext.InputOwner` 指向的弹窗及其子树能接受新操作。Esc 和遮罩点击只交给持有输入且可交互的弹窗。其他容器仍可[通过代码关闭已有弹窗](modals-and-dialogs.md#失去输入后如何关闭弹窗)。
+商店内弹出购买确认框时，商店可以保持激活，但它的 `IsInteractive` 为 `false`。只有 `UIContext.InputOwner` 指向的弹窗及其子树能通过框架绑定发起新操作。Esc 和遮罩点击只交给持有输入且可交互的弹窗。其他容器仍可[通过代码关闭已有弹窗](modals-and-dialogs.md#失去输入后如何关闭弹窗)。
+
+## 原生事件与自定义处理
+
+内嵌确认框下的原生按钮仍可能收到引擎事件或改变自身选中状态。强类型 View 建议用 `BindClick("Sell", SellItem)` 保护出售操作。若直接订阅 [Unity `onClick`](../integrations/unity.md#原生按钮事件)、[Godot `Pressed`](../integrations/godot.md#原生按钮事件) 或自行处理快捷键，请在执行业务前检查所属 View。
+
+```csharp
+private void OnSellRequested()
+{
+    if (!IsInteractive)
+        return;
+
+    SellItem();
+}
+```
+
+这项检查保护出售操作。若还要求控件自身状态保持不变，请在引擎中配置原生导航和控件行为。
 
 ## 强类型窗口按钮
 
@@ -66,15 +82,15 @@ async Task BackAsync()
 
 ## 页面首选焦点与历史返回
 
-在窗口根脚本的 Inspector 中，把首选按钮拖到 **Preferred Focus**。Unity 使用 uGUI Selectable，Godot 使用 Control；需要动态决定时，原生节点可覆写同名的 `GetPreferredFocus()`。指定的控件必须属于此窗口。
+引擎和项目负责键盘与手柄导航、原生焦点选择和恢复。注册式窗口可在根脚本的 Inspector 中设置 **Preferred Focus**，也可覆写 `GetPreferredFocus()`。Unity 使用 uGUI Selectable，Godot 使用 Control。指定的控件必须属于此窗口。
 
-Stack 首次显示且没有其他窗口持有有效焦点时，选中首选控件。从装备行进入详情再返回，框架先尝试选中原来的装备行。若该行已移除或禁用，改选首选控件，再尝试窗口内首个可用控件。缓存重开按一次新打开处理。模态拥有输入时优先，显示普通 HUD 不会抢走其他页面的焦点。Tab 仅在焦点原属于切出的内容时把它移入新内容，分类按钮保留已有焦点。
+强类型背包页可记录选中物品的 ID。重新获得输入时，查找当前对应的物品行，通过引擎接口选中它。若该行已移除或禁用，可选择仍然可见的分类按钮。
 
 ## 要点
 
 - compareWindows 由项目维护，关闭后移除引用。确认弹窗用业务答案表达取消。
 - 当前 Modal 包含多级菜单时，先返回其内部 Stack；首页再关闭 Modal。SettingsFlowWindow 见 [Modal + Stack](modals-and-dialogs.md#单窗口多级菜单modal--stack)。
-- 输入门保留按钮业务 Disabled／interactable 状态；焦点只恢复到有效、可见、可用的控件。
-- 键盘导航由引擎配置，完整输入与任务观察见教程。
+- 适配器的输入保护保留项目设置的 Disabled 或 interactable 状态。
+- 分别测试原生焦点移动和业务操作是否触发。
 
 [Godot 教程](../getting-started/godot.md) · [Unity 教程](../getting-started/unity.md)

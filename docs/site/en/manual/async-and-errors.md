@@ -12,6 +12,8 @@ Each call has its own result. Calls to `CloseAsync` can be canceled independentl
 
 When `CloseAllAsync()` cancels a pending `OpenAsync()`, awaiting the open throws `OperationCanceledException`. The framework skips error logging for normal request cancellation and still reports separate cleanup failures.
 
+Several callers can await the same `UIOperation`. The framework runs pending `OnCompleted` callbacks in registration order. If a callback throws synchronously, the framework logs the error and continues notifying the other callers. The operation keeps its original outcome. A callback registered manually after completion runs immediately and any exception goes directly to the caller.
+
 ## Usage
 
 Await tasks directly or observe them from the frame entry. Dispose Context before destroying engine mounts.
@@ -27,9 +29,9 @@ await ui.DisposeAsync();
 
 ## Resuming on the UI thread
 
-The framework changes state and invokes lifecycle callbacks on the host's UI thread. External tasks can finish on a worker. After success, failure or cancellation, the framework uses the host to resume on the UI thread before handling the result, cleaning up or invoking the next callback.
+**CommonGameUI supports a single UI thread only.** Use the thread that created `UIContext` for every framework call, including queries, awaiting `UIOperation`, reading completed results and releasing resources. Several requests can be pending across frames on that same thread.
 
-If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. Use `this.CloseAsync()` to close the opening current at the time of the call.
+For example, after fetching match results, return to the UI thread before updating a bound ViewModel or opening the results window. Your code is responsible for resuming there after an external `await`. Use `this.CloseAsync()` to close the opening current at the time of the call.
 
 If a save must close only the window that started it, capture `Self` before the first `await`. Here the game’s save operation resumes on the UI thread. If the cached View has reopened, the saved handle cannot close its new opening.
 
@@ -71,7 +73,7 @@ await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 
 - Conflicting requests in a container run in submission order. Independent containers can progress separately. Each request waits for its own outcome and required cleanup.
 - Requesting the active operation’s container or an ancestor from its lifecycle still fails. Initializing and awaiting child containers is allowed.
-- Requests canceled in the queue never start. If the last request is withdrawn during an exit, let playback stop and the window recover. Disposing a parent still cleans up its subtree.
+- Requests canceled in the queue never start. Withdrawing the last ordinary close request during exit allows the window to recover unless [required dialog cleanup](modals-and-dialogs.md#when-an-answer-takes-effect) remains. Disposing a parent still cleans up its subtree.
 - When a registered page exits, the framework cancels active and queued requests in its child containers. It waits for child animations to stop writing and clean up before playing the exit. New child requests during that interval are cancelled. Reopening a cached page preserves the last committed tab.
 - [Transition effects](transitions.md) are optional. If an effect fails or cancels itself, the framework logs the original exception. Other effects and the window operation continue.
 - If window loading, required layout or native state changes fail, the framework attempts to restore the previous state and propagates the original error. Unsafe visibility, input or order restoration blocks further affected operations and requires explicit disposal.

@@ -70,7 +70,7 @@ host, loader, logger and mountElement are project implementations.
 
 ## Deliver asynchronous results
 
-If asynchronous work can finish on a worker and there is no UI `SynchronizationContext`, your host must implement `IUIFrameHost` because `IUIHost` alone cannot dispatch callbacks to the UI thread.
+Use one UI thread for the entire lifetime of `UIContext`. Your host must deliver external results on that thread. If the host has no UI `SynchronizationContext` and needs to dispatch callbacks, implement `IUIFrameHost`.
 
 In `IUIFrameHost.Observe`, deliver the completion callback on the UI thread that created the `UIContext` even if the task fails or is canceled. Run the wake callback from `RegisterCancellation` on that thread too. The framework handles the result and [invokes subsequent lifecycle callbacks](../manual/async-and-errors.md#resuming-on-the-ui-thread) there.
 

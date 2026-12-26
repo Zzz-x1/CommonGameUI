@@ -220,8 +220,8 @@ internal sealed partial class WindowRequest
         var history = Owner.Openings;
         int keep = target == null ? Math.Max(0, history.Count - 1) : history.IndexOf(target) + 1;
         if (target != null && keep == 0) throw new InvalidOperationException("Opening is no longer in this stack.");
-        // Never borrow the direct return effect from an expired dialog.
-        while (keep > 0 && history[keep - 1].Dialog?.Expired == true)
+        // Never borrow the direct return effect from a dialog awaiting removal.
+        while (keep > 0 && history[keep - 1].Dialog?.PendingRemoval == true)
             keep--;
         Next = keep == 0 ? null : history[keep - 1].Instance;
         Reason = Next == Current ? LifecycleReason.Show : LifecycleReason.Return;
@@ -564,7 +564,7 @@ internal sealed partial class WindowRequest
         if (!published) FinishPresentation(false);
     }
 
-    internal ValueTask Cleanup(bool published)
+    internal ValueTask Cleanup(bool published, WindowRef? failedDialog)
     {
         EndPreparation(published);
         if (!published) RollbackArguments();
@@ -586,13 +586,13 @@ internal sealed partial class WindowRequest
             RemoveOpenings();
             return ReleaseRemoved(discard: true);
         }
-        if (!published && Action == WindowAction.Close && Opening is { Published: true, Dialog.Settled: true })
+        if (failedDialog != null)
         {
             // A committed answer cannot be retried. Retire the unresponsive native
             // window after rollback and report the original write failure at delivery.
-            Dialog = Opening.Dialog;
-            Opening.Dialog = null;
-            return View!.DisposeAsync();
+            Dialog = failedDialog.Dialog;
+            failedDialog.Dialog = null;
+            return failedDialog.Instance!.DisposeAsync();
         }
         return !published && NewOpening && View!.State != NodeState.Detached
             ? View.DisposeAsync() : default;

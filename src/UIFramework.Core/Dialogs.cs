@@ -64,7 +64,9 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
     internal WindowRef? Opening;
     internal bool Answered, Cancelled;
     internal bool Settled => Answered || Cancelled || Result.IsCompleted;
-    internal bool Expired => !Answered && (Cancelled || Token.IsCancellationRequested);
+    // A previously queued modal can cover an answer before its close reaches the head.
+    // Remove that exact opening at publication just as for a covered cancellation.
+    internal bool PendingRemoval => Settled || Token.IsCancellationRequested;
 
     internal void Finish(ExceptionDispatchInfo? failure, List<UIOperation>? delivery)
     {
@@ -77,7 +79,7 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
         if (failure == null && !Answered)
             failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(Token));
         Result.Finish(failure);
-        if (delivery == null) Result.Resume();
+        if (delivery == null) Result.Resume(Owner.Context);
         else delivery.Add(Result);
     }
 }

@@ -35,7 +35,7 @@ internal sealed partial class UIKernel
 
     internal void CompleteRegistered(ContainerOperations.Request request)
     {
-        if (_registeredStopped) request.Deliver();
+        if (_registeredStopped) request.Deliver(ui);
         else _registeredResults.Enqueue(request);
     }
 
@@ -94,7 +94,7 @@ internal sealed partial class UIKernel
     {
         // A continuation may dispose the context and drain the remaining results.
         while (_registeredResults.Count != 0)
-            _registeredResults.Dequeue().Deliver();
+            _registeredResults.Dequeue().Deliver(ui);
     }
 
     partial void ShutdownRegistered()

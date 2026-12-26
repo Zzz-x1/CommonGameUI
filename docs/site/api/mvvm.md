@@ -40,7 +40,7 @@ ValueTask DisposeAsync();
 
 命令内等待 Runtime 关闭时，先结束绑定，VM 保留到命令返回后释放。外部 `DisposeAsync` 等待完整释放；`IsDisposed` 表示完整清理已经结束。
 
-释放 VM 的异步工作可以在后台完成。框架仍在所属 UI 线程释放资产并清理同一绑定作用域中的其他 VM。运行时处理后续作用域和 Core 继续清理节点时也都在该线程执行。首项失败也会继续必要清理，保留首个原始异常和后续错误。
+只在 UI 线程更新和释放已绑定的 VM，`await` 之后也一样。资产释放、其余 VM 和作用域的清理，以及 Core 的节点清理也在该线程执行。首项失败也会继续必要清理，保留首个原始异常和后续错误。
 
 Unity 和 Godot 自动驱动刷新。[自定义宿主](../integrations/custom-engine.md#转交异步结果)在 UI 线程上创建 `MvvmRuntime`，用 `MvvmFrameDriver.Attach(runtime)` 登记，在每帧的 UI 刷新点调用一次 `Tick()`。等待命令或清理完成时，包括关闭期间，也要在同一线程继续处理原宿主的回调并调用 `Tick()`。无引擎测试可用 `runtime.FlushBindings()` 同步刷新待处理的属性。延迟转换或显示失败时，帧入口会在执行其余绑定后传播原始异常。
 

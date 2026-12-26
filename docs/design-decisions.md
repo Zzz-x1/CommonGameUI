@@ -47,6 +47,8 @@
 
 基于 C# 的渲染无关 UI 管理框架，可集成到使用 C# 的游戏引擎。开箱即用、简单易上手、API 简洁，支持快速原型、复杂项目与高扩展性。
 
+**仅支持单线程使用。** 框架从创建到销毁只在所属 UI 线程上运行。异步操作可以跨帧，多条请求可以同时等待，所有框架调用仍由同一 UI 线程执行。多线程使用和线程安全不属于设计、验收或缺陷审查范围。详见[第 47.2 节](#472-内核架构与执行时序)。
+
 新引擎需要相应适配器，不能承诺未经适配即可运行。
 
 长期 Demo（已确认）：Godot 项目作为本工程持续维护的 Demo，也是实际验证/测试载体。Demo 随框架已实现功能更新迭代，不是一次性验证项目，维护范围不限于 V1。初版已创建于 `Demo/Godot`，采用 Godot 4.7.2 .NET。V1 交付安排维护在 V1 开发文档。
@@ -1157,7 +1159,7 @@ await modals.CloseToAsync(shop); // 保留这个商店实例，移除其上的�
 
 Shared 遮罩保留并移到目标下；PerModal 仅最顶层遮罩播放隐藏动画，被移除的中间遮罩直接隐藏并释放，目标自己的遮罩保留。普通关闭最后项仍隐藏并释放其遮罩。显示和资源持有按节点销毁契约归还。
 
-结果等待契约：未提交结果的 Dialog 被单步/批量关闭或销毁时，ShowDialogAsync 以取消结束，不伪造 false/default；提交过的结果在关闭与全部相关清理完成后返回。明确的调用者取消优先于结果；否则已经提交的结果优先于销毁带来的生命周期取消。ShowDialogAsync 共享正在进行的关闭结果，不重复发起 Close；外部关闭失败传播原异常，等待取消时的清理失败附加到原取消异常。未回答的 Dialog 关闭失败且已恢复时，仍可继续回答并正常关闭；已回答 Dialog 的失败不通过自动重试隐藏。直接销毁同样等待销毁完成。
+**结果等待。** 注册式与强类型提问都遵循[第 47.5 节](#结果弹窗的作答排队与取消)。未作答的弹窗被单独关闭、批量移除或销毁时，`ShowDialogAsync` 在必要清理完成后交付取消。若外部关闭失败且未作答的弹窗已恢复，玩家仍可继续作答。已受理答案或取消的弹窗在关闭或清理失败时交付原始错误。
 
 Demo 使用商店 → 商品详情 → 确认订单 → 原商店的纯 UI 流程，无 Gameplay。确认页使用普通业务 Node，显式调用 CloseTo 后更新保留商店的订单展示，不强制所有确认 UI 都是结果弹窗。结果等待语义由核心及真实引擎自测另外覆盖。
 
@@ -2227,6 +2229,8 @@ async Task SellAsync(int equipmentId)
 
 ### 42.4 页面首选焦点
 
+以下记录注册式适配器已有的焦点辅助行为。具体控件的选择、导航与恢复由引擎和项目管理，统一边界见[第 47 节](#引擎与项目管理控件焦点)。
+
 Unity 原生节点基类提供可序列化的 `Selectable` 引用，Godot 原生节点基类提供 `[Export] Control` 引用。Inspector 中直接拖控件即可。基类默认返回该引用；动态页面可覆写同名同步方法。Core 和项目业务均无需通过字符串路径查找焦点。
 
 ```csharp
@@ -2513,7 +2517,7 @@ A–D 已分别实现。自定义引擎宿主需迁移焦点接口；自定义�
 
 | 玩家或开发者需要什么 | 判定 | 当前做法与边界 |
 | --- | --- | --- |
-| 弹窗打开锁背景点击，关闭后回到仍有效的原控件 | 直接 | 模态输入、原生焦点捕获与恢复已有专项；不涵盖项目私自监听的全局输入。 |
+| 弹窗打开锁背景点击，关闭后回到仍有效的原控件 | 组合 | 框架阻止背景页通过托管回调发起业务操作。原生焦点与直接事件由引擎和项目处理。 |
 | 手柄返回背包自动选中原装备；装备已售出选分类 | 缺口 | 当前可手动记录和选中。跨 Stack 的条目焦点和声明式候选尚未统一；第 42 节 B 针对此项。 |
 | 删除存档默认选“取消”，焦点在页签标题时切页 | 组合 | 可用引擎初始焦点和页面钩子实现；需按窗口区分默认按钮，不能依赖资源中控件排序。 |
 | 鼠标、手柄、键盘混用，热键提示换图 | 组合 | 原生导航和项目操作映射生成事件；输入设备切换、图标、键位重绑、冲突检测由项目定。 |
@@ -2686,9 +2690,9 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 **一个宿主 UI 线程拥有全部 UI 工作。** 从创建到销毁，`UIContext`、节点、容器、View、绑定和 `UIOperation` 都只在所属 UI 线程使用。请求、查询、推进、登记等待、读取结果、提交、通知、取消处理、清理及恢复等待者均遵循此规则。入口沿用宿主访问检查，错误线程在访问状态或调用用户代码前明确失败。已完成的操作也不例外。
 
-**框架在所属 UI 线程修改状态、调用每个生命周期回调。** 外部异步工作可以在工作线程成功、失败或取消。框架等待结束后，先经原宿主的现有机制回到 UI 线程，再读写状态、处理错误、执行清理或调用下一个回调。内外层等待都遵守此约定。没有 `SynchronizationContext` 时，原宿主仍须在所属 UI 线程处理回执，直到清理结束。沿用现有帧入口，不新增锁、并发集合或调度器。
+**宿主负责交付外部结果。** 外部任务只提供数据或完成信号。宿主在创建 `UIContext` 的 UI 线程交付结果，框架在该线程处理成功、失败和取消，继续清理或调用下一个生命周期回调。等待和关闭期间，宿主持续在该线程处理回执，直到清理完成。
 
-**业务自行管理方法内的线程切换。** 框架从 UI 线程调用异步方法。业务方法内部等待外部任务后，若在工作线程继续，须自行回到 UI 线程才能访问控件、已绑定的 VM 或框架 API。
+**业务代码负责在 UI 线程恢复。** 例如收到网络响应后，项目先把数据交回 UI 线程，再更新已绑定的 VM 或打开结果页。框架不接受跨线程调用。
 
 **取消能唤醒挂起操作。** `CancellationToken.Register` 可能在发出取消的线程同步执行。可跨线程触发的注册由宿主或适配器接收，回调只转交信号，不能从工作线程调用内核回执、访问操作记录或修改控件。只在 UI 线程取消的令牌可以直接在该线程登记。待处理取消须能独立唤醒挂起项，无需等待资源完成或逐帧扫描。复核时在 UI 线程最后检查一次普通取消，按第 47.7 节截止。
 
@@ -2839,7 +2843,9 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 #### 输入保护
 
-**节点自己的控件能否响应新输入，由 `IsInteractive` 统一判定。** 商店内弹出确认框后，商店的购买按钮不能再触发，确认框里的按钮仍可用。公开的 `IsInteractive` 对商店返回 `false`，对已完成入场且未受保护的确认框返回 `true`。原生层级仍需把输入传到确认框，因此 Core 内部通过 `CanRouteInput` 判断祖先通路。遮罩、原生层级启停和焦点遍历沿用通路判断。模态期间，只有输入所有者及其后代可以响应自己的控件。引擎负责射线检测、焦点和事件派发。
+**框架通过 `IsInteractive` 判断所属节点能否开始新操作。** 商店内弹出确认框后，商店的 `IsInteractive` 为 `false`，绑定的购买操作不能再触发。已完成入场且未受保护的确认框仍可交互。Core 内部的 `CanRouteInput` 保留经过祖先到达确认框的原生通路。模态期间，只有 `UIContext.InputOwner` 指向的弹窗及其子树可以接受新的框架输入。
+
+**事件归属。** `BindClick`、`BindDismiss`、MVVM 命令和双向写回遵守框架输入保护。直接注册的 Unity `Button.onClick`、Godot `Pressed` 和自定义按键处理由项目负责。建议使用 `BindClick`，或在原生回调执行操作前检查所属 View 的 `IsInteractive`。引擎仍可能派发原生事件或改变控件状态，详见[输入与焦点](site/manual/input-and-focus.md)。
 
 **打开新弹窗前检查容器激活状态和输入归属。** 强类型与注册式弹窗在容器的 `IsActive` 为 `false` 或其他 Modal 容器已占用输入时，以 `InvalidOperationException` 失败，不加载资源、不创建遮罩、不占用输入。`EnqueueDialogAsync` 在轮到本次请求时检查。
 
@@ -2907,7 +2913,7 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 #### 阶段 4 · Escape、遮罩与关闭按钮
 
-**已落地的强类型路径。** [弹窗定义与会话](../src/UIFramework.Core/Dialogs.cs)使用 `Window<TView, TArgs, TResult>` 和 `Dialog<TArgs, TResult>`。固定问题可用 `Dialog<TResult>` 和 `Window<TView, ValueTuple, TResult>`，调用时省略参数。[显示与交付](../src/UIFramework.Core/UIKernel.Modals.cs)复用现有 UI 线程帧内核。`CloseCurrentAsync()` 操作强类型历史。注册式窗口显式传 `playAnimation`，仍沿用原有转场、焦点与会话规则。同一已打开的栈使用同一套接口。
+**已落地的强类型路径。** [弹窗定义与会话](../src/UIFramework.Core/Dialogs.cs)使用 `Window<TView, TArgs, TResult>` 和 `Dialog<TArgs, TResult>`。固定问题可用 `Dialog<TResult>` 和 `Window<TView, ValueTuple, TResult>`，调用时省略参数。[显示与交付](../src/UIFramework.Core/UIKernel.Modals.cs)复用现有 UI 线程帧内核。`CloseCurrentAsync()` 操作强类型历史。注册式窗口可通过 `playAnimation` 控制转场，两套接口共用下文的作答、取消和清理规则。同一已打开的栈使用同一套接口。
 
 **已确定由 View 决定如何响应。** 玩家按 Escape 或点击弹窗外的遮罩时，View 可以提交答案、取消本次提问，或保持打开继续等待。以恢复默认设置为例，Escape 可以等同于点“否”，而误点遮罩仍保留问题。这里处理玩家输入，调用方取消、程序关闭和销毁沿用各自的生命周期规则。
 
@@ -2996,23 +3002,27 @@ public sealed class ConfirmView : Dialog<string, bool>
 
 #### 结果弹窗的作答、排队与取消
 
-**玩家提交答案时确定结果，弹窗关闭和必要清理成功后交付。** `Complete(true)` 或 `Complete(false)` 首次被有效接受时，答案归属这一次打开。此后调用方取消等待，不再撤销答案，也不会中断必要的关闭流程。`ShowDialogAsync` 和 `EnqueueDialogAsync` 都在关闭及必要清理结束后交付答案。关闭或清理失败时，调用方收到原始异常。
+**一次打开只接受一个结果。** 注册式 `DialogNode<TResult>` 的 `ShowDialogAsync<T, TResult>(...)` 与强类型 `Dialog<TArgs, TResult>` 的 `ShowDialogAsync(window, ...)` 遵循同一规则。排队提问 `EnqueueDialogAsync` 显示后也适用。
+
+**先确定结果，再交付。** 在 UI 线程调用 `Complete(value)` 时，若调用方令牌已经取消，即使取消回调尚未执行，也按取消处理。否则第一次有效作答立即记入本次打开，早于任何异步回调或交付。答案或取消一旦确定，忽略本次后续作答。已经接受的答案不会因之后取消而改变。`ShowDialogAsync` 等关闭和必要清理成功后才交付答案或取消。若关闭或必要清理失败，向调用方传播原始异常。
 
 **以确认购买为例。** [购买流程](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L35)收到肯定答案后才继续。即使退场动画期间调用方取消，只要关闭及清理成功，调用方仍收到 `true`。业务自行判断此时是否仍满足购买条件。弹窗只负责交付选择。
 
 | 同一次弹窗的时序 | 调用方收到的结果 |
 | --- | --- |
-| 接受答案前，调用方取消等待 | 正常关闭和清理后，任务以取消结束 |
+| 调用方先取消，随后在同一帧调用 `Complete(true)` | 正常关闭和清理后交付取消 |
 | 未作答的弹窗被独立弹窗覆盖时受理取消 | 下一次安全提交只移除原弹窗，必要清理结束后交付取消，无需等待上层关闭 |
 | 商店打开确认框后隐藏，根容器显示重连提示，此时取消未作答的确认框 | 确认框清理后交付取消，重连提示保留输入与焦点。即使取消前已重新显示商店，结果也相同 |
 | 玩家点“取消”，弹窗接受 `Complete(false)` | 正常关闭和清理后，返回 `false` |
-| 接受 `Complete(true)` 后，调用方在退场或清理期间取消 | 正常关闭和清理后，返回 `true` |
-| 已接受答案，关闭或必要清理失败 | 传播原始异常，保留后续清理错误 |
+| 接受 `Complete(true)` 后，同帧又调用 `Complete(false)` 或取消令牌 | 正常关闭和清理后，返回 `true` |
+| 已接受答案或取消，关闭或必要清理失败 | 传播原始异常，保留后续清理错误 |
 | 弹窗已经重开，旧答案才送达 | 旧结果只交给上次的等待者，新弹窗继续等待自己的答案 |
 
-**答案归属。** 每次打开分别记录是否已作答、答案和关闭任务。内核以接受答案和受理取消的先后为准，避免由异步回调先后决定结果。首次接受后停止接收新答案，关闭请求只入队，由内核调度退场和输入保护。既有[取消优先规则](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/docs/design-decisions.md?plain=1#L1161)随重写替换。[等待答案](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L1010)和[启动关闭](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L916)两处都要遵循同一规则。
+**关闭归属。** 确定答案或取消后，框架通过现有内核排队关闭这一次打开，保留容器寿命和停机保护。已有关闭正在进行时协调同一次退场和清理，关闭通知和释放各执行一次。业务发起的普通关闭仍可独立撤回。撤回普通请求不能撤销框架必须完成的清理。旧请求不能关闭后来打开的弹窗，即使复用了同一个实例。提交时按有效栈恢复输入归属，保留适配器已有的焦点处理，清理被覆盖的弹窗不得抢走上层弹窗的输入或焦点。
 
-**Modal 提供两种提问方式。** `ShowDialogAsync` 可直接发起嵌套确认，默认拒绝重复的单实例提问。`EnqueueDialogAsync` 等同一个 Modal 容器空闲后再显示。两者使用同一份强类型窗口定义，每次调用返回独立的 `UIOperation<TResult>`。
+**线程边界。** 在所属 UI 线程作答或取消。宿主在该线程交付取消信号，内核负责调度关闭、调用生命周期回调和交付结果。
+
+**强类型 Modal 提供两种提问方式。** `ShowDialogAsync` 可直接发起嵌套确认，默认拒绝重复的单实例提问。`EnqueueDialogAsync` 等同一个 Modal 容器空闲后再显示。两者使用同一份强类型窗口定义，每次调用返回独立的 `UIOperation<TResult>`。
 
 | 同一容器中的调用 | 已有同一单实例弹窗等待作答时 | 答案归属 |
 | --- | --- | --- |
@@ -3020,7 +3030,7 @@ public sealed class ConfirmView : Dialog<string, bool>
 | `EnqueueDialogAsync` | 按受理顺序排队，整个容器空闲后才显示 | 每个请求只得到自己那次提问的结果 |
 | 多次等待已取得的 `UIOperation<TResult>` | 不再发起提问 | 所有等待者读取同一个结果 |
 
-**重复调用与重复等待。** [旧测试](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerSingleTests.cs#L94)中两次无参调用共享了一次作答。重写后，只有显式传递同一份操作才会共享此次结果。若一个业务动作只允许执行一次，由一个入口负责提问和执行，其他入口可以等待整个业务操作。只共享答案仍会恢复每个等待者。
+**重复提问与重复作答。** 强类型入口可通过共享同一个操作等待同一答案。[注册式单实例](../tests/UIFramework.Tests/ContainerSingleTests.cs)沿用当前打开，重复无参调用共享该次结果。两套入口均忽略已确定结果后的重复作答。若一个业务动作只允许执行一次，由一个入口负责提问和执行，其他入口可以等待整个业务操作。
 
 **如何选择。** [设置页恢复默认值](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/SettingsView.cs#L26)使用 `ShowDialogAsync`。同一按钮的重复点击由输入保护处理。下一个问题取决于上一个答案时，直接在 `await` 之后决定是否发起下一次调用。
 
@@ -3050,7 +3060,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 | 甲的必要清理完成 | 本次结果以取消结束，不返回 `false` | 可以继续显示 |
 | 此后重连关闭 | 不再成为返回目标 | 直接回到仍然有效的下层界面 |
 
-**提交冲突处理。** [现有取消清理](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L910)可能进入[仅允许关闭栈顶的路径](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L781)。强类型内核按原打开记录处理取消。若上层也在关闭且尚未通过最终复核，重新核对恢复目标，跳过甲。已含甲的批量关闭共用一次移除和清理。若批量关闭撤销，甲的取消仍然有效。已越过截止点的批次不重写，后到的取消进入下一次安全提交。参考[批量返回用例](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/ContainerReturnTests.cs#L190)。
+**提交冲突处理。** 按原打开记录处理取消。若上层也在关闭且尚未通过最终复核，重新核对恢复目标，跳过甲。已含甲的批量关闭共用一次移除和清理。若批量关闭撤销，甲的取消仍然有效。已越过截止点的批次不重写，后到的取消进入下一次安全提交。参考[批量返回用例](../tests/UIFramework.Tests/ContainerReturnTests.cs)。
 
 **嵌套确认和排队请求的区别。** [Unity 设置页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L112)在 Modal 中，玩家点击[恢复默认设置](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/SettingsView.cs#L26)时，`ShowDialogAsync` 可以在设置上方发起确认。后台用 `EnqueueDialogAsync` 提交的邀请继续等待。两者即使都使用 `Views.Confirm`，尚未显示的邀请也不占用该定义。
 
@@ -3253,6 +3263,8 @@ private async Task ShowRewardAsync()
 | 新建跨帧操作及其完成记录 | 先保证重复等待安全，记录每次创建和首次挂起的分配 |
 | 多等待者、取消和异常 | 分别记录临时存储和错误信息的成本 |
 
+**完成回调。** 操作完成前登记的 `OnCompleted` 回调按登记顺序逐个执行。若某次回调同步抛错，框架通过 `UIContext.Report` 记录原始异常，继续交付给其他等待者和同批操作。操作本身的结果、取消或失败保持不变。操作完成后手动登记的回调立即执行，异常直接返回给调用方。
+
 **完成记录的寿命。** `var saved = op` 保留操作后，框架无法知道业务何时会对副本再次 `await`。不能在首次读取结果时复用其底层完成记录。版本号能够识别失效记录，无法还原被覆盖的旧结果。可优先回收调度槽位和已结束的等待节点。参考 [.NET 关于池化来源与重复等待的说明](https://devblogs.microsoft.com/dotnet/understanding-the-whys-whats-and-whens-of-valuetask/)。
 
 #### 并行等待多个窗口
@@ -3276,7 +3288,7 @@ private async Task ShowRewardAsync()
 | 提交后仍在必要清理时，内核调度到同一目标的新关闭 | 等待该次清理，保留成功或原始错误 |
 | 原关闭已成功结束，又请求关闭原引用 | 目标已满足，内核交付成功。即使同一实例已经重开，也不影响新窗口 |
 
-**等待与请求分开。** 省略 `await` 或停止观察结果不会撤回请求。`WaitForCloseAsync(token)` 只观察打开会话，取消它只结束这次等待。对已接受答案的弹窗，框架仍须完成第 47.5 节规定的关闭和清理。
+**等待与请求分开。** 省略 `await` 或停止观察结果不会撤回请求。`WaitForCloseAsync(token)` 只观察打开会话，取消它只结束这次等待。对已接受答案或取消的弹窗，框架仍须完成第 47.5 节规定的关闭和清理。
 
 **释放与依赖。** 及时移除已结束的等待、令牌注册和临时引用。无目标返回依赖实际结构结果。复用已有关闭也要检查框架可见的循环等待。外部任务内部的依赖由项目负责。
 
@@ -4194,7 +4206,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 #### 引擎与项目管理控件焦点
 
-**通过现有生命周期回调自定义。** 引擎处理具体控件的选择和方向导航。Core 保障受保护区域和被模态遮挡的页面无法响应输入，确定整批最终激活状态后通知页面。页面可以沿用现有的 [Godot 激活回调](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/UINode.cs#L62) 和 [Unity 激活回调](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/UINode.cs#L65) 定制原生焦点。弹窗需要手柄默认选中取消时，可在该弹窗中覆写。普通页面无需写代码。多个节点可能同时激活，项目只在负责该交互的页面主动选中控件。
+**通过现有生命周期回调自定义。** 引擎和项目管理键盘与手柄导航、具体控件的选择和焦点恢复。Core 负责模态输入归属，阻止受保护或被遮挡的页面通过框架回调发起新操作，确定整批最终激活状态后通知页面。页面可以沿用现有的 [Godot 激活回调](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Godot/UINode.cs#L62) 和 [Unity 激活回调](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Unity/Runtime/UINode.cs#L65) 定制原生焦点。弹窗需要手柄默认选中取消时，可在该弹窗中覆写。普通页面无需写代码。多个节点可能同时激活，项目只在负责该交互的页面主动选中控件。
 
 ```csharp
 // Godot 确认框，取消按钮已显示且可聚焦
@@ -4206,9 +4218,9 @@ protected override void OnActivated(StateChangeContext context)
 
 **原生行为的边界。** [Unity uGUI 导航](https://docs.unity3d.com/Packages/com.unity.ugui@2.0/manual/script-SelectableNavigation.html)支持自动与显式路径，[EventSystem](https://docs.unity3d.com/Packages/com.unity.ugui@2.0/api/UnityEngine.EventSystems.EventSystem.html)允许项目设置选中对象。[Godot 键盘与手柄导航](https://docs.godotengine.org/en/stable/tutorials/ui/gui_navigation.html)支持焦点邻居和自动查找方向目标。控件隐藏后可能失焦，键盘和手柄首选项可能需要项目主动设置。仅依赖引擎不保证返回时自动定位原物品。
 
-**重写范围。** 移除 [Core 的焦点捕获](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Containers.cs#L188)、[历史恢复与首项搜索](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/UIContext.cs#L246)和 [宿主专用焦点契约](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/src/UIFramework.Core/Contracts.cs#L28)。不提供首选项列表、动态候选、返回焦点参数或可选的框架焦点服务。适配器仍须落实模态和转场输入保护，包括阻止背景确认键事件。项目需要恢复虚拟行时，可按业务 ID 取得最新绑定的格子后调用引擎接口。
+**当前范围。** 保留现有适配器的输入保护和焦点辅助行为。原生事件仍可能到达背景控件，切换按钮等控件也可能改变自身状态。框架保证[受管理的操作](#输入保护)遵守模态归属，无需额外扫描控件或引入焦点服务。项目需要恢复虚拟行时，可按业务 ID 取得最新绑定的格子后调用引擎接口。
 
-**Demo 与测试边界。** 将[确认框的取消按钮](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scenes/Client/Confirm.tscn#L26)和[购买页的按钮选择](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L169)移到相应项目页面的原生处理。移除[测试宿主](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/tests/UIFramework.Tests/CoreTests.cs#L45)的模拟默认选择。核心测试验证输入范围和回调时序，具体控件由项目 Demo 测试断言。
+**Demo 与测试边界。** 核心测试验证输入归属、回调时序和受保护的业务操作。项目在引擎中验证焦点选择、返回目标和原生导航。直接派发原生事件与触发框架回调分开记录。
 
 #### 一次切换统一选择一组转场效果
 

@@ -2,6 +2,8 @@
 
 用 C# 管理游戏 UI 的窗口、页面历史、Tab、弹窗与生命周期，控件和布局使用引擎原生资源。
 
+**CommonGameUI 仅支持单线程使用。** 所有框架 API 都在[创建 `UIContext` 的 UI 线程](manual/async-and-errors.md#在-ui-线程继续执行)上调用，`await` 之后也一样。
+
 | 入口 | 你将学到什么 |
 | --- | --- |
 | [Getting Started](getting-started/index.md) | 在 Godot 或 Unity 中创建并接入第一个窗口 |

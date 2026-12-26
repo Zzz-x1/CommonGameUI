@@ -69,7 +69,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         internal bool Settled;
         internal abstract Task Completion { get; }
         internal abstract Task InvokeAsync(CancellationToken cancellation);
-        internal abstract void Deliver();
+        internal abstract void Deliver(UIContext ui);
         internal void Release()
         {
             Registration.Dispose();
@@ -107,11 +107,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
             _value = await action(cancellation);
         }
 
-        internal override void Deliver()
+        internal override void Deliver(UIContext ui)
         {
             Result?.Finish(Failure == null ? null : ExceptionDispatchInfo.Capture(Failure));
             _delivered?.TrySetResult(true);
-            Result?.Resume();
+            Result?.Resume(ui);
         }
     }
 
@@ -558,7 +558,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         if (_active?.Joint is { } joint)
         {
             joint.Prepared.Finish(null);
-            joint.Prepared.Resume();
+            joint.Prepared.Resume(owner.Context);
         }
         if (!_advancing) Wake();
         return _commit.Task;

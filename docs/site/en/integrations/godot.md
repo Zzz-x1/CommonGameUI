@@ -2,6 +2,8 @@
 
 Follow [Godot Getting Started](../getting-started/godot.md) for setup.
 
+Create `UIContext` on Godot’s scene thread and use CommonGameUI only there. After loading data, [return to that thread](../manual/async-and-errors.md#resuming-on-the-ui-thread) before updating a bound ViewModel or opening a window.
+
 ## Resources and controls
 
 - Attach a business script inheriting the adapter UINode (Control) to the PackedScene root; register res:// paths.
@@ -15,6 +17,12 @@ var windows = await ui.Root.CreateContainerAsync<PanelContainerNode>("Windows", 
 var inventory = await windows.OpenAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
+
+## Native button events
+
+Configure focus neighbors and Tab order for keyboard and controller navigation. Select or restore the intended control with `GrabFocus()`. If Tab reaches a background button, Enter can still trigger its native signal or toggle its state.
+
+In a typed View, prefer `BindClick("Content/Sell", SellItem)`. If you subscribe directly with `button.Pressed += OnSellRequested`, manage the subscription yourself and [check the owning View](../manual/input-and-focus.md#native-events-and-custom-handlers) in the handler. Remove the listener when the owning View is disposed.
 
 ## Key points
 

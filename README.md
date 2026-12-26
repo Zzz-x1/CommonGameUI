@@ -2,6 +2,8 @@
 
 **CommonGameUI** 是纯 C#、渲染无关的游戏 UI 管理框架。节点管理界面关系，容器管理打开、切换和返回；控件与布局使用引擎原生资源。
 
+**仅支持单线程使用。** 所有框架调用都在创建 `UIContext` 的 UI 线程执行，包括查询、等待和清理。详见[异步操作与 UI 线程](docs/site/manual/async-and-errors.md#在-ui-线程继续执行)。
+
 [中文文档](docs/site/index.md) · [English documentation](docs/site/en/index.md)
 
 [更新日志](CHANGELOG.md) · 当前预发布版本：[v0.1.0-beta.3](https://github.com/Zzz-x1/CommonGameUI/releases/tag/v0.1.0-beta.3)。Unity 安装包附带 Debug DLL／PDB；先安装基础包，再按需安装 MVVM 包。Beta API 仍可能调整。

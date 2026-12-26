@@ -38,7 +38,7 @@ internal sealed class UIResources
         else entry.Holds++;
         try
         {
-            await WaitAsync(entry.Completion, token);
+            await new UIContext.CleanupTask(_context.Host, WaitAsync(entry.Completion, token));
             if (entry.Failure != null) { _failures.Remove(entry); entry.Failure.Throw(); }
             token.ThrowIfCancellationRequested();
             if (_disposed) throw new OperationCanceledException(_lifetime.Token);
@@ -60,7 +60,9 @@ internal sealed class UIResources
     {
         try
         {
-            entry.Resource = await _context.Loader.LoadAsync(entry.Path, _lifetime.Token)
+            var load = _context.Loader.LoadAsync(entry.Path, _lifetime.Token);
+            await new UIContext.CleanupTask(_context.Host, load);
+            entry.Resource = load.GetAwaiter().GetResult()
                 ?? throw new InvalidOperationException($"Loader returned no resource for '{entry.Path}'.");
         }
         catch (Exception ex)

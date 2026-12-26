@@ -2,6 +2,8 @@
 
 完整接入步骤见 [Godot Getting Started](../getting-started/godot.md)。
 
+在 Godot 场景线程上创建 `UIContext`，只在该线程使用 CommonGameUI。加载数据后，先[回到该线程](../manual/async-and-errors.md#在-ui-线程继续执行)，再修改已绑定的 ViewModel 或打开窗口。
+
 ## 资源与控件
 
 - PackedScene 根挂载继承适配 UINode 的业务脚本（Control），注册使用 res:// 路径。
@@ -15,6 +17,12 @@ var windows = await ui.Root.CreateContainerAsync<PanelContainerNode>("Windows", 
 var inventory = await windows.OpenAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
+
+## 原生按钮事件
+
+为键盘和手柄配置焦点邻居及 Tab 顺序。通过 `GrabFocus()` 选择或恢复目标控件。若 Tab 移到背景按钮，Enter 仍可能触发原生信号或改变选中状态。
+
+强类型 View 优先使用 `BindClick("Content/Sell", SellItem)`。若直接通过 `button.Pressed += OnSellRequested` 订阅事件，请自行管理订阅，在回调中[检查所属 View](../manual/input-and-focus.md#原生事件与自定义处理)。所属 View 销毁时要解除监听。
 
 ## 要点
 

@@ -70,7 +70,7 @@ host、loader、logger、mountElement 是项目实现。
 
 ## 转交异步结果
 
-如果异步工作可能在工作线程完成，且没有 UI 线程的 `SynchronizationContext`，宿主必须实现 `IUIFrameHost`，因为仅靠 `IUIHost` 无法将回调送回 UI 线程。
+从创建到销毁，`UIContext` 只在同一 UI 线程上使用。宿主在该线程交付外部结果。若没有 UI 线程的 `SynchronizationContext` 且需要转交回调，宿主须实现 `IUIFrameHost`。
 
 通过 `IUIFrameHost.Observe` 将任务完成回调交回创建 `UIContext` 的 UI 线程，成功、失败和取消都要转交。`RegisterCancellation` 的唤醒回调也在该线程执行。框架在此处理结果并[继续调用生命周期回调](../manual/async-and-errors.md#在-ui-线程继续执行)。
 

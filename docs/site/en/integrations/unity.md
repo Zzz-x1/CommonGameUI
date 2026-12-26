@@ -2,6 +2,8 @@
 
 Follow [Unity Getting Started](../getting-started/unity.md) for setup.
 
+Create `UIContext` on Unity’s main thread and use CommonGameUI only there. After loading data, [return to that thread](../manual/async-and-errors.md#resuming-on-the-ui-thread) before updating a bound ViewModel or opening a window.
+
 ## Resources and controls
 
 - Prefab roots use RectTransform and a business script inheriting the adapter UINode (MonoBehaviour) under Resources; register paths without extensions.
@@ -17,10 +19,16 @@ var inventory = await pages.PushAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
 
+## Native button events
+
+Use uGUI Navigation and the EventSystem to configure keyboard and controller navigation, select the initial control and restore focus. A direct submit to a background button can still invoke a native listener.
+
+In a typed View, prefer `BindClick("Content/Sell", SellItem)`. If you subscribe directly with `button.onClick.AddListener(OnSellRequested)`, manage the subscription yourself and [check the owning View](../manual/input-and-focus.md#native-events-and-custom-handlers) in the handler. Remove the listener when the owning View is disposed.
+
 ## Lifecycle and animation
 
 - Create configures a hidden persistent frame pump. Use BindLifetime for a Scene or GameObject; see [Lifecycle](../manual/lifecycle.md).
-- Input gates preserve business interactable state. EventSystem configures keyboard navigation.
+- Input protection preserves the button’s business-defined `interactable` setting.
 - Supports Timeline/PlayableDirector and non-looping legacy AnimationClips, both using unscaled time.
 - Resources requests cannot be canceled directly; releasing references does not immediately clear engine caches.
 
