@@ -2,6 +2,8 @@
 
 命名空间：UIFramework。以下列出签名与默认值；用法见 [Manual](../manual/concepts.md)。
 
+所有 API 仅限在[所属 UI 线程](../manual/async-and-errors.md#在-ui-线程继续执行)调用，包括查询、登记等待、读取已完成结果和释放资源。
+
 ## UIContext
 
 Root 为结构根；Register 同步且同类型重复注册报错。resource 为 null 表示无资源节点；属性资源由生成器传入，手写注册必须明确提供路径。`DefaultTransition` 初值是 `Transitions.None`，不能设 null。Dispose 重复调用共享结果。

@@ -68,7 +68,7 @@ Both typed `ShowDialogAsync(window, ...)` and registered `ShowDialogAsync<T, TRe
 
 The kernel queues the close for that exact opening. You do not need to call `CloseAsync` after answering. If a close is underway, cleanup runs once. Canceling a separate `CloseAsync` request cannot withdraw the required cleanup. Reopening a cached View starts a fresh question.
 
-`ShowDialogAsync` waits for the close and required cleanup. If either fails, the original error reaches the caller even when cancellation won. The framework processes external cancellation on the host’s UI thread, including on hosts without a synchronization context.
+`ShowDialogAsync` waits for the close and required cleanup. If either fails, the original error reaches the caller even when cancellation won. Call dialog APIs only on the UI thread.
 
 ## Registered windows with transitions
 

@@ -27,9 +27,9 @@ await ui.DisposeAsync();
 
 ## Resuming on the UI thread
 
-The framework changes state and invokes lifecycle callbacks on the host's UI thread. External tasks can finish on a worker. After success, failure or cancellation, the framework uses the host to resume on the UI thread before handling the result, cleaning up or invoking the next callback.
+**CommonGameUI supports a single UI thread only.** Use the thread that created `UIContext` for every framework call, including queries, awaiting `UIOperation`, reading completed results and releasing resources. Several requests can be pending across frames on that same thread.
 
-If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. Use `this.CloseAsync()` to close the opening current at the time of the call.
+For example, after fetching match results, return to the UI thread before updating a bound ViewModel or opening the results window. Your code is responsible for resuming there after an external `await`. Use `this.CloseAsync()` to close the opening current at the time of the call.
 
 If a save must close only the window that started it, capture `Self` before the first `await`. Here the game’s save operation resumes on the UI thread. If the cached View has reopened, the saved handle cannot close its new opening.
 

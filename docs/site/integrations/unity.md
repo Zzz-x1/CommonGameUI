@@ -2,6 +2,8 @@
 
 完整接入步骤见 [Unity Getting Started](../getting-started/unity.md)。
 
+在 Unity 主线程上创建 `UIContext`，只在该线程使用 CommonGameUI。加载数据后，先[回到该线程](../manual/async-and-errors.md#在-ui-线程继续执行)，再修改已绑定的 ViewModel 或打开窗口。
+
 ## 资源与控件
 
 - Prefab 根为 RectTransform，并挂载继承适配 UINode 的业务脚本（MonoBehaviour），保存在 Resources 下，注册路径不带扩展名。

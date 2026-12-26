@@ -2,6 +2,8 @@
 
 Follow [Godot Getting Started](../getting-started/godot.md) for setup.
 
+Create `UIContext` on Godot’s scene thread and use CommonGameUI only there. After loading data, [return to that thread](../manual/async-and-errors.md#resuming-on-the-ui-thread) before updating a bound ViewModel or opening a window.
+
 ## Resources and controls
 
 - Attach a business script inheriting the adapter UINode (Control) to the PackedScene root; register res:// paths.

@@ -2,6 +2,8 @@
 
 Follow [Unity Getting Started](../getting-started/unity.md) for setup.
 
+Create `UIContext` on Unity’s main thread and use CommonGameUI only there. After loading data, [return to that thread](../manual/async-and-errors.md#resuming-on-the-ui-thread) before updating a bound ViewModel or opening a window.
+
 ## Resources and controls
 
 - Prefab roots use RectTransform and a business script inheriting the adapter UINode (MonoBehaviour) under Resources; register paths without extensions.

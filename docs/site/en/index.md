@@ -2,6 +2,8 @@
 
 Manage game windows, page history, tabs, dialogs and lifecycle in C#. Use native engine resources for widgets and layout.
 
+**CommonGameUI is single-threaded.** Use all framework APIs on the [UI thread that created `UIContext`](manual/async-and-errors.md#resuming-on-the-ui-thread), including after an `await`.
+
 | Entry | What you will learn |
 | --- | --- |
 | [Getting Started](getting-started/index.md) | Create and connect your first window in Godot or Unity |

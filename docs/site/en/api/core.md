@@ -2,6 +2,8 @@
 
 Namespace: UIFramework. Signatures and defaults are listed below; see the [Manual](../manual/concepts.md) for usage.
 
+All APIs require the [owning UI thread](../manual/async-and-errors.md#resuming-on-the-ui-thread). This includes queries, registering a wait, reading a completed result and disposal.
+
 ## UIContext
 
 Root is structural. Register is synchronous and rejects duplicate types. Null resource means a resource-less node. The generator passes attribute paths; handwritten registration must supply them explicitly. `DefaultTransition` starts as `Transitions.None` and rejects null. Repeated disposal shares its outcome.
