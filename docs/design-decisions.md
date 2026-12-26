@@ -1840,6 +1840,10 @@ Godot 购买确认改为单个命令执行购买、CloseToAsync、奖励展示�
 
 安装模块后自动为 Context 创建 Runtime、配置节点扩展并接入引擎任务观察。普通 .NET 的项目启动入口由 Weaver 注入注册调用；Godot 源码插件通过模块入口注册宿主适配，Unity 通过原生运行时／编辑器加载入口注册。重复注册幂等，重复织入不重复添加启动调用。
 
+**直接构造独立 VM。** 背包界面通过 `CreateViewModel<T>` 或编辑器的 Create Instance 创建 VM 时，构造失败需保留业务抛出的原始异常。Weaver 在定义 VM 的程序集中为带公开无参构造的非抽象 `[ViewModel]` 类生成直接构造工厂，沿用程序集启动入口一次登记，直到请求创建时才执行构造。普通 C# 和 Godot `Resource` 共用此路径，运行时不反射构造。结构体参数和 Unity `ScriptableObject` 不生成独立工厂。
+
+创建先遵守引擎资产策略。有模板时克隆模板；无模板时优先使用当前 Runtime 的 `RegisterFactory`，其次由支持该类型的原生适配器创建，其余使用生成的工厂。缺少公开无参构造时，项目可通过 `RegisterFactory` 传入业务依赖。Unity 全局 VM 仍通过已登记的模板共享。
+
 项目只使用节点绑定和 `ui.GetMvvm().RegisterFactory(...)`、`ui.GetSharedViewModel(...)` 和 `ui.WhenMvvmIdleAsync()`。跨 Context 共享使用 second.ShareMvvm(first)，需在创建节点前配置；引用计数由内部维护，最后一个 Context 自动释放 Runtime。ConfigureMvvm 保留给模块适配、隔离预览及低层测试，不作为入门初始化步骤。
 
 两端 Demo 移除 Runtime 构造、启用和释放；项目订阅节点仅负责自身模型事件，不再承担 MVVM 生命周期。验证：核心 157、MVVM 34（包括无 VM 声明时的启动织入、自动初始化／释放、共享 Context 最后释放）、Godot 客户端 139、原生 MVVM 14、Unity Play Mode 26、WebGL IL2CPP 高裁剪 17 项通过。Godot 编辑器来源／Undo／配置恢复，Unity 编辑器 Undo／Prefab Override／预览恢复通过。源码构建无警告无错误，中英文文档链接／代码一致性及站点构建通过。

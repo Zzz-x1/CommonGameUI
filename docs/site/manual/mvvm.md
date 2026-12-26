@@ -202,6 +202,8 @@ public sealed class PlayerVm : GlobalViewModel
 | Manual | 业务服务已经创建的玩家状态 | 项目负责 |
 | Shared Asset | 多个窗口共享金币或设置 | 最后一个共享 Context 关闭 |
 
+普通 C# 和 Godot `Resource` 的 `[ViewModel]` 类有公开无参构造时，直接调用 `CreateViewModel<T>` 即可。若背包需要库存服务，在首次创建前用 `RegisterFactory` 传入依赖。
+
 ```csharp
 ui.GetMvvm().RegisterFactory(() => new InventoryVm(inventoryService));
 var inventory = this.CreateViewModel<InventoryVm>("Inventory");

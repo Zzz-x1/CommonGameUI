@@ -34,9 +34,11 @@ public sealed partial class ViewModelWeaver
         if (!startup.Body.Instructions.Any(i => i.Operand is MethodReference method && method.DeclaringType.FullName == Prefix + "MvvmModule" && method.Name == "Install"))
         { startup.Body.GetILProcessor().InsertBefore(startup.Body.Instructions[0], Instruction.Create(OpCodes.Call, Runtime("MvvmModule", "Install"))); Changed = true; }
         int count = 0;
-        foreach (var type in Types(_module.Types).Where(IsViewModel).ToArray()) if (Weave(type)) count++;
+        var models = Types(_module.Types).Where(IsViewModel).ToArray();
+        foreach (var type in models)
+            if (Weave(type)) count++;
         if (WeaveConverters()) count++;
-        GenerateRegistration(startup, dependencies ?? Enumerable.Empty<MethodReference>());
+        GenerateRegistration(startup, dependencies ?? Enumerable.Empty<MethodReference>(), models);
         Changed |= count != 0;
         return count;
     }

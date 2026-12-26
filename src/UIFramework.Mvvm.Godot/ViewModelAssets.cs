@@ -1,11 +1,13 @@
 using Godot;
-using System.Reflection;
 namespace UIFramework.Mvvm.Godot;
 public sealed class ViewModelAssets : IViewModelAssets
 {
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Resource, List<Action>> Containers = new();
     public bool CanCreate(Type type) => typeof(Resource).IsAssignableFrom(type);
-    public object CreateInstance(Type type) => Activator.CreateInstance(type)!;
+    public object CreateInstance(Type type)
+    {
+        return MvvmModule.CreateDefault(type);
+    }
     public bool IsAsset(object value) => value is Resource && value is IMvvmObject;
     public object Clone(object template) => ((Resource)template).Duplicate(false);
     public void Remap(object template, object instance, Func<object, object> resolveViewModel)

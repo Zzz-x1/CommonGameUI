@@ -202,6 +202,8 @@ The framework rejects independent SO creation, SO factory results, and direct sh
 | Manual | Player state already created by gameplay services | Project |
 | Shared Asset | Currency or settings shared across windows | Last sharing Context closes |
 
+Call `CreateViewModel<T>` directly for a plain C# or Godot `Resource` class marked `[ViewModel]` with a public parameterless constructor. If your inventory needs a service, supply it through `RegisterFactory` before creating the first instance.
+
 ```csharp
 ui.GetMvvm().RegisterFactory(() => new InventoryVm(inventoryService));
 var inventory = this.CreateViewModel<InventoryVm>("Inventory");
