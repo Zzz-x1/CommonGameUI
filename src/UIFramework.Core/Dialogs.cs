@@ -79,7 +79,7 @@ internal sealed class DialogSession(ModalContainerNode owner, UIOperation result
         if (failure == null && !Answered)
             failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(Token));
         Result.Finish(failure);
-        if (delivery == null) Result.Resume();
+        if (delivery == null) Result.Resume(Owner.Context);
         else delivery.Add(Result);
     }
 }

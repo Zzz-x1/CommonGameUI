@@ -1296,7 +1296,7 @@ internal sealed partial class UIKernel(UIContext ui)
         }
         _finished.Clear();
         foreach (var result in _delivery)
-            result.Resume();
+            result.Resume(ui);
         _delivery.Clear();
     }
 

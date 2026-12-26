@@ -12,6 +12,8 @@ Each call has its own result. Calls to `CloseAsync` can be canceled independentl
 
 When `CloseAllAsync()` cancels a pending `OpenAsync()`, awaiting the open throws `OperationCanceledException`. The framework skips error logging for normal request cancellation and still reports separate cleanup failures.
 
+Several callers can await the same `UIOperation`. The framework runs pending `OnCompleted` callbacks in registration order. If a callback throws synchronously, the framework logs the error and continues notifying the other callers. The operation keeps its original outcome. A callback registered manually after completion runs immediately and any exception goes directly to the caller.
+
 ## Usage
 
 Await tasks directly or observe them from the frame entry. Dispose Context before destroying engine mounts.

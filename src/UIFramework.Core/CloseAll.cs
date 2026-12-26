@@ -87,7 +87,7 @@ internal sealed class JointClose(ContainerOperations queue)
             if (--_remaining != 0) return;
             _stop.Dispose();
             Result.Finish(Failure);
-            Result.Resume();
+            Result.Resume(Queue.Owner.Context);
         });
     }
 }

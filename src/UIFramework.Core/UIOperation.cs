@@ -11,7 +11,8 @@ public class UIOperation : INotifyCompletion
     }
 
     private readonly int _thread = Environment.CurrentManagedThreadId;
-    private Action? _waiters;
+    // Keep one callback inline. Allocate a list only for a second registration.
+    private object? _waiters;
     private ExceptionDispatchInfo? _failure;
     private bool _completed;
     public bool IsCompleted
@@ -44,8 +45,14 @@ public class UIOperation : INotifyCompletion
 
     public void OnCompleted(Action continuation)
     {
-        if (IsCompleted) continuation();
-        else _waiters += continuation;
+        if (IsCompleted)
+            continuation();
+        else if (_waiters is List<Action> many)
+            many.Add(continuation);
+        else if (_waiters is Action first)
+            _waiters = new List<Action> { first, continuation };
+        else
+            _waiters = continuation;
     }
 
     public void GetResult()
@@ -61,12 +68,30 @@ public class UIOperation : INotifyCompletion
         _completed = true;
     }
 
-    internal void Resume()
+    internal void Resume(UIContext ui)
     {
         VerifyAccess();
         var waiters = _waiters;
         _waiters = null;
-        waiters?.Invoke();
+        if (waiters is Action single)
+            Invoke(ui, single);
+        else if (waiters is List<Action> many)
+        {
+            foreach (var callback in many)
+                Invoke(ui, callback);
+        }
+    }
+
+    private static void Invoke(UIContext ui, Action callback)
+    {
+        try
+        {
+            callback();
+        }
+        catch (Exception error)
+        {
+            ui.Report(error, "UIOperation.OnCompleted");
+        }
     }
 }
 
