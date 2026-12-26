@@ -422,6 +422,8 @@ Godot 的声明方式相同。内置 `Range.Value` 绑定以 `float` 读写，�
 
 ### 构建与注册
 
+Godot 和 .NET 项目用 `BaseOutputPath` 或 `dotnet build --artifacts-path` 更改输出目录时，MSBuild 会自动使用本次构建的 Weaver，无需配置工具路径。
+
 Roslyn 生成可补全的 C# 入口及强类型属性 Provider，Cecil 织入 VM 访问和 Provider 的注册入口。两者都是构建工具。Unity 的 MVVM UPM 包内含标记为 `RoslynAnalyzer` 的生成器。Godot／.NET 在入口项目和声明 VM、标记参数结构体、适配或 Provider 的类库中导入 `build/UIFramework.Mvvm.targets`。类库作为随项目复制的引用交付，启动和预览时会自动注册。共用参数的项目请参阅[程序集迁移步骤](../api/mvvm.md#生成的绑定成员)。
 
 运行时才能确定成员名时，使用引擎适配层的 `BindingTargets.Property(control, member)`。手工实现的 `IBindingTargetProvider` 也可向同一注册表提供定义。代码绑定、属性选择器和预览复用定义，每个控件实例独立持有订阅。

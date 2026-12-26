@@ -422,6 +422,8 @@ Godot uses the same declarations. Its built-in `Range.Value` target exposes a `f
 
 ### Build and registration
 
+When a Godot or .NET project changes its output directory with `BaseOutputPath` or `dotnet build --artifacts-path`, MSBuild locates the Weaver produced by that build automatically.
+
 Roslyn generates the typed C# surface and a strongly typed property provider. Cecil weaves VM access and emits the provider registration entry points. Both are build tools. Unity includes the generator as a `RoslynAnalyzer` in the MVVM UPM package. Godot and .NET projects import `build/UIFramework.Mvvm.targets` in the application and in each library declaring VMs, marked argument structs, adapters or providers. Reference these libraries as copy-local dependencies so their registrations are available at startup and in preview. For shared arguments, see the [assembly migration steps](../api/mvvm.md#generated-binding-members).
 
 For members known only at runtime, use the engine's `BindingTargets.Property(control, member)`. A handwritten `IBindingTargetProvider` can also supply definitions to the same registry. Code bindings, the property picker and preview share the resolved definition. Each control instance owns its subscription.

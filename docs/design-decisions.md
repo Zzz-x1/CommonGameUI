@@ -2146,6 +2146,8 @@ PresentationSession 统一记录结束任务与关闭信号，容器提交关闭
 
 Cecil 为带 Provider 标记或转换函数的程序集生成直接注册入口。Unity 在编辑器加载和游戏启动时调用，并让裁剪器处理只有注册入口的程序集。Godot／.NET 在模块初始化中直接调用复制到输出的已织入依赖库入口。重复织入和重复启动不会重复登记。内置控件的属性 Provider 从第 46 节的适配声明生成，沿用同一注册入口。
 
+Godot／.NET 的织入目标使用 MSBuild 返回的本次工具产物路径。重定向输出目录时不能读取默认目录中的旧 Weaver。常规 MVVM 回归使用独立的 `--artifacts-path` 验证此路径。
+
 现有业务绑定、控件引用和字符串路径沿用原配置。普通 VM 默认构造、Unity SO 序列化字段重映射和编辑器 VM 成员浏览沿用现有实现。
 
 验证：89 项 MVVM 测试通过，包括未被业务代码直接引用的类库、定义缓存失效、条目独立解绑及重复织入。Godot headless 绑定与编辑器预览、Unity 编辑器预览和禁用 Domain Reload 的连续两次 Play Mode 通过。Unity WebGL IL2CPP 高裁剪样例在浏览器通过 26 项检查，其中自定义转换器位于独立 asmdef。Unity 两个本地包中的三组 Debug DLL／PDB 已与编译输出逐一核对。完整 Godot Demo 自测在返回转场断言失败，修改前提交 258c316 同样复现。
