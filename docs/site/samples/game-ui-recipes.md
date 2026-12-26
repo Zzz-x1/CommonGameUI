@@ -62,14 +62,17 @@ await tabs.SwitchAsync(selected);
 
 [Modal](../manual/modals-and-dialogs.md) · [Panel](../manual/panels.md) · [转场](../manual/transitions.md)
 
-## 比赛结束时用结算页替换菜单
+## 比赛结束时关闭菜单并打开结算页
 
-在独立的 HUD 上方使用名为 `overlays` 的 Modal。在同一帧连续提交两个请求。内核在结算页准备完成后一次发布替换，避免中途把输入交回 HUD。准备失败或提交前撤回其中一个请求时，保留原来已经提交的菜单。
+把 HUD 放在 `overlays` 模态容器下方的独立层。同一帧提交两个请求，用 `Task.WhenAll` 等待两项操作的结果。
 
 ```csharp
-overlays.CloseAllAsync();
-await overlays.OpenAsync(Views.Result, result);
+var clear = overlays.CloseAllAsync();
+var showResult = overlays.OpenAsync(Views.Result, result);
+await Task.WhenAll(clear.AsTask(), showResult.AsTask());
 ```
+
+结算页仍在加载时，清空可以先完成。结算页打开失败或取消，已经关闭的菜单仍保持关闭。取消清空不会连带取消打开请求。两项操作之间 HUD 可能恢复输入。比赛结束后不再允许的操作，应由游戏在处理比赛结束事件时禁用。
 
 ## 查看背包时匹配成功
 

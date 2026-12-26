@@ -76,7 +76,9 @@ static UIOperation DestroyAsync(this IUINode node, CancellationToken cancellatio
 
 For a standalone node, `HideAsync()` and `ShowAsync()` change visibility and input eligibility when the kernel processes the request. Only Panel windows support individual visibility transitions. A Stack or Modal controls visibility through navigation.
 
-`CloseAllAsync()` closes the windows in one Panel, Stack or Modal and retains the container. See [match flow examples](../samples/game-ui-recipes.md#replace-match-menus-with-results). Await a `UIOperation` directly. When a callback requires a task, `operation.AsTask()` returns `Task` or `Task<T>` and preserves the operation’s result.
+`CloseAllAsync()` retains the target Panel, Stack or Modal. It cancels earlier pending opens in that container and closes all its open windows, including hidden ones, in one commit. Later opens have independent results and cancellation, even in the same frame. See [match flow examples](../samples/game-ui-recipes.md#close-match-menus-and-open-results).
+
+Await a `UIOperation` directly. When a callback requires a task, `operation.AsTask()` returns `Task` or `Task<T>` and preserves the operation’s result.
 
 ## WaitForCloseAsync
 

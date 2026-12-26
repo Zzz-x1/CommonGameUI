@@ -62,14 +62,17 @@ Retain selected for restoration. Disable Fold/Close controls outside the mount d
 
 [Modal](../manual/modals-and-dialogs.md) · [Panel](../manual/panels.md) · [Transitions](../manual/transitions.md)
 
-## Replace match menus with results
+## Close match menus and open results
 
-Use a Modal named `overlays` above a separate HUD layer. Queue both operations in the same UI frame. The kernel prepares the result before publishing the replacement. This avoids briefly returning input to the HUD. If the replacement fails or either request is canceled before commit, the previously committed menus remain open.
+Keep the HUD on a separate layer below the `overlays` Modal. Submit both requests in the same frame and use `Task.WhenAll` to observe both outcomes.
 
 ```csharp
-overlays.CloseAllAsync();
-await overlays.OpenAsync(Views.Result, result);
+var clear = overlays.CloseAllAsync();
+var showResult = overlays.OpenAsync(Views.Result, result);
+await Task.WhenAll(clear.AsTask(), showResult.AsTask());
 ```
+
+The clear can finish while the result is still loading. If the result fails or is canceled, menus that already closed stay closed. Canceling the clear does not cancel the open request. The HUD can regain input between the two operations. If the match has ended, disable gameplay actions in the game’s match-end handler.
 
 ## Start a match while inventory is open
 

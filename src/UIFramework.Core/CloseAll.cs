@@ -54,14 +54,13 @@ public abstract partial class ContainerNode
     }
 }
 
-// Only mixed containers need to rendezvous across the two existing queues.
-// A failed participant wakes the other even if it is still loading.
-internal sealed class JointClose(ContainerOperations queue, CancellationToken token,
-    UIOperation? result = null, CancellationToken replacement = default)
+// A single clear can have both typed and registered targets. Only those
+// two parts of the clear share a commit and report a single outcome.
+internal sealed class JointClose(ContainerOperations queue, CancellationToken token)
 {
-    private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(token, replacement);
+    private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(token, default);
     private int _remaining = 2;
-    internal readonly UIOperation Result = result ?? new(), Prepared = new();
+    internal readonly UIOperation Result = new(), Prepared = new();
     internal readonly ContainerOperations Queue = queue;
     internal CancellationToken Token => _stop.Token;
     internal ExceptionDispatchInfo? Failure;

@@ -109,7 +109,7 @@ public sealed class CloseAllTests
     }
 
     [Fact]
-    public async Task ModalReplacementCommitsOnceWithoutReactivatingCoveredWindowsOrHud()
+    public async Task ModalClearCancelsQuestionsAndRestoresHudBeforeSlowResult()
     {
         await using var ui = await Create();
         var room = Commit(panels.OpenAsync(menu));
@@ -123,29 +123,28 @@ public sealed class CloseAllTests
         int activated = hud.Activated;
         var notifications = new List<IUINode?>();
         top.Closed = bottom.Closed = () => notifications.Add(ui.InputOwner);
-        hudDisplay.EnableFailure = new Exception("HUD regained input during replacement.");
         var close = modals.CloseAllAsync();
         var result = modals.OpenAsync(delayed);
         host.Tick();
         Assert.ThrowsAny<OperationCanceledException>(() => queued.GetResult());
-        Assert.False(close.IsCompleted || result.IsCompleted || answer.IsCompleted);
-        Assert.Same(top, modals.Current);
-        Assert.False(top.IsInteractive || bottom.IsInteractive || hud.IsInteractive);
-        loader.Delayed.SetResult(new MemoryResource(loader.Ready));
-        host.Tick();
         close.GetResult();
-        var replacement = result.GetResult().View;
         Assert.ThrowsAny<OperationCanceledException>(() => answer.GetResult());
-        Assert.Equal(new IUINode?[] { replacement, replacement }, notifications);
+        Assert.Equal(new IUINode?[] { null, null }, notifications);
+        Assert.Null(modals.Current);
+        Assert.True(hud.IsInteractive && hudDisplay.Interactive);
+        Assert.Equal(activated + 1, hud.Activated);
         Assert.Equal(1, bottom.Activations);
         Assert.Equal(1, bottom.Closes);
         Assert.Equal(1, top.Closes);
         Assert.Equal(1, question.Closes);
+        host.Tick();
+        Assert.False(result.IsCompleted || hud.IsInteractive);
+        loader.Delayed.SetResult(new MemoryResource(loader.Ready));
+        host.Tick();
+        var replacement = result.GetResult().View;
         Assert.Same(replacement, ui.InputOwner);
         Assert.True(replacement.IsInteractive && room.View.IsVisible && hud.IsVisible);
-        Assert.Equal(activated, hud.Activated);
         Assert.False(hudDisplay.Interactive || room.View.IsInteractive);
-        hudDisplay.EnableFailure = null;
         var finish = modals.CloseAllAsync();
         host.Tick();
         finish.GetResult();
@@ -158,7 +157,7 @@ public sealed class CloseAllTests
     }
 
     [Fact]
-    public async Task StackReplacementUsesFreshIdentityAndNeverResumesCoveredPage()
+    public async Task StackClearAndLaterPushUseFreshIdentityWithoutResumingCoveredPage()
     {
         await using var ui = await Create();
         var definition = new Window<Menu>("Menu");
@@ -167,8 +166,12 @@ public sealed class CloseAllTests
         var second = Commit(stack.PushAsync(new Window<Other>("Second"))).View;
         var clear = stack.CloseAllAsync();
         var unrelated = panels.OpenAsync(menu);
-        var replacement = Commit(stack.PushAsync(definition));
+        var push = stack.PushAsync(definition);
+        host.Tick();
         clear.GetResult();
+        Assert.Empty(stack.History);
+        host.Tick();
+        var replacement = push.GetResult();
         Assert.True(unrelated.GetResult().View.IsInteractive);
         Assert.Same(replacement.View, Assert.Single(stack.History));
         Assert.NotSame(first, replacement.View);
@@ -231,35 +234,57 @@ public sealed class CloseAllTests
         Assert.Empty(host.Errors);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task EitherTokenCancelsTheEntireReplacementAndRestoresEveryPanel(bool cancelClose)
+    [Fact]
+    public async Task CancelingALaterOpenLeavesTheClearCommittedAndReleasesLateAssets()
     {
         await using var ui = await Create();
-        using var closeToken = new CancellationTokenSource();
-        using var openToken = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource();
         var first = Commit(panels.OpenAsync(menu)).View;
         var second = Commit(panels.OpenAsync(menu)).View;
-        var close = panels.CloseAllAsync(closeToken.Token);
-        var result = panels.OpenAsync(delayed, openToken.Token);
+        var close = panels.CloseAllAsync();
+        var result = panels.OpenAsync(delayed, stop.Token);
         host.Tick();
-        Assert.False(first.IsInteractive || second.IsInteractive);
-        (cancelClose ? closeToken : openToken).Cancel();
+        close.GetResult();
+        Assert.Equal(1, first.Closes);
+        Assert.Equal(1, second.Closes);
         host.Tick();
-        Assert.ThrowsAny<OperationCanceledException>(close.GetResult);
+        Assert.False(result.IsCompleted);
+        stop.Cancel();
+        host.Tick();
         Assert.ThrowsAny<OperationCanceledException>(() => result.GetResult());
-        Assert.True(first.IsInteractive && second.IsInteractive);
-        Assert.Equal(0, first.Closes + second.Closes);
         var late = new MemoryResource(loader.Ready);
         loader.Delayed.SetResult(late);
         host.Tick();
         Assert.Equal(1, late.Disposals);
-        Assert.Equal(2, panels.Children.Count);
+        Assert.Empty(panels.Children);
     }
 
     [Fact]
-    public async Task FailedResultLoadLeavesTheCommittedModalInControl()
+    public async Task CancelingClearLeavesBothPanelsIntactAndAllowsLaterOpen()
+    {
+        await using var ui = await Create();
+        var first = Commit(panels.OpenAsync(menu)).View;
+        var second = Commit(panels.OpenAsync(menu)).View;
+        var playback = new TaskCompletionSource<bool>();
+        second.Transition = Transitions.Async(context => playback.Task.WaitAsync(context.CancellationToken));
+        using var stop = new CancellationTokenSource();
+        var clear = panels.CloseAllAsync(stop.Token);
+        var result = panels.OpenAsync(menu);
+        host.Tick();
+        Assert.False(first.IsInteractive || second.IsInteractive || clear.IsCompleted);
+        stop.Cancel();
+        host.Tick();
+        playback.TrySetResult(true);
+        host.Tick();
+        host.Tick();
+        Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
+        Assert.True(first.IsInteractive && second.IsInteractive && result.GetResult().View.IsInteractive);
+        Assert.Equal(0, first.Closes + second.Closes);
+        Assert.Equal(3, panels.Children.Count);
+    }
+
+    [Fact]
+    public async Task FailedResultLoadCannotRestoreClearedModal()
     {
         await using var ui = await Create();
         var old = Commit(modals.OpenAsync(menu)).View;
@@ -268,37 +293,35 @@ public sealed class CloseAllTests
         var clear = modals.CloseAllAsync();
         var result = modals.OpenAsync(menu);
         host.Tick();
-        Assert.Same(failure, Assert.Throws<Exception>(clear.GetResult));
+        clear.GetResult();
+        host.Tick();
         Assert.Same(failure, Assert.Throws<Exception>(() => result.GetResult()));
-        Assert.Same(old, ui.InputOwner);
-        Assert.True(old.IsInteractive);
-        Assert.Equal(0, old.Closes);
-        Assert.False(hud.IsInteractive);
-        Assert.Same(old, Assert.Single(modals.Children));
+        Assert.Null(ui.InputOwner);
+        Assert.Equal(1, old.Closes);
+        Assert.True(hud.IsInteractive);
+        Assert.Empty(modals.Children);
     }
 
     [Fact]
-    public async Task APreCanceledResultLeavesMenusAndPendingInvitationsAlone()
+    public async Task APreCanceledResultDoesNotSaveMenusOrPendingInvitations()
     {
         await using var ui = await Create();
-        var old = Commit(modals.OpenAsync(menu));
+        var old = Commit(modals.OpenAsync(menu)).View;
         var pending = modals.EnqueueDialogAsync(invite);
         var clear = modals.CloseAllAsync();
         var canceled = modals.OpenAsync(menu, new CancellationToken(true));
         host.Tick();
-        Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
+        host.Tick();
+        clear.GetResult();
         Assert.ThrowsAny<OperationCanceledException>(() => canceled.GetResult());
-        Assert.True(old.View.IsInteractive);
-        Assert.False(pending.IsCompleted);
-        var close = old.CloseAsync();
-        host.Tick();
-        close.GetResult();
-        host.Tick();
-        Assert.IsType<Invite>(modals.Current);
+        Assert.ThrowsAny<OperationCanceledException>(() => pending.GetResult());
+        Assert.Equal(1, old.Closes);
+        Assert.Empty(modals.Children);
+        Assert.True(hud.IsInteractive);
     }
 
     [Fact]
-    public async Task InvitationsAfterTheCloseWaitForTheReplacement()
+    public async Task InvitationsAfterTheClearWaitForTheEarlierOpen()
     {
         await using var ui = await Create();
         _ = Commit(modals.OpenAsync(menu));
@@ -310,6 +333,7 @@ public sealed class CloseAllTests
         clear.GetResult();
         Assert.ThrowsAny<OperationCanceledException>(() => pending.GetResult());
         Assert.False(later.IsCompleted);
+        host.Tick();
         var close = result.GetResult().CloseAsync();
         host.Tick();
         close.GetResult();
@@ -318,27 +342,38 @@ public sealed class CloseAllTests
         Assert.False(later.IsCompleted);
     }
 
-    [Fact]
-    public async Task FailedNativeInputWriteRollsBackEveryPanel()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedNativeInputWriteInTheSameCommitRollsBackEveryPanel(bool mixed)
     {
         await using var ui = await Create();
+        CounterView? registered = null;
+        if (mixed)
+        {
+            ui.Register(() => new CounterView(), "Registered");
+            var open = panels.OpenAsync<CounterView>();
+            host.Tick();
+            registered = await open;
+        }
         var first = Commit(panels.OpenAsync(menu)).View;
         var second = Commit(panels.OpenAsync(menu)).View;
         var error = new IOException("Input write failed");
         var display = new Failure { Error = error };
         var clear = panels.CloseAllAsync();
-        var result = panels.OpenAsync(new Window<Failure>("Failure", () => display));
+        var result = stack.PushAsync(new Window<Failure>("Failure", () => display));
         host.Tick();
         Assert.Same(error, Assert.Throws<IOException>(clear.GetResult));
         Assert.Same(error, Assert.Throws<IOException>(() => result.GetResult()));
         Assert.True(first.IsInteractive && second.IsInteractive);
         Assert.True(((MemoryElement)first.Element!).Visible && ((MemoryElement)second.Element!).Visible);
         Assert.Equal(0, first.Closes + second.Closes);
-        Assert.Equal(2, panels.Children.Count);
+        Assert.Equal(mixed ? 3 : 2, panels.Children.Count);
+        if (registered != null) Assert.True(registered.IsInteractive && registered.IsVisible);
     }
 
     [Fact]
-    public async Task DelayedFirstModalAndQueuedInvitationsCannotReappearAfterReplacement()
+    public async Task DelayedFirstModalAndQueuedInvitationsCannotReappearAfterClear()
     {
         await using var ui = await Create();
         var opening = modals.OpenAsync(delayed);
@@ -348,7 +383,6 @@ public sealed class CloseAllTests
         var clear = modals.CloseAllAsync();
         var result = modals.OpenAsync(menu);
         host.Tick();
-        Assert.False(hud.IsInteractive || hudDisplay.Interactive);
         Assert.ThrowsAny<OperationCanceledException>(() => opening.GetResult());
         Assert.ThrowsAny<OperationCanceledException>(() => waiting.GetResult());
         Assert.ThrowsAny<OperationCanceledException>(() => queued.GetResult());
@@ -357,12 +391,13 @@ public sealed class CloseAllTests
         host.Tick();
         clear.GetResult();
         Assert.Equal(1, late.Disposals);
+        host.Tick();
         Assert.Same(result.GetResult().View, Assert.Single(modals.Children));
         Assert.True(result.GetResult().View.IsInteractive);
     }
 
     [Fact]
-    public async Task HiddenAndVisiblePanelsCloseOnceAndLaterRequestsWaitForTheReplacement()
+    public async Task HiddenAndVisiblePanelsCloseOnceAndLaterOpensProgressIndependently()
     {
         await using var ui = await Create();
         var old = Commit(panels.OpenAsync(menu));
@@ -376,17 +411,35 @@ public sealed class CloseAllTests
         var later = panels.OpenAsync(menu);
         var duplicate = old.CloseAsync();
         host.Tick();
-        Assert.False(close.IsCompleted || result.IsCompleted || later.IsCompleted || duplicate.IsCompleted);
-        loader.Delayed.SetResult(new MemoryResource(loader.Ready));
-        host.Tick();
         close.GetResult();
-        Assert.Same(result.GetResult().View, Assert.Single(panels.Children));
-        Assert.True(result.GetResult().View.IsInteractive);
         host.Tick();
         duplicate.GetResult();
+        Assert.False(result.IsCompleted);
         Assert.True(later.GetResult().View.IsInteractive);
+        loader.Delayed.SetResult(new MemoryResource(loader.Ready));
+        host.Tick();
+        Assert.True(result.GetResult().View.IsInteractive);
+        Assert.Equal(2, panels.Children.Count);
         Assert.Equal(1, active.Closes);
         Assert.Equal(1, hidden.Closes);
         Assert.Equal(1, hidden.Exits);
+    }
+
+    [Fact]
+    public async Task ASecondClearSupersedesOnlyTheInterveningOpen()
+    {
+        await using var ui = await Create();
+        var old = Commit(panels.OpenAsync(menu)).View;
+        var first = panels.CloseAllAsync();
+        var intervening = panels.OpenAsync(delayed);
+        var second = panels.CloseAllAsync();
+        var result = panels.OpenAsync(menu);
+        for (int i = 0; i < 4; i++)
+            host.Tick();
+        first.GetResult();
+        Assert.ThrowsAny<OperationCanceledException>(() => intervening.GetResult());
+        second.GetResult();
+        Assert.Equal(1, old.Closes);
+        Assert.Same(result.GetResult().View, Assert.Single(panels.Children));
     }
 }

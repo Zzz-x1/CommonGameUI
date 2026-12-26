@@ -76,7 +76,9 @@ static UIOperation DestroyAsync(this IUINode node, CancellationToken cancellatio
 
 独立节点的 `HideAsync()` 和 `ShowAsync()` 在内核调度时更新可见性和输入资格。只有 Panel 窗口支持单独的显隐转场，Stack 和 Modal 窗口由导航操作控制显示。
 
-`CloseAllAsync()` 关闭指定 Panel、Stack 或 Modal 内的窗口，保留容器。见[比赛流程示例](../samples/game-ui-recipes.md#比赛结束时用结算页替换菜单)。可直接等待 `UIOperation`。回调要求任务时，`operation.AsTask()` 返回 `Task` 或 `Task<T>` 并保留原操作结果。
+`CloseAllAsync()` 保留目标 Panel、Stack 或 Modal。它取消该容器中先前尚未提交的打开请求，一次提交所有已打开窗口的关闭，包括隐藏窗口。即使同帧提交，后续打开请求也各自取消、各自返回结果。见[比赛流程示例](../samples/game-ui-recipes.md#比赛结束时关闭菜单并打开结算页)。
+
+可直接等待 `UIOperation`。回调要求任务时，`operation.AsTask()` 返回 `Task` 或 `Task<T>` 并保留原操作结果。
 
 ## WaitForCloseAsync
 

@@ -612,6 +612,39 @@ public sealed class EmbeddedPageTests
         }
     }
 
+    [Fact]
+    public async Task ClearDetectsLostPanelWhileWaitingForTabPlaybackToStop()
+    {
+        await using var ui = await Create();
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        root.Resources["Details"] = new Display();
+        root.Resources["Notice"] = new Display();
+        var opening = panels.OpenAsync(bag);
+        var details = panels.OpenAsync(new Window<Details>("Details"));
+        host.Tick();
+        opening.GetResult();
+        var writer = new TaskCompletionSource<bool>();
+        var child = view.Tabs.HideAsync(transition: Transitions.Async(_ => writer.Task));
+        host.Tick();
+        var clear = panels.CloseAllAsync();
+        var later = panels.OpenAsync(new Window<WindowViewForClock>("Notice"));
+        host.Tick();
+        var waiting = !clear.IsCompleted && !child.IsCompleted;
+        var destroy = details.GetResult().View.DestroyAsync();
+        host.Tick();
+        host.Tick();
+        writer.SetResult(true);
+        for (int i = 0; i < 4; i++)
+            host.Tick();
+        Assert.True(waiting);
+        destroy.GetResult();
+        Assert.ThrowsAny<OperationCanceledException>(child.GetResult);
+        Assert.Throws<ObjectDisposedException>(clear.GetResult);
+        Assert.True(view.IsInteractive && later.GetResult().View.IsInteractive);
+        Assert.DoesNotContain(host.Errors, error => error is NullReferenceException);
+    }
+
     // The public API rejects new switches during exit. Hide the existing groups
     // from the early cancellation pass only, so final validation encounters real writers.
     private void StartExitWithoutEarlyCancellation(params PageView[] pages)

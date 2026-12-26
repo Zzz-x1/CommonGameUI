@@ -12,7 +12,7 @@ internal sealed partial class WindowRequest
     internal List<UIOperation>? Dependencies;
     internal readonly ContainerNode Owner;
     internal readonly WindowAction Action;
-    internal bool ClosingAll;
+    internal bool ClosingAll => Action == WindowAction.CloseAll;
     internal IUITransition? Transition;
     private WindowChannel? _channel;
     private readonly WindowInstanceMode _mode;
@@ -205,7 +205,7 @@ internal sealed partial class WindowRequest
                 return !Revoked && _parent is { Published: true } && tabs.ParentView.Window == _parent.Instance &&
                     (_page?.View == null || _page.View.State is NodeState.Ready or NodeState.Initializing);
             if (Opening != null && (View is not { State: NodeState.Ready } || Opening.Instance != View ||
-                (NewOpening ? !ClosingAll && _channel!.Current != null : _channel!.Current != Opening))) return false;
+                (NewOpening ? _channel!.Current != null : _channel!.Current != Opening))) return false;
             if (_removed != null)
             {
                 for (int i = 0; i < _removed.Count; i++)
@@ -331,7 +331,7 @@ internal sealed partial class WindowRequest
         }
         if (Opening == null)
         {
-            if (_channel!.Current is { } current && !ClosingAll)
+            if (_channel!.Current is { } current)
             {
                 if (Owner is ModalContainerNode && (_withArgs || Owner.Top != current))
                     throw new InvalidOperationException("A modal already owns this opening. Use CloseToAsync for a covered modal.");

@@ -276,7 +276,7 @@ internal sealed partial class UIKernel(UIContext ui)
             if (slot.Window is { ClosingAll: true, Owner: PanelContainerNode, Removed: { } panels })
             {
                 foreach (var panel in panels)
-                    if (panel.Instance!.LocallyVisible) ProtectInput(slot, panel.Instance);
+                    if (panel.Instance?.LocallyVisible == true) ProtectInput(slot, panel.Instance);
             }
             else if (slot.Current is { } old) ProtectInput(slot, old);
             if (slot.Prepare != null)
@@ -308,8 +308,7 @@ internal sealed partial class UIKernel(UIContext ui)
         if (source.Owner is ModalContainerNode modal && modal.WaitingForIdle(result)) return true;
         foreach (var pending in _pending)
         {
-            if (pending.Result != result && pending.Window?.Dialog?.Result != result &&
-                (pending.Result as CloseAllOperation)?.Replacement != result) continue;
+            if (pending.Result != result && pending.Window?.Dialog?.Result != result) continue;
             if (pending.Window?.SameChannel(source) == true) return true;
             if (pending.Window != null)
             {
@@ -324,8 +323,7 @@ internal sealed partial class UIKernel(UIContext ui)
         {
             for (var slot = queue.Head; slot != null; slot = slot.Next)
             {
-                if (slot.Result != result && slot.Window?.Dialog?.Result != result && !ContainsClose(slot, result) &&
-                    (slot.Result as CloseAllOperation)?.Replacement != result) continue;
+                if (slot.Result != result && slot.Window?.Dialog?.Result != result && !ContainsClose(slot, result)) continue;
                 if (queue.Head.Window == source) return true;
                 if (queue.Head.Window?.Dependencies is { } waits)
                 {
@@ -369,7 +367,10 @@ internal sealed partial class UIKernel(UIContext ui)
     private void Schedule(Slot slot)
     {
         if (slot.Runnable || _queues[slot.Key].Head != slot) return;
-        if (slot.Window?.Owner is PanelContainerNode panel && !slot.Token.IsCancellationRequested && BlockedByPanelOrder(slot, panel))
+        if (!slot.Token.IsCancellationRequested &&
+            (slot.Window?.Owner is PanelContainerNode panel && BlockedByPanelOrder(slot, panel) ||
+             slot.Window is { Owner: ModalContainerNode modal, Action: WindowAction.Open } &&
+             modal.Queue?.HasEarlierClear(slot.Order) == true))
         {
             WatchCancellation(slot);
             return;
@@ -505,12 +506,8 @@ internal sealed partial class UIKernel(UIContext ui)
             CollectRegistered();
             (_requests, _pending) = (_pending, _requests);
             (_incoming, _collected) = (_collected, _incoming);
-            for (int i = 0; i < _requests.Count; i++)
-            {
-                var slot = _requests[i];
-                if (slot.Window?.Action == WindowAction.CloseAll && PairReplacement(i, slot)) continue;
+            foreach (var slot in _requests)
                 Admit(slot);
-            }
             // A cancelled predecessor also cancels the consecutive returns behind it.
             // Link the entire snapshot before taking cancelled queue entries out.
             foreach (var slot in _requests)
@@ -1130,12 +1127,7 @@ internal sealed partial class UIKernel(UIContext ui)
             slot.Registration.Dispose();
             var key = slot.Key;
             if (slot.Failure != null && slot.Next?.Window is { Returning: true }) CancelQueued(slot.Next);
-            // A superseded first modal can already be blocking the HUD. Keep
-            // that protection through the replacement's preparation.
-            var replacing = slot.Window?.Revoked == true && slot.Next?.Window is { ClosingAll: true, Action: WindowAction.Open };
-            if (replacing) slot.Next!.Protected = slot.Protected;
             Dequeue(slot);
-            if (replacing) continue;
             if (key == ui.PendingModal)
             {
                 ui.PendingModal = null;
@@ -1295,15 +1287,6 @@ internal sealed partial class UIKernel(UIContext ui)
                     _releasing.Remove(entry);
             }
             FinishClosures(slot);
-            if (slot.Result is CloseAllOperation batch) batch.Joint = null;
-            if (slot.Result is CloseAllOperation { Replacement: { } opening } close)
-            {
-                close.Linked?.Dispose();
-                close.Linked = null;
-                close.Replacement = null;
-                opening.Finish(slot.Failure);
-                _delivery.Add(opening);
-            }
             if (!slot.Result.IsCompleted)
             {
                 slot.Result.Finish(slot.Failure);

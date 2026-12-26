@@ -4,10 +4,33 @@ namespace UIFramework.Tests;
 
 public sealed class RegisteredBulkCloseTests
 {
+    public enum Outcome { Success, Failure, Canceled }
+
+    private sealed class PanelAssets : IUIResourceLoader
+    {
+        internal readonly TestHost Result = new();
+        internal readonly TestHost Other = new();
+
+        internal bool ResultRequested;
+
+        public Task<IUIResource> LoadAsync(string resource, CancellationToken token)
+        {
+            if (resource != "Result") return Other.LoadAsync(resource, token);
+            ResultRequested = true;
+            return Result.LoadAsync(resource, token);
+        }
+    }
+
     private sealed class Screen : CounterView
     {
         internal Action? Leaving;
         internal int ExitNotifications;
+        internal Task? Cleanup;
+
+        protected override Task OnDisposeAsync()
+        {
+            return Cleanup ?? base.OnDisposeAsync();
+        }
 
         protected override void OnExited(LifecycleContext context)
         {
@@ -18,6 +41,10 @@ public sealed class RegisteredBulkCloseTests
     }
 
     private sealed class Result : CounterView
+    {
+    }
+
+    private sealed class Notice : CounterView
     {
     }
 
@@ -37,12 +64,13 @@ public sealed class RegisteredBulkCloseTests
     private readonly StackContainerNode stack = new();
     private readonly ModalContainerNode modals = new();
 
-    private async Task<UIContext> Create()
+    private async Task<UIContext> Create(IUIResourceLoader? loader = null)
     {
         host.FocusHost = resources;
-        var ui = new UIContext(host, resources, host);
+        var ui = new UIContext(host, loader ?? resources, host);
         ui.Register(() => new Screen(), "Menu", WindowInstanceMode.Multiple);
         ui.Register(() => new Result(), "Result");
+        ui.Register(() => new Notice(), "Notice");
         await panels.AttachAsync(ui.Root, "Panels", new MemoryElement());
         await stack.AttachAsync(ui.Root, "Stack", new MemoryElement());
         await modals.AttachAsync(ui.Root, "Modals", new MemoryElement());
@@ -56,8 +84,14 @@ public sealed class RegisteredBulkCloseTests
         return opening.GetAwaiter().GetResult();
     }
 
+    private void AdvanceFrames()
+    {
+        for (int i = 0; i < 4; i++)
+            host.Tick();
+    }
+
     [Fact]
-    public async Task VisibleAndHiddenPanelsAndTheirWaitersAllObserveOneReplacement()
+    public async Task VisibleAndHiddenPanelsAndTheirWaitersObserveOneClear()
     {
         await using var ui = await Create();
         var first = Commit(panels.OpenAsync<Screen>());
@@ -68,15 +102,17 @@ public sealed class RegisteredBulkCloseTests
         hide.GetResult();
         var waiting = first.WaitForCloseAsync();
         var observed = new List<bool>();
-        first.Leaving = second.Leaving = () => observed.Add(panels.TryGet<Result>(out var result) && result.IsInteractive);
+        first.Leaving = second.Leaving = () => observed.Add(!panels.TryGet<Screen>(out _));
         var close = panels.CloseAllAsync();
-        var replacement = Commit(panels.OpenAsync<Result>());
+        var opening = panels.OpenAsync<Result>();
+        host.Tick();
         close.GetResult();
         Assert.True(waiting.IsCompletedSuccessfully);
         Assert.Equal(new[] { true, true }, observed);
         Assert.Equal(1, first.Exited);
         Assert.Equal(1, second.Exited);
         Assert.Equal(1, hidden.Exited);
+        var replacement = Commit(opening);
         Assert.Same(replacement, Assert.Single(panels.Children));
         Assert.True(replacement.IsInteractive);
         var finish = panels.CloseAllAsync();
@@ -87,15 +123,18 @@ public sealed class RegisteredBulkCloseTests
     }
 
     [Fact]
-    public async Task StackReplacesAnExistingSingleWithoutRevealingIt()
+    public async Task StackClearsAnExistingSingleBeforePushingItAgain()
     {
         await using var ui = await Create();
         var root = Commit(stack.PushAsync<Result>());
         var first = Commit(stack.PushAsync<Screen>());
         var top = Commit(stack.PushAsync<Screen>());
         var close = stack.CloseAllAsync();
-        var replacement = Commit(stack.PushAsync<Result>());
+        var opening = stack.PushAsync<Result>();
+        host.Tick();
         close.GetResult();
+        Assert.Empty(stack.History);
+        var replacement = Commit(opening);
         Assert.NotSame(root, replacement);
         Assert.Same(replacement, Assert.Single(stack.History));
         Assert.True(replacement.IsInteractive);
@@ -110,8 +149,85 @@ public sealed class RegisteredBulkCloseTests
         Assert.Null(resources.Focus);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyModalClearAllowsLaterRegisteredOpen(bool cancel)
+    {
+        await using var ui = await Create();
+        var clear = modals.CloseAllAsync(new CancellationToken(cancel));
+        var opening = modals.OpenAsync<Result>();
+        AdvanceFrames();
+        if (cancel) Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
+        else clear.GetResult();
+        Assert.True(opening.IsCompletedSuccessfully);
+        Assert.Same(await opening, ui.InputOwner);
+        Assert.True(Assert.Single(modals.Children).IsInteractive);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClearedModalCanOpenWithTheOtherApiInTheSameIntake(bool typedFirst)
+    {
+        await using var ui = await Create();
+        if (typedFirst)
+        {
+            var menu = modals.OpenAsync(new Window<Typed>("Menu"));
+            host.Tick();
+            menu.GetResult();
+        }
+        else Commit(modals.OpenAsync<Screen>());
+        var previous = Assert.Single(modals.Children);
+        var clear = modals.CloseAllAsync();
+        Task next = typedFirst ? modals.OpenAsync<Result>() : modals.OpenAsync(new Window<Typed>("Result")).AsTask();
+        AdvanceFrames();
+        clear.GetResult();
+        Assert.True(next.IsCompletedSuccessfully);
+        Assert.Equal(NodeState.Disposed, previous.State);
+        var current = Assert.Single(modals.Children);
+        Assert.Same(current, ui.InputOwner);
+        Assert.True(current.IsInteractive);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SecondModalClearCancelsOnlyTheInterveningOpenAcrossApis(bool typedFirst, bool populated)
+    {
+        await using var ui = await Create();
+        Task Open(bool typed)
+        {
+            return typed ? modals.OpenAsync(new Window<Typed>("Result")).AsTask() : modals.OpenAsync<Result>();
+        }
+
+        if (populated)
+        {
+            var initial = Open(typedFirst);
+            host.Tick();
+            Assert.True(initial.IsCompletedSuccessfully);
+        }
+        var first = modals.CloseAllAsync();
+        var intervening = Open(!typedFirst);
+        var second = modals.CloseAllAsync();
+        var final = Open(typedFirst);
+        AdvanceFrames();
+        first.GetResult();
+        second.GetResult();
+        Assert.True(intervening.IsCanceled);
+        Assert.True(final.IsCompletedSuccessfully);
+        var current = Assert.Single(modals.Children);
+        Assert.Same(current, ui.InputOwner);
+        Assert.True(current.IsInteractive);
+        Assert.Empty(host.Errors);
+    }
+
     [Fact]
-    public async Task ModalReplacementPreservesBackgroundFocusAndCancelsTheQuestion()
+    public async Task ModalClearRestoresFocusAndCancelsTheQuestionBeforeTheNextOpen()
     {
         await using var ui = await Create();
         ui.Register(() => new BoolDialog(), "Question");
@@ -124,12 +240,16 @@ public sealed class RegisteredBulkCloseTests
         var top = Commit(modals.OpenAsync<Screen>());
         var oldActivations = background.Activated;
         var close = modals.CloseAllAsync();
-        var replacement = Commit(modals.OpenAsync<Result>());
+        var opening = modals.OpenAsync<Result>();
+        host.Tick();
         close.GetResult();
         Assert.True(question.IsCanceled);
         Assert.Equal(1, top.Exited);
         Assert.Equal(1, first.Activated);
-        Assert.Equal(oldActivations, background.Activated);
+        Assert.Equal(oldActivations + 1, background.Activated);
+        Assert.Null(ui.InputOwner);
+        Assert.Same(original, resources.Focus);
+        var replacement = Commit(opening);
         Assert.Same(replacement, ui.InputOwner);
         Assert.Same(replacement.Element, resources.Focus);
         Assert.True(replacement.IsInteractive);
@@ -142,60 +262,47 @@ public sealed class RegisteredBulkCloseTests
         Assert.Empty(host.Errors);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CancellationOrFailedLoadPreservesCommittedStack(bool cancel)
+    [Fact]
+    public async Task AFailedPushDoesNotRestoreAClearedStack()
     {
         await using var ui = await Create();
         var page = Commit(stack.PushAsync<Screen>());
-        using var stop = new CancellationTokenSource();
-        var failure = new IOException("Missing result");
-        if (cancel) resources.LoadGate = new();
-        else resources.LoadFailure = failure;
-        var clear = stack.CloseAllAsync(stop.Token);
-        var replacement = stack.PushAsync<Result>();
+        var failure = resources.LoadFailure = new IOException("Missing result");
+        var clear = stack.CloseAllAsync();
+        var push = stack.PushAsync<Result>();
         host.Tick();
-        if (cancel)
-        {
-            Assert.False(clear.IsCompleted || replacement.IsCompleted || page.IsInteractive);
-            stop.Cancel();
-            host.Tick();
-            Assert.True(replacement.IsCanceled);
-            Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
-            resources.LoadGate!.SetResult(true);
-        }
-        else
-        {
-            Assert.Same(failure, Assert.Throws<IOException>(clear.GetResult));
-            Assert.Same(failure, replacement.Exception!.InnerException);
-        }
-        Assert.True(page.IsInteractive);
-        Assert.Equal(0, page.Exited);
-        Assert.Same(page, Assert.Single(stack.History));
+        clear.GetResult();
+        host.Tick();
+        Assert.Same(failure, push.Exception!.InnerException);
+        Assert.Equal(1, page.Exited);
+        Assert.Empty(stack.History);
     }
 
-    [Fact]
-    public async Task PendingAndQueuedOpeningsAreCanceledBeforeClear()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PendingAndQueuedOpeningsAreCanceledBeforeClear(bool mixed)
     {
         await using var ui = await Create();
         var screen = Commit(panels.OpenAsync<Screen>());
         resources.LoadGate = new();
         var pending = panels.OpenAsync<Result>();
+        var typed = mixed ? panels.OpenAsync(new Window<Typed>("Typed")) : null;
         host.Tick();
         var queued = panels.OpenAsync<Screen>();
         var clear = panels.CloseAllAsync();
         host.Tick();
         resources.LoadGate.SetResult(true);
-        host.Tick();
+        AdvanceFrames();
         Assert.True(pending.IsCanceled && queued.IsCanceled);
+        if (typed != null) Assert.ThrowsAny<OperationCanceledException>(() => typed.GetResult());
         clear.GetResult();
         Assert.Equal(1, screen.Exited);
         Assert.Empty(panels.Children);
     }
 
     [Fact]
-    public async Task OnlyTheLastConsecutiveClearPairsWithTheTypedReplacement()
+    public async Task ConsecutiveClearsLeaveTheLaterTypedWindowAlone()
     {
         await using var ui = await Create();
         var menu = Commit(panels.OpenAsync<Screen>());
@@ -214,7 +321,7 @@ public sealed class RegisteredBulkCloseTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task CrossApiReplacementSupersedesTheOnlyLoadingOpening(bool typedResult)
+    public async Task ClearSupersedesEarlierLoadingOpenAndIgnoresLaterOpenAcrossApis(bool typedResult)
     {
         await using var ui = await Create();
         var definition = new Window<Typed>("Typed");
@@ -226,10 +333,11 @@ public sealed class RegisteredBulkCloseTests
         var typed = typedResult ? panels.OpenAsync(definition) : null;
         var registered = typedResult ? null : panels.OpenAsync<Result>();
         host.Tick();
-        Assert.False(clear.IsCompleted);
+        host.Tick();
+        var clearedBeforeLoad = clear.IsCompleted;
         resources.LoadGate.SetResult(true);
-        host.Tick();
-        host.Tick();
+        AdvanceFrames();
+        Assert.True(clearedBeforeLoad);
         if (typedResult) Assert.True(pendingRegistered!.IsCanceled);
         else Assert.ThrowsAny<OperationCanceledException>(() => pendingTyped!.GetResult());
         clear.GetResult();
@@ -239,115 +347,191 @@ public sealed class RegisteredBulkCloseTests
         Assert.True(replacement.IsInteractive);
     }
 
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task EitherCallerCanCancelACrossApiReplacement(bool typedResult, bool cancelClear)
+    private (Task Result, Task Notice) OpenResultAndNotice(bool noticeFirst, CancellationToken token = default)
     {
-        await using var ui = await Create();
-        using var clearToken = new CancellationTokenSource();
-        using var openToken = new CancellationTokenSource();
-        var definition = new Window<Typed>("Typed");
-        if (typedResult) Commit(panels.OpenAsync<Screen>());
-        else
+        var result = new Window<Typed>("Result");
+        if (noticeFirst)
         {
-            var first = panels.OpenAsync(definition);
-            host.Tick();
-            first.GetResult();
+            var notice = panels.OpenAsync<Notice>();
+            return (panels.OpenAsync(result, token).AsTask(), notice);
         }
-        var previous = Assert.Single(panels.Children);
-        resources.LoadGate = new();
-        var clear = panels.CloseAllAsync(clearToken.Token);
-        var typed = typedResult ? panels.OpenAsync(definition, openToken.Token) : null;
-        var registered = typedResult ? null : panels.OpenAsync<Result>(cancellationToken: openToken.Token);
-        host.Tick();
-        Assert.False(clear.IsCompleted || previous.IsInteractive);
-        (cancelClear ? clearToken : openToken).Cancel();
-        host.Tick();
-        host.Tick();
-        Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
-        if (typedResult) Assert.ThrowsAny<OperationCanceledException>(() => typed!.GetResult());
-        else Assert.True(registered!.IsCanceled);
-        resources.LoadGate.SetResult(true);
-        host.Tick();
-        Assert.Same(previous, Assert.Single(panels.Children));
-        Assert.True(previous.IsInteractive);
+        return (panels.OpenAsync(result, token).AsTask(), panels.OpenAsync<Notice>());
     }
 
-    [Fact]
-    public async Task MixedPanelWaitsForRegisteredAndTypedRemovalAndKeepsTheNewOpening()
+    [Theory]
+    [InlineData(true, Outcome.Success, false)]
+    [InlineData(false, Outcome.Success, false)]
+    [InlineData(true, Outcome.Failure, false)]
+    [InlineData(false, Outcome.Failure, false)]
+    [InlineData(true, Outcome.Canceled, false)]
+    [InlineData(false, Outcome.Canceled, false)]
+    [InlineData(true, Outcome.Success, true)]
+    [InlineData(false, Outcome.Success, true)]
+    [InlineData(true, Outcome.Failure, true)]
+    [InlineData(false, Outcome.Failure, true)]
+    public async Task ClearResultAndNoticeHaveIndependentOutcomes(bool noticeFirst, Outcome outcome, bool failNotice)
+    {
+        var assets = new PanelAssets();
+        await using var ui = await Create(assets);
+        var menu = Commit(panels.OpenAsync<Screen>());
+        using var stop = new CancellationTokenSource();
+        assets.Result.LoadGate = new();
+        if (outcome == Outcome.Failure) assets.Result.LoadFailure = new IOException("Missing result");
+        if (failNotice) assets.Other.LoadFailure = new IOException("Missing notice");
+
+        var clear = panels.CloseAllAsync();
+        var (result, notice) = OpenResultAndNotice(noticeFirst, stop.Token);
+        AdvanceFrames();
+        var clearFinishedDuringLoad = clear.IsCompleted && menu.State == NodeState.Disposed;
+        var resultPending = assets.ResultRequested && !result.IsCompleted;
+        var noticeSettled = notice.IsCompleted;
+        if (outcome == Outcome.Canceled)
+        {
+            stop.Cancel();
+            AdvanceFrames();
+        }
+        assets.Result.LoadGate.SetResult(true);
+        AdvanceFrames();
+
+        Assert.True(clearFinishedDuringLoad);
+        Assert.True(resultPending);
+        Assert.True(noticeSettled);
+        clear.GetResult();
+        Assert.Equal(1, menu.ExitNotifications);
+        if (outcome == Outcome.Failure) Assert.Same(assets.Result.LoadFailure, result.Exception!.InnerException);
+        else if (outcome == Outcome.Canceled) Assert.True(result.IsCanceled);
+        else Assert.True(result.IsCompletedSuccessfully);
+        if (failNotice) Assert.Same(assets.Other.LoadFailure, notice.Exception!.InnerException);
+        else Assert.True(notice.IsCompletedSuccessfully);
+        var remaining = panels.Children;
+        Assert.Equal((outcome == Outcome.Success ? 1 : 0) + (failNotice ? 0 : 1), remaining.Count);
+        Assert.Equal(outcome == Outcome.Success, remaining.Any(view => view.Name == "Result"));
+        Assert.Equal(!failNotice, remaining.Any(view => view.Name == "Notice"));
+        Assert.All(remaining, view => Assert.True(view.IsInteractive));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CanceledClearDoesNotCancelEitherLaterOpen(bool noticeFirst)
+    {
+        await using var ui = await Create();
+        var menu = Commit(panels.OpenAsync<Screen>());
+        var clear = panels.CloseAllAsync(new CancellationToken(true));
+        var (result, notice) = OpenResultAndNotice(noticeFirst);
+        AdvanceFrames();
+        Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
+        Assert.True(result.IsCompletedSuccessfully && notice.IsCompletedSuccessfully);
+        Assert.Equal(3, panels.Children.Count);
+        Assert.Equal(0, menu.ExitNotifications);
+        Assert.All(panels.Children, view => Assert.True(view.IsInteractive));
+    }
+
+    [Theory]
+    [InlineData(Outcome.Success)]
+    [InlineData(Outcome.Failure)]
+    [InlineData(Outcome.Canceled)]
+    public async Task MixedClearCommitsOrRestoresBothKindsOfWindowTogether(Outcome outcome)
     {
         await using var ui = await Create();
         var registered = Commit(panels.OpenAsync<Screen>());
-        var definition = new Window<Typed>("Typed");
-        var first = panels.OpenAsync(definition);
+        var first = panels.OpenAsync(new Window<Typed>("Menu"));
         host.Tick();
         var typed = first.GetResult().View;
-        var clear = panels.CloseAllAsync();
-        var replacement = panels.OpenAsync(definition);
+        var exit = new TaskCompletionSource<bool>();
+        registered.ExitPreparation = exit.Task;
+        using var stop = new CancellationTokenSource();
+        var clear = panels.CloseAllAsync(stop.Token);
+        var later = panels.OpenAsync<Result>();
         host.Tick();
-        clear.GetResult();
-        Assert.Equal(1, registered.Exited);
-        Assert.Equal(1, typed.Closed);
-        Assert.Same(replacement.GetResult().View, Assert.Single(panels.Children));
-        Assert.True(replacement.GetResult().View.IsInteractive);
-    }
-
-    [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, true, false)]
-    [InlineData(false, false, true)]
-    [InlineData(true, false, true)]
-    [InlineData(false, true, true)]
-    [InlineData(true, true, true)]
-    public async Task PanelWaitsForTheResultAcrossBothApis(bool typedResult, bool fail, bool mixed)
-    {
-        await using var ui = await Create();
-        var registered = mixed || typedResult ? Commit(panels.OpenAsync<Screen>()) : null;
-        var definition = new Window<Typed>("Typed");
-        Typed? typed = null;
-        if (mixed || !typedResult)
+        var waiting = !clear.IsCompleted && typed.IsVisible && registered.IsVisible &&
+            typed.Closed == 0 && registered.ExitNotifications == 0;
+        var failure = new IOException("Exit failed");
+        if (outcome == Outcome.Canceled)
         {
-            var first = panels.OpenAsync(definition);
+            stop.Cancel();
             host.Tick();
-            typed = first.GetResult().View;
         }
-        var previous = panels.Children.ToArray();
-        var failure = new IOException("Result load failed");
-        resources.LoadGate = new();
-        if (fail) resources.LoadFailure = failure;
-        var clear = panels.CloseAllAsync();
-        var opening = typedResult ? panels.OpenAsync(definition) : null;
-        var other = typedResult ? null : panels.OpenAsync<Result>();
-        host.Tick();
-        Assert.False(clear.IsCompleted);
-        Assert.All(previous, view => Assert.True(view.IsVisible && !view.IsInteractive));
-        Assert.Equal(0, (registered?.ExitNotifications ?? 0) + (typed?.Closed ?? 0));
-        resources.LoadGate.SetResult(true);
-        host.Tick();
-        host.Tick();
-        if (fail)
+        if (outcome == Outcome.Failure) exit.SetException(failure);
+        else exit.SetResult(true);
+        AdvanceFrames();
+
+        Assert.True(waiting);
+        Assert.True(later.IsCompletedSuccessfully);
+        Assert.True((await later).IsInteractive);
+        if (outcome == Outcome.Success)
         {
-            Assert.Same(failure, Assert.Throws<IOException>(clear.GetResult));
-            if (typedResult) Assert.Same(failure, Assert.Throws<IOException>(() => opening!.GetResult()));
-            else Assert.Same(failure, other!.Exception!.InnerException);
-            Assert.All(previous, view => Assert.True(view.IsInteractive));
-            Assert.Equal(0, (registered?.ExitNotifications ?? 0) + (typed?.Closed ?? 0));
-            Assert.Equal(previous, panels.Children);
+            clear.GetResult();
+            Assert.Equal(1, registered.ExitNotifications);
+            Assert.Equal(1, typed.Closed);
+            Assert.Single(panels.Children);
         }
         else
         {
-            clear.GetResult();
-            if (registered != null) Assert.Equal(1, registered.ExitNotifications);
-            if (typed != null) Assert.Equal(1, typed.Closed);
-            var replacement = Assert.Single(panels.Children);
-            if (typedResult) Assert.Same(opening!.GetResult().View, replacement);
-            else Assert.Same(await other!, replacement);
-            Assert.True(replacement.IsInteractive);
+            if (outcome == Outcome.Canceled) Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
+            else Assert.Same(failure, Assert.Throws<IOException>(clear.GetResult));
+            Assert.True(registered.IsInteractive && typed.IsInteractive);
+            Assert.Equal(0, registered.ExitNotifications + typed.Closed);
+            Assert.Equal(3, panels.Children.Count);
         }
+    }
+
+    [Fact]
+    public async Task MixedClearRollsBackSurvivorsWhenTypedMenuIsDestroyedDuringRegisteredExit()
+    {
+        await using var ui = await Create();
+        var registered = Commit(panels.OpenAsync<Screen>());
+        var opening = panels.OpenAsync(new Window<Typed>("Menu"));
+        host.Tick();
+        var typed = opening.GetResult().View;
+        var display = Assert.IsType<MemoryElement>(typed.Element);
+        var exit = new TaskCompletionSource<bool>();
+        registered.ExitPreparation = exit.Task;
+        var clear = panels.CloseAllAsync();
+        var later = panels.OpenAsync<Result>();
+        host.Tick();
+        var destroyed = typed.DestroyAsync();
+        host.Tick();
+        host.Tick();
+        exit.SetResult(true);
+        AdvanceFrames();
+        destroyed.GetResult();
+        Assert.Throws<ObjectDisposedException>(clear.GetResult);
+        Assert.Equal(0, registered.ExitNotifications);
+        Assert.True(registered.IsInteractive);
+        Assert.Equal(1, typed.Closed);
+        Assert.Equal(1, display.Disposals);
+        Assert.True(later.IsCompletedSuccessfully);
+        Assert.True((await later).IsInteractive);
+        Assert.Equal(2, panels.Children.Count);
+        Assert.DoesNotContain(host.Errors, error => error is NullReferenceException);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyClearWaitsForItsCleanupAndReportsItsFailure(bool typedMenu)
+    {
+        await using var ui = await Create();
+        var error = new IOException("Menu cleanup failed");
+        var cleanup = new TaskCompletionSource<bool>();
+        var definition = new Window<Typed>("Typed");
+        if (typedMenu)
+        {
+            var opening = panels.OpenAsync(definition);
+            host.Tick();
+            ((MemoryElement)opening.GetResult().View.Element!).DisposeFailure = error;
+        }
+        else Commit(panels.OpenAsync<Screen>()).Cleanup = cleanup.Task;
+        var clear = panels.CloseAllAsync();
+        Task next = typedMenu ? panels.OpenAsync<Result>() : panels.OpenAsync(definition).AsTask();
+        AdvanceFrames();
+        var earlyOpen = !clear.IsCompleted && next.IsCompletedSuccessfully;
+        if (!typedMenu) cleanup.SetException(error);
+        AdvanceFrames();
+        Assert.Same(error, Assert.Throws<IOException>(clear.GetResult));
+        Assert.True(next.IsCompletedSuccessfully);
+        if (!typedMenu) Assert.True(earlyOpen);
+        Assert.True(Assert.Single(panels.Children).IsInteractive);
     }
 }

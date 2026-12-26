@@ -51,11 +51,9 @@ internal sealed class ContainerOperations(ContainerNode owner)
         internal long Order;
         internal readonly Intent Kind = intent;
         internal readonly string Operation = operation;
-        internal CancellationToken Token = token;
-        internal Request? BatchClose;
+        internal readonly CancellationToken Token = token;
         internal JointClose? Joint;
         internal UIOperation? Result;
-        internal CancellationTokenSource? Linked;
         internal readonly PresentationSession? Target = target;
         internal readonly bool AllowCached = allowCached;
         internal UINode.OperationFrame? Caller = UINode.CurrentOperation;
@@ -74,8 +72,6 @@ internal sealed class ContainerOperations(ContainerNode owner)
         internal void Release()
         {
             Registration.Dispose();
-            Linked?.Dispose();
-            Linked = null;
             for (var frame = Caller; frame != null; frame = frame.Previous)
                 frame.Request?.Dependencies.Remove(this);
             Leaving = null;
@@ -132,15 +128,24 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal bool Scheduled;
     internal long Order { get; private set; }
     internal ContainerNode Owner => owner;
-    internal Request? FirstCollected => _admitted < _pending.Count ? _pending[_admitted] : null;
     internal UINode? Entering { get; private set; }
     internal bool CanEnable => _validated && _commit != null && owner.IsActive && owner.ButtonLocks == 0 &&
         owner.Presentation is not { Exiting: true } && (owner is ModalContainerNode || owner.Parent?.CanRouteInput == true);
     internal bool IsBusy => _idle != null;
-    internal bool ReplacingAll => _active?.BatchClose != null;
     internal bool JointPending => _active?.Joint is { Joined: false, Failure: null };
     internal bool JointCanceled => _active?.Token.IsCancellationRequested == true || _commitLifetime.IsCancellationRequested;
     internal IReadOnlyList<PresentationSession>? Removed => _active?.Removed;
+
+    internal bool HasEarlierClear(long order)
+    {
+        if (_active is { Kind: Intent.CloseAll, Settled: false } && _active.Order < order) return true;
+        foreach (var request in _pending)
+        {
+            if (request.Order >= order) break;
+            if (request.Kind == Intent.CloseAll && !request.Settled) return true;
+        }
+        return false;
+    }
 
     internal void MoveCachedDisplays(UIKernel kernel)
     {
@@ -250,20 +255,6 @@ internal sealed class ContainerOperations(ContainerNode owner)
         if (_stopping || ui.Root.State != NodeState.Ready)
             throw new ObjectDisposedException(owner.Name);
         var request = new Request<T>(operation, action, token, target, allowCached, intent) { Order = ui.Kernel.NextRegisteredOrder() };
-        // Only adjacent calls still in the same intake can share a publication.
-        if (intent == Intent.Open && _incoming.Count != 0 && _incoming[^1].Kind == Intent.CloseAll)
-        {
-            var close = _incoming[^1];
-            request.BatchClose = close;
-            request.Joint = close.Joint;
-            if (!token.CanBeCanceled) request.Token = close.Token;
-            else if (close.Token.CanBeCanceled && close.Token != token)
-            {
-                request.Linked = CancellationTokenSource.CreateLinkedTokenSource(token, close.Token);
-                request.Token = request.Linked.Token;
-            }
-            _incoming.RemoveAt(_incoming.Count - 1);
-        }
         _incoming.Add(request);
         _idle ??= new TaskCompletionSource<bool>();
         ui.Kernel.WakeRegistered(this);
@@ -275,14 +266,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
     {
         Scheduled = false;
         _admitted = _pending.Count;
-        for (int i = 0; i < _incoming.Count; i++)
+        foreach (var request in _incoming)
         {
-            var request = _incoming[i];
-            if (request is { Kind: Intent.CloseAll, Joint: null } && owner is PanelContainerNode)
-            {
-                var before = i + 1 < _incoming.Count ? _incoming[i + 1].Order : long.MaxValue;
-                owner.Context.Kernel.PairRegisteredClose(this, request, before);
-            }
             request.Predecessor = _pending.LastOrDefault() ?? _active;
             _pending.Add(request);
         }
@@ -342,7 +327,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
                 try
                 {
                     Admit(request);
-                    if (!request.Token.IsCancellationRequested && (request.Kind == Intent.CloseAll || request.BatchClose != null))
+                    if (!request.Token.IsCancellationRequested && request.Kind == Intent.CloseAll)
                     {
                         SupersedeOpens(i);
                         i = _pending.IndexOf(request);
@@ -358,6 +343,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
             if (_finished) Finish();
             while (_active == null && _pending.Count > 0)
             {
+                if (owner is ModalContainerNode modal && _pending[0].Kind == Intent.Open &&
+                    owner.Context.Kernel.HasEarlierClear(modal, _pending[0].Order)) break;
                 _active = _pending[0];
                 _pending.RemoveAt(0);
                 _members.Add(_active);
@@ -614,14 +601,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
     {
         if (request.Settled) return;
         if (error != null && request.Joint is { Joined: false, Failure: null } joint) joint.Fail(error);
-        if (request.BatchClose is { } close)
-        {
-            request.BatchClose = null;
-            Settle(close, error);
-        }
         request.Settled = true;
         request.Failure = error;
         if (!ReferenceEquals(request, _active)) request.Release();
+        if (request.Kind == Intent.CloseAll && owner is ModalContainerNode modal)
+            owner.Context.Kernel.WakeModalOpen(modal);
         owner.Context.Kernel.CompleteRegistered(request);
     }
 

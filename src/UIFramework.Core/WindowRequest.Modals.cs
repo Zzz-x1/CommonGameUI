@@ -95,6 +95,7 @@ internal sealed partial class WindowRequest
         }
 
         modal.Outstanding--;
+        if (ClosingAll && modal.Queue is { IsBusy: true } queue) Context.Kernel.WakeRegistered(queue);
         modal.CheckQueue();
     }
 }

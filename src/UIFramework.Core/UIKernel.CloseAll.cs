@@ -2,17 +2,15 @@ namespace UIFramework;
 
 internal sealed partial class UIKernel
 {
-    private sealed class CloseAllOperation : UIOperation
+    private sealed class MixedClear(JointClose joint) : UIOperation
     {
-        internal JointClose? Joint;
-        internal UIOperation? Replacement;
-        internal CancellationTokenSource? Linked;
+        internal readonly JointClose Joint = joint;
     }
 
     internal UIOperation CloseAll(ContainerNode owner, CancellationToken token, JointClose? joint = null)
     {
-        var result = new CloseAllOperation { Joint = joint };
-        Enqueue(new WindowRequest(owner, WindowAction.CloseAll) { ClosingAll = true }, result, token);
+        var result = joint == null ? new UIOperation() : new MixedClear(joint);
+        Enqueue(new WindowRequest(owner, WindowAction.CloseAll), result, token);
         return result;
     }
 
@@ -47,62 +45,20 @@ internal sealed partial class UIKernel
         return false;
     }
 
-    // A panel with only one kind of window initially queued just one close.
-    // When the other API supplies the replacement, keep the original caller's
-    // result and let the two actual requests rendezvous at the commit barrier.
-    private static void PairAcrossQueues(Slot typed, ContainerOperations.Request registered)
+    // Only one API can own a modal stack at a time. Let an earlier clear
+    // retire that stack before checking the next opening's ownership.
+    internal bool HasEarlierClear(ModalContainerNode modal, long order)
     {
-        var opening = typed.Window!.Action == WindowAction.Open;
-        var joint = new JointClose(typed.Window.Owner.Queue!, typed.Token,
-            opening ? registered.Result : typed.Result, registered.Token);
-        registered.Joint = joint;
-        registered.Token = typed.Token = joint.Token;
-        typed.Window.ClosingAll = true;
-        typed.Result = new CloseAllOperation { Joint = joint, Replacement = opening ? typed.Result : null };
-        registered.Result = new UIOperation();
-        joint.Observe(typed.Result);
-        joint.Observe(registered.Result);
-    }
-
-    internal void PairRegisteredClose(ContainerOperations queue, ContainerOperations.Request close, long before)
-    {
-        foreach (var next in _pending)
-        {
-            if (next.Order >= before) break;
-            if (next.Window?.Owner != queue.Owner || next.Order < close.Order) continue;
-            if (next.Window.Action == WindowAction.Open) PairAcrossQueues(next, close);
-            break;
-        }
-    }
-
-    // A direct replacement in this intake owns one preparation, commit and
-    // cleanup. Both callers observe the same outcome, including rollback.
-    private bool PairReplacement(int index, Slot slot)
-    {
-        var close = (CloseAllOperation)slot.Result;
-        var registered = close.Joint == null && slot.Window!.Owner is PanelContainerNode panel &&
-            panel.Queue?.FirstCollected is { Kind: ContainerOperations.Intent.Open, BatchClose: null } open &&
-            open.Order > slot.Order ? open : null;
-        for (int i = index + 1; i < _requests.Count; i++)
-        {
-            var next = _requests[i];
-            if (next.Window?.Owner != slot.Window!.Owner) continue;
-            if (registered != null && registered.Order < next.Order) break;
-            if (next.Window.Action != WindowAction.Open || next.Window.Dialog != null) return false;
-            if (!next.Token.CanBeCanceled) next.Token = slot.Token;
-            else if (slot.Token.CanBeCanceled && slot.Token != next.Token)
-            {
-                close.Linked = CancellationTokenSource.CreateLinkedTokenSource(slot.Token, next.Token);
-                next.Token = close.Linked.Token;
-            }
-            next.Window.ClosingAll = true;
-            close.Replacement = next.Result;
-            next.Result = close;
-            Recycle(slot);
-            return true;
-        }
-        if (registered != null) PairAcrossQueues(slot, registered);
+        if (!_queues.TryGetValue(modal, out var queue)) return false;
+        for (var slot = queue.Head; slot != null && slot.Order < order; slot = slot.Next)
+            if (slot.Window!.ClosingAll) return true;
         return false;
+    }
+
+    internal void WakeModalOpen(ModalContainerNode modal)
+    {
+        if (_queues.TryGetValue(modal, out var queue) && !queue.Head.Started &&
+            queue.Head.Window!.Action == WindowAction.Open) Schedule(queue.Head);
     }
 
     private void SupersedeOpens(ContainerNode owner)

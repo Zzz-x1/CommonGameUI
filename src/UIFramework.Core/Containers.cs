@@ -347,7 +347,7 @@ public partial class PanelContainerNode : ContainerNode
             ct.ThrowIfCancellationRequested();
             var supplied = args != null;
             var mode = Context.GetWindowMode<T>();
-            if (!Operations.ReplacingAll && mode == WindowInstanceMode.Single && _single.TryGetValue(typeof(T), out var existing))
+            if (mode == WindowInstanceMode.Single && _single.TryGetValue(typeof(T), out var existing))
             {
                 var record = RequireWindow(existing);
                 if (supplied) throw new InvalidOperationException("Creation parameters cannot be supplied to an existing single window; update it through its business API.");
@@ -355,11 +355,6 @@ public partial class PanelContainerNode : ContainerNode
                 return (T)existing.Owner;
             }
             var node = await AcquireAsync<T>(args, ct);
-            if (Operations.ReplacingAll)
-            {
-                await ReplacePanelsAsync(node, playAnimation, ct, mode);
-                return (T)node.Owner;
-            }
             var enter = Describe(node, LifecycleReason.Open, null, node);
             try { await PrepareChangeAsync(null, enter, ct, playAnimation); }
             catch (Exception ex) { await Context.CleanupAsync(ex, async () => await node.DisposeAsync()); throw; }
@@ -463,7 +458,7 @@ public partial class StackContainerNode : ContainerNode
         OperateOpenAsync("Push", async ct =>
         {
             ct.ThrowIfCancellationRequested();
-            if (!Operations.ReplacingAll && Context.GetWindowMode<T>() == WindowInstanceMode.Single)
+            if (Context.GetWindowMode<T>() == WindowInstanceMode.Single)
             {
                 var index = _history.FindIndex(entry => entry.Node.RegisteredType == typeof(T));
                 if (index >= 0)
@@ -475,11 +470,6 @@ public partial class StackContainerNode : ContainerNode
                 }
             }
             var node = await AcquireAsync<T>(args, ct);
-            if (Operations.ReplacingAll)
-            {
-                await ReplaceStackAsync(node, playAnimation, ct);
-                return (T)node.Owner;
-            }
             // A lifetime may end the old page while the new resource is loading.
             var previous = CurrentNode;
             var enter = Describe(node, LifecycleReason.Push, previous, node);
@@ -842,7 +832,7 @@ public partial class ModalContainerNode : ContainerNode
             ct.ThrowIfCancellationRequested();
             if (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this)
                 throw new InvalidOperationException("Independent modal containers cannot own input simultaneously.");
-            if (!Operations.ReplacingAll && Context.GetWindowMode<T>() == WindowInstanceMode.Single)
+            if (Context.GetWindowMode<T>() == WindowInstanceMode.Single)
             {
                 var index = _modals.FindIndex(entry => entry.Node.RegisteredType == typeof(T));
                 if (index >= 0)
@@ -861,8 +851,6 @@ public partial class ModalContainerNode : ContainerNode
             finally { _loadingFocus = default; }
             var previous = CurrentNode;
             var enter = Describe(node, LifecycleReason.Open, previous, node);
-            var removed = Operations.ReplacingAll && previous != null ? _modals.AsEnumerable().Reverse().ToArray() : null;
-            var exit = removed == null ? null : Describe(previous!, LifecycleReason.Close, previous, node);
             IUIBackdrop? backdrop = null;
             var createdBackdrop = false;
             object? priorOrder = null;
@@ -886,9 +874,9 @@ public partial class ModalContainerNode : ContainerNode
                     node.Element?.BringToFront();
                 }
                 participants.Token.ThrowIfCancellationRequested();
-                await PrepareChangeAsync(exit, enter, participants.Token, playAnimation, TransitionDirection.None,
+                await PrepareChangeAsync(null, enter, participants.Token, playAnimation, TransitionDirection.None,
                     createdBackdrop ? token => backdrop!.ShowAsync(playAnimation, token) : null,
-                    createdBackdrop ? () => RestoreBackdrop(backdrop!, true) : null, removed);
+                    createdBackdrop ? () => RestoreBackdrop(backdrop!, true) : null);
                 node.Element?.BringToFront();
                 participants.Token.ThrowIfCancellationRequested();
                 VerifyActiveForOpen();
@@ -906,33 +894,18 @@ public partial class ModalContainerNode : ContainerNode
                 throw;
             }
             var record = (ModalRecord)node.Presentation!;
-            if (removed != null)
-            {
-                focus = removed[^1].Focus;
-                _modals.Clear();
-                foreach (var old in removed)
-                {
-                    old.Focus = default;
-                    if (BackdropMode == ModalBackdropMode.PerModal) old.Backdrop?.SetVisible(false);
-                }
-            }
             record.Focus = focus;
             record.Backdrop = backdrop;
             _modals.Add(record);
-            if (_modals.Count == 1 && removed == null) Context.TrackModal(this, true);
+            if (_modals.Count == 1) Context.TrackModal(this, true);
             if (BackdropMode == ModalBackdropMode.Shared && !ReferenceEquals(_sharedBackdrop, backdrop))
             {
                 _sharedBackdrop = backdrop;
                 // A context default can be configured while an unshaded modal is open.
                 foreach (var entry in _modals) entry.Backdrop = backdrop;
             }
-            if (removed != null)
-                await FinishBatchAsync(removed, exit, enter);
-            else
-            {
-                CompleteChange(enter, null, null, node, enter);
-                await WaitForNotificationAsync();
-            }
+            CompleteChange(enter, null, null, node, enter);
+            await WaitForNotificationAsync();
             opened?.Invoke((T)node.Owner, record);
             return (T)node.Owner;
         }, cancellationToken, () =>

@@ -31,6 +31,7 @@
 46. [MVVM 内置控件的声明式适配](#46-mvvm-内置控件的声明式适配)
 47. [内核与更新机制重写](#47-内核与更新机制重写)
 48. [资源预加载与实例预热](#48-资源预加载与实例预热)
+49. [窗口操作与生命周期归属](#49-窗口操作与生命周期归属)
 
 ## 阅读约定
 
@@ -4457,7 +4458,18 @@ var reveal = Transitions.Async(
 
 **View 内默认操作当前打开。** `this.CloseAsync()`、`this.HideAsync()` 和 `this.ShowAsync()` 在调用时确定目标，排队期间不会改指向复用后的窗口。显隐仅适用于独立显示的 Panel 窗口。`this.DestroyAsync()` 仍按节点归属释放独立节点，执行前校验打开身份，内嵌节点只能随所属实例一起释放。需要跨等待保留原目标时，在等待前保存 `var opening = Self`。
 
-**结算替换。** HUD 在独立层。对菜单容器先发 `overlays.CloseAllAsync()`，再发 `overlays.OpenAsync(Views.Result, result)`，中间不等待。Panel、Stack 和 Modal 支持清空，保留容器。范围截至清空请求，覆盖隐藏和此前尚在准备的菜单，排在后面的结果页保留。同批替换一次发布，避免恢复中间窗口的输入。准备失败或提交前撤回任一请求时保留原已提交页面。Panel 内即使只用一种 API 打开旧窗口，再用另一种 API 打开结果页，也需等双方都准备好后再发布。
+**清空范围。** `CloseAllAsync()` 保留目标 Panel、Stack 或 Modal。内核按受理顺序取消该容器中排在清空之前、尚未提交的打开请求，并一次提交所有已打开窗口的关闭，包括隐藏窗口。Panel 混用强类型和注册式窗口时，两类窗口一起提交或回滚。清空请求等待自身目标的必要清理。
+
+**比赛结束。** HUD 在独立层。菜单所在的 Panel 可在同一帧依次提交清空、打开结算页和打开通知三个请求。
+
+```csharp
+var clear = panels.CloseAllAsync();
+var showResult = panels.OpenAsync(Views.Result, result);
+var notify = panels.OpenAsync<NotificationView>();
+await Task.WhenAll(clear.AsTask(), showResult.AsTask(), notify);
+```
+
+后受理的打开请求各自执行。内核不会因请求相邻而配对、关联取消令牌、互等清理或共享结果。仍按既有规则调度冲突操作、提交就绪批次和恢复输入。清空无需等结算页加载。清空成功后，只保留打开成功的窗口。结算页失败或取消时通知仍可打开，两者都失败则 Panel 为空。取消清空也不会连带取消后续打开。`Task.WhenAll` 仅供调用方等待三个结果。
 
 **匹配成功。** 游戏先在独立的常驻 Modal 打开加载页，等待 `screens.CloseAllAsync()` 清理房间、背包和详情。切换场景按游戏需求执行。战斗初始化和战斗 UI 就绪后才关闭加载页。业务负责失败时提供重试或返回。
 

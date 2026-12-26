@@ -220,7 +220,7 @@ internal sealed partial class UIKernel
                 Schedule(slot);
                 continue;
             }
-            if (slot.Result is CloseAllOperation { Joint: { } joint } && !JoinRegistered(slot, joint)) continue;
+            if (slot.Result is MixedClear clear && !JoinRegistered(slot, clear.Joint)) continue;
             _batch[count++] = slot;
         }
         _batch.RemoveRange(count, _batch.Count - count);

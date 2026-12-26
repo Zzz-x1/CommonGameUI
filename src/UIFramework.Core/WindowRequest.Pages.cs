@@ -109,7 +109,7 @@ internal sealed partial class WindowRequest
             UIOperation? wait = null;
             if (_removed != null)
                 foreach (var entry in _removed)
-                    wait = Context.Kernel.CancelPages(entry.Instance!) ?? wait;
+                    if (entry.Instance is { } view) wait = Context.Kernel.CancelPages(view) ?? wait;
             return wait;
         }
         if (Owner is EmbeddedTabs tabs)

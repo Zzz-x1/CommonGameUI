@@ -39,7 +39,9 @@ internal sealed partial class UIKernel
 
     private void ReserveModal(Slot slot, ModalContainerNode modal)
     {
-        var opening = slot.Window!.Action == WindowAction.Open;
+        // The other API may already have a later open waiting for this clear.
+        if (slot.Window!.ClosingAll) return;
+        var opening = slot.Window.Action == WindowAction.Open;
         modal.VerifyModal(opening);
         if (!opening || modal.Top != null || ui.PendingModal != null) return;
         ui.PendingModal = modal;
@@ -153,7 +155,7 @@ internal sealed partial class UIKernel
         if (prior != next)
         {
             if (prior?.Backdrop != null && prior.Instance == _previousOwner &&
-                (request.NewOpening && !request.ClosingAll || prior.Backdrop == next?.Backdrop))
+                (request.NewOpening || prior.Backdrop == next?.Backdrop))
                 WriteBackdrop(prior.Backdrop, true, true);
             if (next?.Backdrop is { } backdrop)
             {

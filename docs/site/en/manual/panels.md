@@ -58,7 +58,7 @@ await left.ShowAsync();
 await right.CloseAsync();
 ```
 
-To close every comparison together, use `await cards.CloseAllAsync()`. This includes hidden cards and cancels earlier opens that are still loading. The Panel stays attached.
+To close every comparison together, use `await cards.CloseAllAsync()`. This includes hidden cards and cancels earlier pending opens. The Panel stays attached. Typed and registered windows close in one commit. A later open through either API runs independently, even in the same frame.
 
 Hiding keeps the opening and its token. Each card processes its own requests in order. A slow close on the left leaves the right card usable. To close both together, issue both calls before awaiting either result.
 

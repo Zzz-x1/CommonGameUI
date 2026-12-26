@@ -37,7 +37,7 @@ internal sealed partial class WindowRequest
         _closing = Reason is LifecycleReason.Return or LifecycleReason.Close or LifecycleReason.Hide;
         // A hidden modal may still have a lower destination, but no visible exit to play.
         if (_closing && _source == null && Owner is ModalContainerNode) return null;
-        if (!_closing) _from = ClosingAll ? null : (_source as WindowViewBase)?.Self;
+        if (!_closing) _from = (_source as WindowViewBase)?.Self;
         else if (_source is WindowViewBase source && Reason != LifecycleReason.Hide &&
             source.Self.From == (Next as WindowViewBase)?.Self)
             Transition ??= source.Self.ReturnTransition;
