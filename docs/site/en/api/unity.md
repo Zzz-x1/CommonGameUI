@@ -36,7 +36,7 @@ T GetControl<T>(this IUINode node, string path) where T : Component
 
 ## Lifetime bindings
 
-Synchronously bind an attached node. Engine destruction starts cleanup. Dispose disconnects only; Completion waits for cleanup. See [Lifecycle](../manual/lifecycle.md).
+Each attached node can bind one GameObject or loaded Scene. A typed window automatically tracks its root RectTransform and still accepts `opened.View.BindLifetime(scene)`. Destroying either object or unloading the bound scene starts cleanup. `Completion` waits for cleanup. `Dispose()` disconnects only the explicit binding. See [Lifecycle](../manual/lifecycle.md).
 
 ```csharp
 // LifetimeExtensions:

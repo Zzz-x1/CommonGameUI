@@ -36,7 +36,7 @@ T GetControl<T>(this IUINode node, string path) where T : Component
 
 ## 生命周期绑定
 
-同步绑定已挂载节点；销毁引擎对象后自动清理。Dispose 只解除绑定；Completion 等待清理。详见[生命周期](../manual/lifecycle.md)。
+每个已挂载节点可显式绑定一个 GameObject 或已加载的 Scene。强类型窗口会自动观察根 RectTransform，仍可调用 `opened.View.BindLifetime(scene)`。销毁任一对象或卸载绑定场景都会触发清理。`Completion` 等待清理完成，`Dispose()` 只解除显式绑定。详见[生命周期](../manual/lifecycle.md)。
 
 ```csharp
 // LifetimeExtensions:
