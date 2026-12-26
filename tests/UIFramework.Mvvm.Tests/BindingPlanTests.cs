@@ -79,17 +79,6 @@ public sealed class BindingPlanTests
         public void SetEnabled(bool value) { }
         public void Dispose() => Disposed = true;
     }
-    private sealed class ListTarget : ICollectionTarget, IAsyncDisposable
-    {
-        internal int Inserts, Releases;
-        internal readonly TaskCompletionSource Released = new();
-        public void Insert(int index, object item) => Inserts++;
-        public void Remove(int index) { }
-        public void Move(int oldIndex, int newIndex) { }
-        public void Clear() { }
-        public void Dispose() => throw new InvalidOperationException("Use async release");
-        public ValueTask DisposeAsync() { Releases++; return new ValueTask(Released.Task); }
-    }
     private sealed class Slots(params (BindingRule Rule, object Target)[] rows) : IViewBindingSlots
     {
         public int Count => rows.Length;
@@ -98,7 +87,6 @@ public sealed class BindingPlanTests
         public object GetTarget(int slot) => rows[slot].Target;
         public Type CommandTargetType => typeof(CommandTarget);
         public ICommandTarget CreateCommandTarget(object target) => (CommandTarget)target;
-        public ICollectionTarget CreateCollectionTarget(IUINode owner, int slot, bool preview) => (ICollectionTarget)rows[slot].Target;
     }
     private static readonly BindingRule Price = new(ViewBindingKind.Property, "Item.Price", "Value", BindingMode.TwoWay);
     private static async Task<UINode> Row(UIContext ui, int index, Product model)
@@ -222,22 +210,25 @@ public sealed class BindingPlanTests
         var model = new OwnedVm();
         model.Items.Add(new OwnedVm());
         node.SetViewModel("Shop", model);
-        var list = new ListTarget();
+        var list = new SerializedListView();
+        var released = new TaskCompletionSource();
+        list.Gates.Enqueue(released.Task);
         var button = new CommandTarget();
-        var rows = new Slots((new BindingRule(ViewBindingKind.Collection, "Shop.Items"), list),
+        var rows = new Slots((new BindingRule(ViewBindingKind.Collection, "Shop.Items", itemKey: "Gold"), list),
             (new BindingRule(ViewBindingKind.Command, "Shop.Fail"), button),
             (new BindingRule(ViewBindingKind.Property, "Shop.Gold", "Unknown"), new PriceLabel()));
         Assert.Throws<MissingMemberException>(() => ViewBindingPlans.Apply(node, rows));
         Assert.False(button.Connected);
         Assert.True(button.Disposed);
-        Assert.Equal(1, list.Releases);
+        Assert.Null(list.State.Binding);
         model.Items.Add(new OwnedVm());
-        Assert.Equal(1, list.Inserts);
+        ui.GetMvvm().FlushBindings();
+        Assert.Single(list.Rows);
         var close = node.DisposeAsync().AsTask();
         Assert.False(close.IsCompleted);
-        list.Released.SetResult();
+        released.SetResult();
         await close;
-        Assert.Equal(1, list.Releases);
+        Assert.Equal(NodeState.Disposed, list.Rows[0].State);
     }
 
     [Fact]

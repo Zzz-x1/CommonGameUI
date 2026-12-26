@@ -12,19 +12,20 @@ public readonly record struct BindingRule
     public readonly BindingUpdateTiming UpdateTiming;
     public readonly ConverterInput Input;
     public readonly CommandParameterMode ParameterMode;
-    public readonly bool HasNullValue, OneTimeCollection;
+    public readonly bool HasNullValue;
+    public readonly string ItemKey;
 
     public BindingRule(ViewBindingKind kind, string source, string member = "", BindingMode mode = BindingMode.OneWay,
         string converter = "", string convertBack = "", ConverterInput input = ConverterInput.ViewModel,
         string converterConstant = "", bool hasNullValue = false, string nullValue = "",
         CommandParameterMode parameterMode = CommandParameterMode.None, string? parameterLiteral = null,
-        string parameterPath = "", bool oneTimeCollection = false, BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
+        string parameterPath = "", string itemKey = "Id", BindingUpdateTiming timing = BindingUpdateTiming.EndOfFrame)
     {
         Kind = kind; Source = source; Member = member; Mode = mode;
         Converter = converter; ConvertBack = convertBack; Input = input; ConverterConstant = converterConstant;
         HasNullValue = hasNullValue; NullValue = nullValue;
         ParameterMode = parameterMode; ParameterLiteral = parameterLiteral; ParameterPath = parameterPath;
-        OneTimeCollection = oneTimeCollection; UpdateTiming = timing;
+        ItemKey = itemKey; UpdateTiming = timing;
     }
 }
 
@@ -37,7 +38,6 @@ public interface IViewBindingSlots
     object GetTarget(int slot);
     Type CommandTargetType { get; }
     ICommandTarget CreateCommandTarget(object target);
-    ICollectionTarget CreateCollectionTarget(IUINode owner, int slot, bool preview);
 }
 
 public static class ViewBindingPlans

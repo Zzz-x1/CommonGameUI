@@ -52,38 +52,72 @@ public partial class ConverterChecks : Node
         Check(BindingTargetRegistry.Members(presentation.GetType()).Any(d => d.Member == "Delay"), "custom member discovery");
         var buy = new Button { Name = "Buy" }; root.AddChild(buy); buy.Owner = root;
         view.AddBinding(buy, new ViewBindingResource { Kind = ViewBindingKind.Command, Source = "Player.Purchase", ParameterMode = CommandParameterMode.Constant, ParameterConstant = "2" });
-        var items = new Control { Name = "Items" }; root.AddChild(items); items.Owner = root;
-        var row = new Label { Name = "Row" }; var rowConfig = new MvvmBindings { Name = "MvvmBindings" }; row.AddChild(rowConfig); rowConfig.Owner = row;
-        rowConfig.AddBinding(row, new ViewBindingResource { Member = "Text", Source = "Player.Gold", Converter = "FormatNumber" });
-        using var scene = new PackedScene(); Check(scene.Pack(row) == Error.Ok, "mapped row pack"); row.Free(); template.Items.Add(template);
+        var items = new ListView { Name = "Items", Size = new Vector2(320, 960), CellSize = new Vector2(320, 32) };
+        root.AddChild(items);
+        items.Owner = root;
+        var row = new Label { Name = "Row" };
+        var rowPrice = new TargetPresentation { Name = "Price" };
+        row.AddChild(rowPrice);
+        rowPrice.Owner = row;
+        var rowConfig = new MvvmBindings { Name = "MvvmBindings" };
+        row.AddChild(rowConfig);
+        rowConfig.Owner = row;
+        rowConfig.AddBinding(row, new ViewBindingResource { Member = "Text", Source = "Item.Gold", Converter = "FormatNumber" });
+        rowConfig.AddBinding(rowPrice, new ViewBindingResource { Member = "Delay", Source = "Player.Gold", Converter = "IntToFloat" });
+        using var scene = new PackedScene();
+        Check(scene.Pack(row) == Error.Ok, "list row pack");
+        row.Free();
+        items.RowTemplate = scene;
+        template.Items.Add(template);
         var assets = new ViewModelAssets(); var isolated = (ConverterVm)assets.Clone(template);
         assets.Remap(template, isolated, source => ReferenceEquals(source, template) ? isolated : throw new InvalidOperationException("Unexpected nested asset"));
         Check(ReferenceEquals(isolated.Items[0], isolated), "cyclic container clone"); assets.Release(isolated);
         Check(isolated.Items.Count == 0 && template.Items.Count == 1, "owned container release / original asset preservation");
-        var collection = new ViewBindingResource { Kind = ViewBindingKind.Collection, Source = "Player.Items", ItemScene = scene, OneTimeCollection = true }; collection.ItemSources.Add(new CollectionSourceMappingResource { ParentSource = "Player", ItemSource = "Player" }); view.AddBinding(items, collection);
+        var collection = new ViewBindingResource { Kind = ViewBindingKind.Collection, Source = "Player.Items" };
+        Check(collection.ItemKey == "Id", "default item key");
+        collection.ItemKey = "ProductId";
+        view.AddBinding(items, collection);
         await using (var preview = new BindingPreview(view))
-        { Check(presentation.Delay == 10, "custom target preview"); Check(items.GetChildCount() == 1 && items.GetChild<Label>(0).Text == "10", "mapped item preview"); buy.EmitSignal(BaseButton.SignalName.Pressed); Check(template.Gold == 10, "preview executed parameter command"); }
-        Check(presentation.Delay == 7 && items.GetChildCount() == 0, "custom target / list preview restore");
-        while (template.Items.Count < 30) template.Items.Add(template);
+        {
+            Check(presentation.Delay == 10, "custom target preview");
+            Check(items.Content.GetChildCount() == 1 && items.Content.GetChild<Label>(0).Text == "10", "list item preview");
+            buy.EmitSignal(BaseButton.SignalName.Pressed);
+            Check(template.Gold == 10, "preview executed parameter command");
+        }
+        Check(presentation.Delay == 7 && items.Content.GetChildCount() == 0 && items.Content.CustomMinimumSize == Vector2.Zero,
+            "custom target / list preview restore");
+        while (template.Items.Count < 30)
+            template.Items.Add(new ConverterVm { ProductId = template.Items.Count, Gold = 10 + template.Items.Count });
         var clock = System.Diagnostics.Stopwatch.StartNew();
         await using (var preview = new BindingPreview(view))
         {
             clock.Stop();
-            Check(items.GetChildCount() == 30, "30 preview rows created");
-            foreach (var product in items.GetChildren().Cast<Label>())
-                Check(product.Text == "10", "each row resolves its own target");
+            Check(items.Content.GetChildCount() == 30, "30 preview rows created");
+            for (int i = 0; i < template.Items.Count; i++)
+            {
+                Check(items.TryGetItemView(i, out var product), "row lookup by authored item key");
+                var control = ((UIFramework.Godot.UIElement)product.Element!).Control;
+                Check(((Label)control).Text == (10 + i).ToString(), "each row resolves its own item");
+                Check(control.GetNode<TargetPresentation>("Price").Delay == 10, "each row inherits the parent source");
+            }
         }
-        Check(items.GetChildCount() == 0, "30 preview rows released");
+        Check(items.Content.GetChildCount() == 0 && !items.TryGetItemView(1, out _), "30 preview rows released");
         var invalid = view.Bindings.Single(b => b.Kind == ViewBindingKind.Command);
         invalid.ParameterConstant = "bad";
         try { await using (new BindingPreview(view)) { } throw new InvalidOperationException("invalid preview command accepted"); }
         catch (FormatException) { }
-        Check(presentation.Delay == 7 && items.GetChildCount() == 0, "invalid command preview did not restore the view");
+        Check(presentation.Delay == 7 && items.Content.GetChildCount() == 0, "invalid command preview did not restore the view");
         invalid.ParameterConstant = "2";
         using var extended = new PackedScene(); Check(extended.Pack(root) == Error.Ok, "extended scene pack"); Check(ResourceSaver.Save(extended, "res://Extended.tscn") == Error.Ok, "extended scene save");
         using var savedExtended = ResourceLoader.Load<PackedScene>("res://Extended.tscn", cacheMode: ResourceLoader.CacheMode.Ignore);
         var reopened = savedExtended.Instantiate<Control>();
-        var reopenedBindings = reopened.GetNode<MvvmBindings>("MvvmBindings"); Check(reopenedBindings.Bindings.Last().ItemSources.Single().ItemSource == "Player", "mapped source scene reload"); Check(reopenedBindings.Bindings.Single(b => b.Kind == ViewBindingKind.Command).ParameterConstant == "2", "command parameter scene reload"); reopened.Free(); template.Items.Clear();
+        var reopenedBindings = reopened.GetNode<MvvmBindings>("MvvmBindings");
+        var reloaded = reopenedBindings.Bindings.Last();
+        Check(reloaded.ItemKey == "ProductId" && reopenedBindings.GetTarget(reloaded) == reopened.GetNode<ListView>("Items")
+            && reopened.GetNode<ListView>("Items").RowTemplate != null, "ListView reference, row scene and item key reload");
+        Check(reopenedBindings.Bindings.Single(b => b.Kind == ViewBindingKind.Command).ParameterConstant == "2", "command parameter scene reload");
+        reopened.Free();
+        template.Items.Clear();
         root.QueueFree(); clone.QueueFree(); await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         File.WriteAllText("converter-checks.txt", $"30 preview rows created/released, first open {clock.Elapsed.TotalMilliseconds:F2} ms. Passed: asset save, constant preview, restoration, original asset, scene save/reload, cloned scene preview/restoration");
     }

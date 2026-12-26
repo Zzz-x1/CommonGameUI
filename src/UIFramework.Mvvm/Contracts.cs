@@ -106,13 +106,6 @@ public interface ICommandTarget : IDisposable
     event Action? Invoked;
     void SetEnabled(bool enabled);
 }
-public interface ICollectionTarget : IDisposable
-{
-    void Insert(int index, object item);
-    void Remove(int index);
-    void Move(int oldIndex, int newIndex);
-    void Clear();
-}
 public sealed class BindingOptions
 {
     internal ConverterInfo? ForwardConverter, BackwardConverter;

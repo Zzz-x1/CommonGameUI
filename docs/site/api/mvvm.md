@@ -65,8 +65,6 @@ void PauseBinding(this IUINode node, string propertyName);
 void ResumeBinding(this IUINode node, string propertyName);
 IDisposable BindCommand(this IUINode node, string path, ICommandTarget target,
     object? parameter = null);
-IDisposable BindCollection(this IUINode node, string path, ICollectionTarget target,
-    bool oneTime = false);
 void ObserveMvvmTask(this IUINode node, Task task);
 ```
 
@@ -147,21 +145,27 @@ Weaver 为 `IMvvmObject` 生成 `Read`、`Write`、`CanExecute`、`Execute`、`D
 | 滑杆 | Range `.Bindable().Value` | Slider `.Bindable().Value` |
 | 开关 | BaseButton `.Bindable().ButtonPressed` | Toggle `.Bindable().IsOn` |
 | 命令 | BaseButton `.Bindable().Click` | Button `.Bindable().Click` |
-| 列表 | `CollectionTarget(owner, mount, scene)` | `CollectionTarget(owner, mount, prefab)` |
+| 列表 | `ListView.RowTemplate`（PackedScene） | `ListView.RowPrefab`（RectTransform） |
 
 Godot 和 Unity uGUI 的命名空间为 `UIFramework.Mvvm.Godot` 和 `UIFramework.Mvvm.Unity`。`TMP_Text`、`TMP_InputField` 的 `.Bindable()` 来自 `UIFramework.Mvvm.Unity.TMP`，使用它们的 asmdef 需引用 `Unity.TextMeshPro`。已声明的属性返回 `IBindingTarget`，命令返回 `ICommandTarget`。Unity 的 `.Bindable().Text`、`.Value`、`.IsOn` 分别对应序列化键 `text`、`value`、`isOn`；Godot 保留 `Text`、`Value`、`ButtonPressed`。按成员名动态创建属性目标可用两端的 `BindingTargets.Property(control, member)`，可选参数 `mode` 默认为 `BindingMode.OneWay`。
 
 Godot `MvvmBindings` 保存具名来源和绑定配置，Unity 仅保存绑定列表。Godot 使用 `ViewModelSourceResource`／`ViewBindingResource`；Unity 使用保存来源字符串的 `ViewBindingData`。配置种类为 Property、Command、Collection。
 
-自定义适配实现 `IViewModelAssets`、`IBindingTarget`、`ICommandTarget`、`ICollectionTarget`，或使用 `BindingValueTarget<T>`。目标负责原生控件读写和事件；模块负责订阅、路径、转换、所有权及任务。
+自定义适配实现 `IViewModelAssets`、`IBindingTarget`、`ICommandTarget`、`IListViewport`，或使用 `BindingValueTarget<T>`。目标负责原生控件读写和事件；模块负责订阅、路径、转换、所有权及任务。
 
-`ViewBindingData.Rule`（Unity）和 `ViewBindingResource.Rule`（Godot）将配置行表示为 `BindingRule`。适配器通过 `IViewBindingSlots` 提供每个实例的目标控件和条目工厂，`ViewBindingPlans.Apply(UINode, IViewBindingSlots, ...)` 连接各行。预览沿用相同规则，校验命令但不执行。Unity 来源使用字符串 `ViewBindingData.Source`，先查本地注入，再由 Provider 按名称解析；Godot 使用 `ViewModelSourceResource.Template`，不存类型名。Godot `MvvmBindings.AddBinding(Control target, ViewBindingResource binding)` 同步添加引用与配置，`GetTarget(ViewBindingResource binding)` 返回原生控件。`Targets` 与 `Bindings` 按行对应，由 GUI 共同维护。
+`ViewBindingData.Rule`（Unity）和 `ViewBindingResource.Rule`（Godot）将配置行表示为 `BindingRule`。适配器通过 `IViewBindingSlots` 提供每个实例的目标控件，`ViewBindingPlans.Apply(UINode, IViewBindingSlots, ...)` 连接各行。预览沿用相同规则，校验命令但不执行。Unity 来源使用字符串 `ViewBindingData.Source`，先查本地注入，再由 Provider 按名称解析；Godot 使用 `ViewModelSourceResource.Template`，不存类型名。Godot `MvvmBindings.AddBinding(Control target, ViewBindingResource binding)` 同步添加引用与配置，`GetTarget(ViewBindingResource binding)` 返回原生控件。`Targets` 与 `Bindings` 按行对应，由 GUI 共同维护。
 
 相关：[入门](../manual/mvvm.md) · [GUI](../manual/mvvm-editor.md)
 
 ## ListView
 
 `Binder.Items(list, source, key, setup)` 返回 IDisposable。传入类型为 `ObservableCollection<T>` 的生成属性、返回唯一非空键的函数及 `Action<IUINode, BindingSource<T>>`。每个视口同时只绑定一次。T 是借用的引用。释放绑定时销毁行，暂停时断开观察并保留行池，隐藏时推迟显示更新。
+
+序列化 Collection 绑定也指向该控件。`BindingRule.ItemKey` 指定行 VM 上稳定、唯一且非空的键成员名，默认为 `Id`。列表为行提供 `Item`，行内绑定路径可直接使用父级来源名。`GetViewModel` 仍按当前节点和全局来源查找。见[列表配置](../manual/mvvm-editor.md#命令与集合配置)。
+
+进行增删或排序时，使用 `ObservableCollection<T>`。只提供 `IEnumerable` 的资产在换源时读取快照。
+
+自定义控件实现 `IListViewport`。如需支持序列化配置，实现 `ISerializedListViewport.GetRowBindings(IUINode row)` 返回物理行的 `IViewBindingSlots`。通过 `ListViewState.IsPreview` 识别编辑器预览。
 
 - `TryGetItemView<TKey>(key, out row, out long version)` 查询就绪行，包含缓冲区。键类型须与绑定一致。同步读取可省略代次。
 - `ForEachVisibleItem(Action<IUINode, int>)` 按索引顺序访问核对后实际可见的就绪行。
@@ -180,7 +184,7 @@ void ApplySnapshot<TRow, TData, TKey>(
 
 在 UI 线程调用 `UIFramework.Mvvm.CollectionSnapshotExtensions.ApplySnapshot`。集合与快照各自的键须唯一且非空，框架在修改前验证两侧键。`create` 提供相同键的新行，`update` 须保持键稳定，两个回调均不能重入修改该集合。回调或订阅者失败时传播原异常，已发布的更改保留。集合持有者继续管理 VM 的释放。
 
-## 目标扩展与集合创建
+## 目标扩展
 
 以下标记来自 `UIFramework.Mvvm`，加在独立声明类上，填写的成员名也是 GUI 属性键。见[声明与追加示例](../manual/mvvm.md#声明控件绑定)。
 
@@ -202,19 +206,9 @@ IBindingTarget BindingTargetDefinition.CreateTarget(object target,
     BindingMode mode = BindingMode.OneWay);
 IDisposable BindCommand(this IUINode node, string path, ICommandTarget target,
     CommandBindingOptions options);
-Task<IUINode> ICollectionItemFactory.CreateAsync(CollectionItemContext context,
-    CancellationToken cancellationToken);
-Task<IUINode> CollectionItemContext.LoadAsync(string resource,
-    Action<IUINode>? configure = null, CancellationToken cancellationToken = default);
 ```
 
 `BindingTargetDefinition` 提供 TargetType、Member、ValueType、Observable。提供者实现 `GetTargets()` 并使用程序集 `BindingTargetProvider` 标记；Subscribe 返回解绑函数。`CommandBindingOptions` 包含 Mode（None/Constant/SourcePath）、ConstantValue、ConstantText、ParameterPath；设置 ParameterPath 自动选择 SourcePath。无业务参数的命令其 `MvvmMember.ParameterType` 为 null。
-
-两端 CollectionTarget 构造增加可选 preview、factory、sources 参数。`CollectionItemContext.CreateAsync` 为引擎扩展，接收 GameObject／PackedScene、配置回调与取消 Token。工厂须返回该 context 创建的节点。内置目标实现 IAsyncDisposable；自定义 ICollectionTarget 可实现它以等待清理。
-
-商品行异步就绪后，目标将该行插到集合指定的位置。移动只调整这一行，删除保留其余行的相对顺序。需要刷新布局时可订阅 `Changed`，清空非空列表只通知一次。
-
-两端内置目标及 `CollectionTargetBase` 在所属节点初始化期间，将条目创建和移除收尾纳入初始化等待；嵌套集合同样等待。节点就绪后的集合变化只增量更新。自定义同步目标实现 `ICollectionTarget`；自定义异步目标继承 `CollectionTargetBase`，统一参与等待、取消和释放。`ObserveMvvmTask` 仅观察任务，不作为初始化屏障。
 
 ## 全局 Provider
 

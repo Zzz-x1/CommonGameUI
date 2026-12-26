@@ -181,6 +181,8 @@ public sealed partial class ListViewTests
         runtime.FlushBindings();
         press();
         Assert.Equal(0, page.Catalog.Items[0].Clicks);
+        view.Get(0).Click();
+        Assert.Equal(1, page.Catalog.Items[0].Clicks);
         Assert.Equal(2, view.Setup);
         view.State.Dispose();
         Assert.False(view.TryGetItemView(0, out _));

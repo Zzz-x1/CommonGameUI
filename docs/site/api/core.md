@@ -95,7 +95,7 @@ static Task WaitForCloseAsync(this IUINode node, CancellationToken cancellationT
 
 普通节点初始隐藏。要让普通节点从挂载起就显示，请在 `AttachAsync` 中传入 `initiallyVisible: true`。控件能否接受新操作还取决于激活状态、输入锁和模态输入范围，见 [IsInteractive](../manual/input-and-focus.md)。
 
-Context 在未挂载时不可取。状态属性由框架维护；Transition=null 表示继承。AddLifecycle 可在挂载前或初始化期间、处理器开始初始化前注册，集合条目工厂的配置回调属于后者；处理器开始初始化后注册直接报错。RemoveLifecycle 可在静止的 Ready 状态取消后续通知，但已初始化行为仍在销毁时清理。Attach 不支持重挂载。
+Context 在未挂载时不可取。状态属性由框架维护；Transition=null 表示继承。AddLifecycle 可在挂载前或初始化期间、处理器开始初始化前注册；处理器开始初始化后注册直接报错。RemoveLifecycle 可在静止的 Ready 状态取消后续通知，但已初始化行为仍在销毁时清理。Attach 不支持重挂载。
 
 ```csharp
 Guid Id { get; }
@@ -307,7 +307,7 @@ Task DisposeAsync(IUINode node)
 
 ### 可选节点模块
 
-模块同步准备来源，业务初始化结束后等待绑定准备，再将节点设为 Ready。异步集合等模块任务可通过初始化后阶段阻止未完成窗口显示。
+模块同步准备来源，业务初始化结束后等待绑定准备，再将节点设为 Ready。准备首批可见行等模块任务可通过初始化后阶段阻止未完成窗口显示。
 
 ```csharp
 void UIContext.AddNodeExtension(IUINodeExtension extension)

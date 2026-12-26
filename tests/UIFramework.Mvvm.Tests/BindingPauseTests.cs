@@ -36,15 +36,6 @@ public sealed partial class BindingPauseTests
         public void Click() => Invoked?.Invoke();
         public void Dispose() { }
     }
-    private sealed class Items : ICollectionTarget
-    {
-        public readonly List<object> Values = new();
-        public void Insert(int index, object item) => Values.Insert(index == int.MaxValue ? Values.Count : index, item);
-        public void Remove(int index) => Values.RemoveAt(index);
-        public void Move(int oldIndex, int newIndex) { var item = Values[oldIndex]; Values.RemoveAt(oldIndex); Values.Insert(newIndex, item); }
-        public void Clear() => Values.Clear();
-        public void Dispose() => Clear();
-    }
     private static UIContext Context(Host? host = null)
     { host ??= new Host(); return new UIContext(host, new Loader(), host); }
     private static async Task<UINode> Node(UIContext ui, string name = "View")
@@ -139,15 +130,19 @@ public sealed partial class BindingPauseTests
         vm.Gold = 90; Assert.Equal(10, target.Value); Assert.True(target.Disposed);
         Assert.Throws<ObjectDisposedException>(() => node.ResumeBinding("Gold")); Assert.Throws<ObjectDisposedException>(() => node.PauseBinding("Gold"));
     }
-    [Fact] public async Task CommandsCollectionsAndConstantBindingsAreNotPauseTargets()
+    [Fact] public Task CommandsCollectionsAndConstantBindingsAreNotPauseTargets()
     {
-        await using var ui = Context(); var node = await Node(ui);
-        var vm = new PlayerVm { Gold = 200 }; node.SetViewModel("Player", vm);
-        var target = new Target(); node.Bind("Player.Gold", target); var constant = new Target(); node.Bind("Player.Amount", constant, new BindingOptions { HasConstantValue = true, ConstantValue = 7 });
-        var button = new Button(); node.BindCommand("Player.Buy", button); var items = new Items(); node.BindCollection("Player.Items", items);
-        Assert.Throws<KeyNotFoundException>(() => node.PauseBinding("Buy")); Assert.Throws<KeyNotFoundException>(() => node.PauseBinding("Items")); Assert.Throws<KeyNotFoundException>(() => node.PauseBinding("Amount"));
-        node.PauseBinding("Gold"); button.Click(); await ui.WhenMvvmIdleAsync(); vm.Items.Add(new PlayerVm());
-        Assert.Equal(100, vm.Gold); Assert.Equal(200, target.Value); Assert.Single(items.Values);
-        node.ResumeBinding("Gold"); Assert.Equal(100, target.Value);
+        return FrameTest.Run(async () =>
+        {
+            await using var ui = Context(); var node = await Node(ui);
+            var vm = new PlayerVm { Gold = 200 }; node.SetViewModel("Player", vm);
+            var target = new Target(); node.Bind("Player.Gold", target); var constant = new Target(); node.Bind("Player.Amount", constant, new BindingOptions { HasConstantValue = true, ConstantValue = 7 });
+            var button = new Button(); node.BindCommand("Player.Buy", button); var items = new SerializedListView();
+            items.Bind(node, key: "Gold");
+            Assert.Throws<KeyNotFoundException>(() => node.PauseBinding("Buy")); Assert.Throws<KeyNotFoundException>(() => node.PauseBinding("Items")); Assert.Throws<KeyNotFoundException>(() => node.PauseBinding("Amount"));
+            node.PauseBinding("Gold"); button.Click(); await ui.WhenMvvmIdleAsync(); vm.Items.Add(new PlayerVm());
+            Assert.Equal(100, vm.Gold); Assert.Equal(200, target.Value); ui.GetMvvm().FlushBindings(); Assert.Single(items.Items);
+            node.ResumeBinding("Gold"); Assert.Equal(100, target.Value);
+        });
     }
 }

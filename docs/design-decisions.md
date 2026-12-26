@@ -512,7 +512,7 @@ await tabs.BindAsync("Equipment", page, equipmentDisplay);
 await tabs.SwitchAsync("Equipment");
 ```
 
-AddLifecycle 同步，Detached 或初始化期间、处理器开始初始化前可调用；处理器循环开始后注册报错。重复实例注册、空处理器报错。已注册的处理器在 Node 初始化成功后依次初始化，开始执行就加入清理所有权，部分失败仍清理。Node 自身初始化失败时不启动尚未执行的处理器。集合条目工厂只能通过 configure 回调拿到节点，而该回调在 Initializing 期间执行，因此必须允许这个窗口；首版严格限制为 Detached 属于接口时序缺陷，已修正。
+AddLifecycle 同步，Detached 或初始化期间、处理器开始初始化前可调用；处理器循环开始后注册报错。重复实例注册、空处理器报错。已注册的处理器在 Node 初始化成功后依次初始化，开始执行就加入清理所有权，部分失败仍清理。Node 自身初始化失败时不启动尚未执行的处理器。旧版工厂曾在 Initializing 期间登记处理器。工厂已移除，当前仍支持在处理器循环开始前登记。
 
 RemoveLifecycle 同步，禁止节点操作、初始化、派发和销毁中修改；缺失处理器报错。移除只停止后续通知，已初始化处理器的资源仍由节点最终清理，移除不异步释放、不补播过去阶段。处理器不应跨节点共享拥有资源的实例。
 
@@ -1953,6 +1953,8 @@ Unity 程序集同步（2026-10-07）：用户反馈 Modal 并行动画修改未
 
 命令配置增加 None／Constant／SourcePath。固定参数 API 保留，CommandBindingOptions 提供动态来源，点击时读取最新值并严格校验类型；序列化常量按命令类型解析，不保存类型字符串。MvvmMember.ParameterType 对外明确命令业务参数；Weaver 既有 Type 已生成业务参数并排除 CancellationToken，无需重复生成。两端 GUI 显示参数类型并检查常量／来源类型，预览不执行命令。阶段二 MVVM 56 项通过。
 
+**历史实现。** 以下集合工厂及 23.1 的逐项等待策略已由[统一列表控件](#4714-统一列表控件)取代。
+
 集合由 CollectionTargetBase 同步维护逻辑槽位、异步创建和释放实例。ICollectionItemFactory 使用 CollectionItemContext.CreateAsync／LoadAsync 创建一个条目，默认从资源取得原生业务脚本，没有脚本时使用 Core 结构节点。Item 默认注入；GUI 父来源→条目来源映射借用父实例，创建时取值，不隐式克隆或跟随父来源替换。自建条目 VM 可在配置回调中通过 CreateViewModel 创建并由节点拥有。映射名称唯一，Item 为保留来源。运行时工厂可选择不同资源；GUI 使用原生工厂组件／节点引用，不保存类型名。预览运行相同工厂并提供 IsPreview，默认只初始化展示用结构节点及属性／集合绑定，不执行业务脚本初始化或命令。
 
 MVVM 内部增加条目初始化回调，在来源创建后、业务初始化前执行。Core AttachAsync 新增可选 initiallyVisible，集合传入 true，让原生脚本与结构条目一致地在准备完成后显示，不直接操作 Core 内部状态。绑定目标如支持 IAsyncDisposable，关闭先解除集合订阅，再等待目标及条目任务；其他同步目标保持 IDisposable。移动保留实例，删除／替换／Reset／关闭立即取消对应槽位，晚到资源只释放。预期的条目取消在清理成功后结束其内部任务；业务失败或取消伴随清理失败仍记录并传播原始异常，不自动重试。Core 的取消日志继续保留。
@@ -2247,7 +2249,7 @@ Core 保存不透明的原生焦点引用，并由宿主在给定页面内尝试
 
 ### 42.5 按业务键同步列表
 
-工具位于 `UIFramework.Mvvm`，同步更新现有 `ObservableCollection<TRow>`。由 VM 选择唯一键，GUI 的集合绑定与现有条目工厂继续接收标准集合通知。
+工具位于 `UIFramework.Mvvm`，同步更新现有 `ObservableCollection<TRow>`。由 VM 选择唯一键，代码和 GUI 绑定共用的 ListView 通过标准集合通知跟踪变化。
 
 ```csharp
 public static void ApplySnapshot<TRow, TData, TKey>(
@@ -2272,9 +2274,9 @@ Equipment.ApplySnapshot(sortedItems, row => row.InstanceId, item => item.Instanc
 
 | 位置 | 保存的内容 | 生命周期 |
 | --- | --- | --- |
-| 原生资产或场景 | 已有绑定方向、来源字符串、成员、转换器、参数、集合映射及原生引用 | 沿用 Prefab／场景的保存方式，支持 Override 与 Undo |
-| 可复用的计划 | 属性／命令／集合类型、路径分段、成员与转换定义、参数规则、目标及工厂的槽位 | Runtime 内共享；按配置内容、运行类型和注册定义代次区分 |
-| 每个绑定实例 | 具体 VM 与控件、条目模板与工厂引用、订阅、暂停状态、命令执行、预览前原值 | 由该节点的绑定作用域持有和释放 |
+| 原生资产或场景 | 已有绑定方向、来源字符串、成员、转换器、参数、条目键及原生引用 | 沿用 Prefab／场景的保存方式，支持 Override 与 Undo |
+| 可复用的计划 | 属性／命令／集合类型、路径分段、成员与转换定义、参数规则、目标槽位和条目键 | Runtime 内共享；按配置内容、运行类型和注册定义代次区分 |
+| 每个绑定实例 | 具体 VM 与控件、列表控件持有的行模板、订阅、暂停状态、命令执行、预览前原值 | 由该节点的绑定作用域持有和释放 |
 
 相同商品行模板的 30 个节点复用解析结果，分别连接自身的原生目标。替换控件引用须读取新实例槽位，即使两个控件类型相同。配置变化时重新生成受影响的描述；注册定义变更使后续解析使用新定义，已连接实例按原绑定工作至解除。不同类型的 Manual Item 和嵌套 VM 在取得实际类型时分别解析受影响的路径段。缓存随 Runtime 释放。代码绑定复用同一解析规则；捕获业务对象的转换委托由该次绑定持有。
 
@@ -2435,16 +2437,16 @@ A–D 已分别实现。自定义引擎宿主需迁移焦点接口；自定义�
 
 ### 43.5 背包、商店与数据密集型列表
 
-核对依据：[集合测试](../tests/UIFramework.Mvvm.Tests/CollectionItemTests.cs) · [背包 VM](../Demo/Godot/Scripts/ClientInventoryVm.cs) · [客户端存档和规则](../Demo/Godot/Scripts/ClientData.cs)
+核对依据：[集合测试](../tests/UIFramework.Mvvm.Tests/ListViewTests.cs) · [背包 VM](../Demo/Godot/Scripts/ClientInventoryVm.cs) · [客户端存档和规则](../Demo/Godot/Scripts/ClientData.cs)
 
 | 玩家或开发者需要什么 | 判定 | 当前做法与边界 |
 | --- | --- | --- |
 | 装备分类、品质筛选、按战力排序、收藏 | 组合 | Tab 和集合绑定负责显示；筛选排序由 VM 计算。Godot 背包已有同类流程。 |
-| 列表追加、删除、替换和移动单行 | 直接 | ObservableCollection 通知增量更新；Move 保留原行，移除时取消待创建条目。 |
-| 服务器返回完整背包快照，选中行和焦点要保留 | 组合 | 当前可按 ID 手写 Move/Insert/Remove；整体替换或 Reset 会重建。通用 ApplySnapshot 仍为提案。 |
-| 普通商品、限时礼包和未解锁行使用不同资源 | 直接 | ICollectionItemFactory 按数据选 Prefab／PackedScene，并能向条目注入 Item 与父来源。 |
-| 首次开商店，不能先出现空列表再突然补齐 | 直接 | 窗口等待初始化期注册的集合条目准备，包括嵌套条目；图标任务只有纳入条目准备才属于此保证。 |
-| 排行榜数万行、聊天历史无限滚动 | 扩展 | 默认按数据创建条目；可分页或自制虚拟列表目标。可视区复用、反向加载锚点、变高行测量须另做。 |
+| 列表追加、删除、替换和移动单行 | 直接 | 按稳定键核对可见区和缓冲区，复用仍在范围内的行。 |
+| 服务器返回完整背包快照，选中行和焦点要保留 | 组合 | 用 ApplySnapshot 按键更新集合。由项目按实例 ID 记录选中项和焦点。 |
+| 普通商品、限时礼包和未解锁行使用不同资源 | 组合 | 行内根据数据切换内容。需要特殊布局时实现 IListViewport。 |
+| 首次开商店，不能先出现空列表再突然补齐 | 直接 | 入场播放前等待可见行完成准备。业务另行加载的图标需自行管理。 |
+| 排行榜数万行、聊天历史无限滚动 | 扩展 | 默认复用可见区和缓冲区的等尺寸行。分页、反向加载锚点和变高行测量由项目处理。 |
 | 双装备对比、更换、卸下和培养联动属性 | 组合 | 多实例浮窗和绑定承载；装备槽、属性公式、成本及提交属于业务。Demo 有装备和培养。 |
 | 格子背包拖拽、堆叠拆分、跨容器转移 | 组合 | 操作弹窗和数据显示可复用；拖动命中、占格、冲突预览、转移原子性需项目实现。 |
 | 商店改数量、费用联动、余额不足禁用、确认后弹奖励 | 组合 | 双向绑定、CanExecute、Dialog 和演出可组合；余额计算、扣款与入库属于业务。 |
@@ -4124,6 +4126,10 @@ public bool CanBuy => Player.Gold >= Total;
 **防止回显造成重复提交。** 控件回显产生的同步输入事件不再次写回。刷新回调真正修改 VM 时，尚未处理的目标直接读取新值，正在处理或已经处理过的即时目标留到下一轮同步刷新，避免递归调用刷新函数。发现循环写入时明确报告错误。普通展示继续遵循绘制前的刷新规则。
 
 ### 47.14 统一列表控件
+
+**集合绑定整合。** 一次绑定连接一个数据来源和一个显示控件。来源中的 VM 由业务持有，列表只借用当前条目。删除 `BindCollection`、`ICollectionTarget`、`CollectionTargetBase`、`CollectionItemContext`、`ICollectionItemFactory`、`CollectionSourceMapping` 及旧的集合订阅实现。代码使用 `Binder.Items`，编辑器的 Collection 行指定 `ListView`、集合路径和条目键（默认 `Id`）。两者共用 `ListBinding` 的键索引、可见范围、行池、等待和释放。序列化路径通过生成的访问器读取，无需反射。对 A → B → A 的来源变更，只允许当前绑定更新控件，第一次 A 的迟到结果无法再增加一行。
+
+每个原生列表使用一个可复用行模板。行配置一次，换绑时刷新保留来源 `Item` 及其命令参数。父来源沿用原名。不同商品的角标、按钮或详情区由行内控件根据数据切换。确需自定义行创建与布局时，实现 `IListViewport`。带序列化行配置的视口实现 `ISerializedListViewport`。旧场景需重新指定列表目标和模板，迁移步骤见[操作指南](site/manual/mvvm.md#列表迁移)。
 
 **阶段 8 实现。** Unity uGUI 提供 `UIFramework.Mvvm.Unity.ListView`，Godot 提供 `UIFramework.Mvvm.Godot.ListView`。在检查器里指定行预制体或 PackedScene、滚动方向、固定格子尺寸、行列数、间距、内边距及缓冲量。单列、单行和等尺寸网格共用一套接口。小集合自然显示全部内容，大集合只准备视口和缓冲区，无需选择列表类型或配置切换阈值。
 

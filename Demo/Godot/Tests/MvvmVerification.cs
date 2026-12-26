@@ -15,6 +15,16 @@ internal static class RangeLimitsAdapter { }
 
 public partial class MvvmVerification : global::Godot.Node
 {
+    private sealed class ShopOwner : UINode
+    {
+        protected override Task OnInitializeAsync(CancellationToken token)
+        {
+            var initial = this.CreateViewModel<ClientShopVm>("Shop");
+            initial.Equipment.Add(new ClientInventoryItemVm { Id = 9, Title = "Initial" });
+            return Task.CompletedTask;
+        }
+    }
+
     private Task _test = null!;
     private int _checks;
     private Action? _frameEdit;
@@ -45,7 +55,8 @@ public partial class MvvmVerification : global::Godot.Node
         config.AddBinding(view.GetNode<Control>("Buy"), new ViewBindingResource { Kind = ViewBindingKind.Command, Source = "Player.Buy" });
         config.AddBinding(view.GetNode<Control>("Amount"), new ViewBindingResource { Member = "Value", Source = "Player.Gold", Mode = BindingMode.TwoWay, Converter = "IntToFloat", ConvertBack = "FloatToInt", UpdateTiming = BindingUpdateTiming.Immediate });
         config.AddBinding(slider, new ViewBindingResource { Member = nameof(global::Godot.Range.MinValue), Source = "Player.MinimumAmount" });
-        var runtime = new MvvmRuntime(); var ui = EngineUI.UI.Create(this); ui.ConfigureMvvm(runtime); var node = new UINode(); await node.AttachToAsync(ui.Root, "View", view);
+        var runtime = new MvvmRuntime(); var ui = EngineUI.UI.Create(this); ui.ConfigureMvvm(runtime); var node = new UINode();
+        await node.AttachAsync(ui.Root, "View", new EngineUI.UIElement(view), initiallyVisible: true);
         var vm = node.GetViewModel<NativePlayerVm>("Player"); Check(vm != template, "Original asset was used"); Check(ReferenceEquals(vm, vm.Other), "Asset cycle not preserved"); Check(label.Text == "100", "Initial display missing");
         Check(slider.MinValue == vm.MinimumAmount, "GUI resolves the project's MinValue member on HSlider");
         button.EmitSignal(BaseButton.SignalName.Pressed); Check(vm.Gold == 90 && template.Gold == 100, "Purchase modified template");
@@ -73,7 +84,7 @@ public partial class MvvmVerification : global::Godot.Node
         Check(restoredConfig.Bindings[0].UpdateTiming == BindingUpdateTiming.EndOfFrame &&
             restoredConfig.Bindings[2].UpdateTiming == BindingUpdateTiming.Immediate, "Binding timing survives scene save and reopen");
         restored.Free(); DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path));
-        view.QueueFree(); template.Dispose(); await VerifyCollectionAsync();
+        view.QueueFree(); template.Dispose(); await VerifyListViewAsync();
     }
     private void VerifyRangeTargets(HSlider slider)
     {
@@ -129,30 +140,71 @@ public partial class MvvmVerification : global::Godot.Node
         }
         finally { tree.Paused = false; }
     }
-    private async Task VerifyCollectionAsync()
-    {
-        var mount = new Control { Name = "Items" }; AddChild(mount); var ui = EngineUI.UI.Create(this);
-        var owner = new UINode(); await owner.AttachToAsync(ui.Root, "Items", mount);
-        var player = new ClientShopVm(); owner.SetViewModel("Player", player);
-        var template = new CollectionRowNode(); var scene = new PackedScene(); Check(scene.Pack(template) == Error.Ok, "Pack native row"); template.Free();
-        var target = new EngineMvvm.CollectionTarget(owner, mount, scene, sources: new[] { new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" } });
-        owner.BindCollection("Player.Equipment", target); var first = new ClientInventoryItemVm { Id = 1 }; var second = new ClientInventoryItemVm { Id = 2 };
-        player.Equipment.Add(first); player.Equipment.Add(second); player.Equipment.Move(0, 1); await ui.WhenMvvmIdleAsync();
-        var row = mount.GetChild<CollectionRowNode>(0); Check(ReferenceEquals(row.ItemAtInitialize, second), "Native row keeps pending move order"); Check(ReferenceEquals(row.PlayerAtInitialize, player), "Additional source arrives before initialization"); Check(row.State == NodeState.Ready, "Async row initialized");
-        var select = new Button();
-        row.AddChild(select);
-        int selected = 0;
-        second.Open = () => { selected = second.Id; return Task.CompletedTask; };
-        row.BindCommand("Item.Select", select.Bindable().Click);
-        player.Equipment.ApplySnapshot(new[] { 1, 2 }, item => item.Id, id => id,
-            id => new ClientInventoryItemVm { Id = id }, (item, id) => item.Title = "Item " + id);
-        await ui.WhenMvvmIdleAsync();
-        Check(ReferenceEquals(row, mount.GetChild<CollectionRowNode>(1)), "Snapshot keeps the native row");
-        select.EmitSignal(BaseButton.SignalName.Pressed);
-        await ui.WhenMvvmIdleAsync();
-        Check(selected == 2 && second.Title == "Item 2", "Reordered row selects the refreshed item");
-        player.Equipment.Remove(second); await ui.WhenMvvmIdleAsync(); Check(mount.GetChildCount() == 1, "Native row removal cleanup");
-        player.Equipment.Add(second); await owner.DisposeAsync(); Check(mount.GetChildCount() == 0, "Close cancels pending native row"); await ui.DisposeAsync(); scene.Dispose(); mount.QueueFree();
-    }
 
+    private async Task VerifyListViewAsync()
+    {
+        var mount = new Control { Name = "Items" };
+        AddChild(mount);
+        var list = new ListView
+        {
+            RowTemplate = GD.Load<PackedScene>("res://Scenes/Client/InventoryRow.tscn"),
+            CellSize = new Vector2(336, 156),
+            Size = new Vector2(360, 320)
+        };
+        mount.AddChild(list);
+        var config = new MvvmBindings { Name = "MvvmBindings" };
+        mount.AddChild(config);
+        config.AddBinding(list, new ViewBindingResource { Kind = ViewBindingKind.Collection, Source = "Shop.Equipment" });
+
+        await using var ui = EngineUI.UI.Create(this);
+        var owner = new ShopOwner();
+        await owner.AttachAsync(ui.Root, "Items", new EngineUI.UIElement(mount, owned: true), initiallyVisible: true);
+        await NextUIFrameAsync();
+        Check(list.TryGetItemView(9, out _), "Serialized ListView uses the VM assigned during initialization");
+        var shop = new ClientShopVm();
+        owner.SetViewModel("Shop", shop);
+        var first = new ClientInventoryItemVm { Id = 1, Title = "First" };
+        var second = new ClientInventoryItemVm { Id = 2, Title = "Second" };
+        int selected = 0;
+        second.Open = () =>
+        {
+            selected = second.Id;
+            return Task.CompletedTask;
+        };
+        shop.Equipment.Add(first);
+        shop.Equipment.Add(second);
+        shop.Equipment.Move(0, 1);
+        await NextUIFrameAsync();
+        Check(list.TryGetItemView(1, out var other) && !list.TryGetItemView(9, out _), "List follows the replacement VM");
+        Check(list.TryGetItemView(2, out var row) && row.State == NodeState.Ready, "Second product has a ready native row");
+        Check(row.GetRoot().Position.Y < other.GetRoot().Position.Y, "Native order reflects a move before first paint");
+        Check(ReferenceEquals(row.GetViewModel<ClientInventoryItemVm>("Item"), second)
+            && row.GetControl<Label>("Title").Text == "Second", "Row reads the assigned item on first paint");
+
+        shop.Equipment.ApplySnapshot(new[] { 1, 2 }, item => item.Id, id => id,
+            id => new ClientInventoryItemVm { Id = id }, (item, id) => item.Title = "Item " + id);
+        await NextUIFrameAsync();
+        Check(list.TryGetItemView(2, out var moved) && ReferenceEquals(row, moved)
+            && row.GetRoot().Position.Y > other.GetRoot().Position.Y, "Snapshot moves the same native row");
+        ((Button)row.GetRoot()).EmitSignal(BaseButton.SignalName.Pressed);
+        await ui.WhenMvvmIdleAsync();
+        Check(selected == 2 && row.GetControl<Label>("Title").Text == "Item 2", "Reordered row selects the refreshed item");
+        shop.Equipment.Remove(second);
+        await NextUIFrameAsync();
+        Check(!list.TryGetItemView(2, out _) && list.TryGetItemView(1, out _), "Removed product leaves the live rows");
+        await owner.HideAsync(playAnimation: false);
+        await owner.ShowAsync(playAnimation: false);
+        selected = 0;
+        shop.Equipment.Add(second);
+        await NextUIFrameAsync();
+        Check(list.TryGetItemView(2, out var recycled), "A pooled row returns after its owner is shown");
+        ((Button)recycled.GetRoot()).EmitSignal(BaseButton.SignalName.Pressed);
+        await ui.WhenMvvmIdleAsync();
+        Check(selected == 2, "The recycled row accepts input again");
+        shop.Equipment.Add(new ClientInventoryItemVm { Id = 3, Title = "Pending" });
+        await owner.DisposeAsync();
+        await NextUIFrameAsync();
+        Check(!list.TryGetItemView(1, out _) && !list.TryGetItemView(2, out _) && !list.TryGetItemView(3, out _),
+            "Disposal clears current and pending rows");
+    }
 }

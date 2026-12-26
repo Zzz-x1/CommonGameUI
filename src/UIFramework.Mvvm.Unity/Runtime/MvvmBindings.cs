@@ -13,12 +13,11 @@ namespace UIFramework.Mvvm.Unity
         public BindingMode Mode = BindingMode.OneWay; public ViewBindingKind Kind;
         public BindingUpdateTiming UpdateTiming = BindingUpdateTiming.EndOfFrame;
         public string Converter = "", ConvertBack = ""; public ConverterInput ConverterInput; public string ConverterConstant = ""; public bool HasNullValue; public string NullValue = "";
-        public GameObject ItemPrefab; public bool OneTimeCollection; public Component ItemFactory;
-        public List<CollectionSourceMapping> ItemSources = new List<CollectionSourceMapping>();
+        public string ItemKey = "Id";
         public bool ParameterIsNull; public CommandParameterMode ParameterMode; public string ParameterConstant = "", ParameterPath = "";
         public BindingRule Rule => new BindingRule(Kind, Source, Member, Mode, Converter, ConvertBack, ConverterInput,
             ConverterConstant, HasNullValue, NullValue, ParameterMode, ParameterIsNull ? null : ParameterConstant,
-            ParameterPath, OneTimeCollection, UpdateTiming);
+            ParameterPath, ItemKey, UpdateTiming);
     }
     public sealed class MvvmBindings : MonoBehaviour, IViewBindingConfiguration, IViewBindingSlots
     {
@@ -53,12 +52,6 @@ namespace UIFramework.Mvvm.Unity
             : throw new InvalidOperationException("Missing binding target: " + Bindings[slot].Source);
         Type IViewBindingSlots.CommandTargetType => typeof(Button);
         ICommandTarget IViewBindingSlots.CreateCommandTarget(object target) => ((Button)target).Bindable().Click;
-        ICollectionTarget IViewBindingSlots.CreateCollectionTarget(IUINode node, int slot, bool preview)
-        {
-            var binding = Bindings[slot];
-            return new CollectionTarget(node, (RectTransform)binding.Target.transform, binding.ItemPrefab, preview,
-                binding.ItemFactory ? (ICollectionItemFactory)binding.ItemFactory : null, binding.ItemSources);
-        }
         public void Apply(UINode node) => ViewBindingPlans.Apply(node, this);
     }
 }

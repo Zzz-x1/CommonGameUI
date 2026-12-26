@@ -134,6 +134,46 @@ public partial class DemoApp
         pass(button.MouseFilter != MouseFilterEnum.Ignore && clicks == 1, "committed catalog accepts one press");
     }
 
+    private async Task VerifyShopListAsync(ShopView shop, Action<bool, string> pass)
+    {
+        var equipment = shop.GetControl<ListView>("Pages/装备");
+        // Limit the viewport to one row so scrolling reuses cards even on a large screen.
+        var size = equipment.Size;
+        var buffer = equipment.Buffer;
+        equipment.Buffer = 0;
+        equipment.Size = new Vector2(size.X, equipment.CellSize.Y + equipment.Padding.Y + equipment.Padding.W);
+        await WaitForUIFrameAsync();
+        equipment.ScrollToBottom();
+        await WaitForUIFrameAsync();
+        pass(equipment.TryGetItemView(11, out var card) && !equipment.TryGetItemView(0, out _),
+            "shop scrolls to the last equipment row");
+        var wallet = PlayerVm.Gold;
+        PlayerVm.Gold = Catalog.Items[11].Price - 1;
+        await WaitForUIFrameAsync();
+        pass(card.GetRoot().SelfModulate != Colors.White, "unaffordable product is dimmed");
+        PlayerVm.Gold++;
+        await WaitForUIFrameAsync();
+        pass(card.GetRoot().SelfModulate == Colors.White, "live balance refreshes the recycled product");
+        PlayerVm.Gold = wallet;
+
+        await PressAsync((Button)card.GetRoot());
+        pass(((ClientModalView)Modals.Current!).Parameters is { Id: 11, Text: "" }, "scrolled card opens its product");
+        await BackAsync();
+        equipment.Buffer = buffer;
+        equipment.Size = size;
+        foreach (var (tab, id) in new[] { ("材料", 12), ("礼包", 1) })
+        {
+            await shop.SelectTabAsync(tab);
+            await WaitForUIFrameAsync();
+            var list = shop.GetControl<ListView>("Pages/" + tab);
+            pass(list.TryGetItemView(id, out var product), "shop tab displays its product");
+            await PressAsync((Button)product.GetRoot());
+            var args = ((ClientModalView)Modals.Current!).Parameters;
+            pass(args.Id == id && (args.Text.Length > 0) == (tab == "礼包"), "shop tab selects the matching product and offer");
+            await BackAsync();
+        }
+    }
+
     private async Task VerifyListViewAsync(Action<bool, string> pass)
     {
         var list = new ListView
@@ -321,6 +361,7 @@ public partial class DemoApp
         await VerifyListViewAsync(Pass);
         await MouseClickAsync(Shell.GetControl<Button>("Bottom/Shop"));
         Pass(Shell.Pages.Current is ShopView, "mouse reaches lobby navigation through empty mounts");
+        await VerifyShopListAsync((ShopView)Shell.Pages.Current!, Pass);
         await MouseClickAsync(Shell.GetControl<Button>("Bottom/Home"));
         foreach (var module in new[]
         {

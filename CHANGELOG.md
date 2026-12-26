@@ -2,6 +2,9 @@
 
 ## 未发布 / Unreleased
 
+- **破坏性变更**　列表统一使用 `ListView`。旧代码用 `Binder.Items` 替换 `BindCollection`。已有场景需将 Collection 目标改为 `ListView`，在控件上设置行模板并指定唯一键。参见[列表迁移](docs/site/manual/mvvm.md#列表迁移)。
+- **Breaking change**　Use `ListView` with `Binder.Items` in place of `BindCollection`. Retarget saved Collection bindings to a `ListView`, move the row template to the control and specify a unique key. See [Migrating lists](docs/site/en/manual/mvvm.md#migrating-lists).
+
 - `PreloadAsync` 继续只加载资源。可在资源句柄上调用 `PrewarmInstance()`，提前创建一个关闭的 Unity 预制体或 Godot 场景实例，首次打开时复用。
 - `PreloadAsync` still loads resources only. Call `PrewarmInstance()` on the lease to create an inactive Unity prefab or detached Godot scene for the next open.
 

@@ -8,7 +8,7 @@
 
 窗口不再保存 ViewModels 列表，也不选择 Creation。左侧 Global Viewmodels 只浏览目录中的资产；拖动成员到绑定表，只保存 `资产名.成员`。绑定详情可选择 Provider 名称或直接填写来源路径。运行时先使用本地注入的实例，没有本地实例时查询 Provider；无需全局／本地开关。名称区分大小写，目录中同名资产直接报错；重命名后须更新绑定路径。
 
-集合条目填写 `Item.Title`；Item 由集合自动注入。业务对象也使用本地来源，在初始化中调用 `SetViewModel`。本地来源不保存资产或类型引用，运行时由注入对象提供成员。没有预览来源时，编辑器明确显示“缺少预览来源”。
+集合条目填写 `Item.Title`；`Item` 由列表在每次分配行时提供。业务对象也使用本地来源，在初始化中调用 `SetViewModel`。本地来源不保存资产或类型引用，运行时由注入对象提供成员。没有预览来源时，编辑器明确显示“缺少预览来源”。
 
 **Godot**：继续添加具名来源，选择 Resource 和 CreateInstance／Manual／SharedAsset。Manual 实例在初始化中由业务提供。VM Resource 使用 `[Tool]`，普通 C# VM 通过代码创建和绑定。
 
@@ -21,17 +21,17 @@
 | 金币文本 | OneWay，FormatNumber |
 | 音量滑杆 | TwoWay，分别选择需要的正向／反向转换 |
 | 购买按钮 | Command，`Shop.Buy` |
-| 背包列表 | Collection，条目 Prefab／PackedScene |
+| 背包列表 | Collection，目标 `ListView`，来源 `Inventory.Items`，条目键 `Id` |
 
 例如配置音量时，选择滑杆、Unity 的 `value` 或 Godot 的 `Value`、来源 `Settings.Volume` 和方向 `TwoWay`。这和代码里的 `slider.Bindable().Value` 使用同一份定义。标签的文本只提供 OneTime／OneWay；滑杆的值提供变化通知，因此也能选 TwoWay 或 OneWayToViewModel。旧行保存了不支持的方向时，面板会显示原因，需手动选定有效方向。
 
 来源为 VM 的 OneWay／TwoWay 属性行可以设置**刷新时机**。金币或报价使用默认 `EndOfFrame`，每个 UI 帧合并刷新；需要在输入回调结束前改变的控件状态选择 `Immediate`。打开预览时首次值直接显示。
 
-转换器按输入、输出类型筛选。条目来源名称固定为 `Item`，例如 `Item.Title`。列表布局在资源中配置；Godot 可使用 VBoxContainer／GridContainer，Unity 可使用 LayoutGroup 或项目布局代码。
+转换器按输入、输出类型筛选。格子尺寸、间距、滚动方向和缓冲量在 `ListView` 上设置。
 
 绑定表支持搜索、删除和重排。Unity 搜索结果中禁用重排；清除搜索后调整完整顺序。Unity 控件 Inspector 有绑定入口，Godot 常见控件属性下有绑定按钮。
 
-例如商店有 30 个商品行，只需在条目模板上配置一次 `Item.Price`。同一 Runtime 内，相同配置的行复用成员和转换器的解析结果。每行仍连接自己的商品 VM 和控件，Prefab Override 或不同的 PackedScene 可以指定其他标签。删除一行会解除该行订阅，其余价格继续更新。
+在商品行模板上配置一次 `Item.Price`。只需为可见区和缓冲区准备控件，复用后价格标签会连接到新商品。
 
 ## 配置转换器
 
@@ -66,8 +66,10 @@ Unity 配置保存在组件中，随 Prefab／场景保存，支持 Undo 和 Pre
 
 命令选择无参数、常量或来源路径；编辑器显示业务参数类型并检查匹配。无业务参数的命令不显示参数字段。
 
-集合选择条目资源，添加父来源→条目来源映射。可选工厂引用实现 `ICollectionItemFactory` 的 Unity 组件或 Godot 节点。工厂也接收 `IsPreview`，预览分支仅做展示准备；预览不执行命令，结束后恢复控件。Item 自动提供。
+1. 添加 `ListView`。Unity 指定 `RowPrefab`，在预制体根上挂 `MvvmBindings`。Godot 指定 `RowTemplate`，在场景根下直接添加一个 `MvvmBindings` 子节点。
+2. 在父级绑定表中选择 **Collection**，目标选择 **ListView** 控件，来源填 `Inventory.Items`。**条目键**填写行 VM 的成员名，例如 `Id` 或 `InstanceId`。该成员需可通过生成的访问器读取，例如 `[FieldNotify] public int Id { get; set; }`。集合内每个键都应稳定、唯一且非空。手动提供的来源应在 `OnInitializeAsync` 中设置，之后可再替换。
+3. 行内标签绑定 `Item.Title`。按钮可使用父级命令 `Inventory.Select`，参数来源填 `Item.Id`。预览显示示例数据，跳过命令执行和反向写入。
 
 项目用 `[BindProperty]` 追加的成员，也会在编译后出现在属性列表中。例如 Unity 的 `slider.Bindable().MinValue()` 在这里选 `minValue`。面板保存原生控件引用与区分大小写的成员名，预览直接使用同一份属性定义。见[声明控件绑定](mvvm.md#声明控件绑定)。
 
-Godot 工厂节点脚本需要 `[Tool]` 才能用于编辑器预览。将命令改为无业务参数的方法时，通过编辑器提供的操作明确清除旧参数配置。
+将命令改为无业务参数的方法时，通过编辑器提供的操作明确清除旧参数配置。

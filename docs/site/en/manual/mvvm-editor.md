@@ -8,7 +8,7 @@ Add `MvvmBindings` to the view root. In Unity open **Window → UIFramework → 
 
 Views no longer store a ViewModels list or select Creation. The Global Viewmodels panel browses catalog assets. Drag a member into the table to store only `AssetName.Member`, or select a provider name in binding details. Runtime uses local instances first, then resolves provider names; no global/local switch is required. Names are case-sensitive; duplicate asset names fail. Update binding paths after renaming an asset.
 
-For collection items, use `Item.Title`; the collection injects Item automatically. Business objects also use local sources and `SetViewModel` during initialization. Local rows store no asset or type reference; injected objects supply runtime members. Without a sample, the editor explicitly reports a missing preview source.
+For collection items, use `Item.Title`; the list supplies `Item` on each assignment. Business objects also use local sources and `SetViewModel` during initialization. Local rows store no asset or type reference; injected objects supply runtime members. Without a sample, the editor explicitly reports a missing preview source.
 
 **Godot**: retain named sources with Resource and CreateInstance / Manual / SharedAsset. Business code supplies Manual instances during initialization. VM Resources require `[Tool]`; plain C# VMs use code creation and binding.
 
@@ -21,17 +21,17 @@ Select the control and target property, then drag a member or enter a path such 
 | Currency text | OneWay, FormatNumber |
 | Volume slider | TwoWay, separate forward/reverse conversions when needed |
 | Buy button | Command, `Shop.Buy` |
-| Inventory list | Collection, item Prefab / PackedScene |
+| Inventory list | Collection on a `ListView`, source `Inventory.Items`, key `Id` |
 
 For volume, select the slider, choose `value` in Unity or `Value` in Godot, set the source to `Settings.Volume`, and choose `TwoWay`. This uses the definition behind `slider.Bindable().Value`. A label's text offers OneTime and OneWay. Slider values publish changes, so they also offer TwoWay and OneWayToViewModel. If a saved row has an unsupported direction, the panel shows the reason and lets you choose a valid direction.
 
 For a OneWay or TwoWay property row with VM input, the timing field defaults to `EndOfFrame`. A price label displays the final value once per UI frame. Select `Immediate` when a control must reflect changes inside the current input handler. The first preview value appears immediately.
 
-Converters are filtered by input and output types. Item sources are named `Item`, for example `Item.Title`. Configure layout in resources: VBoxContainer / GridContainer in Godot, or LayoutGroup / project layout code in Unity.
+Converters are filtered by input and output types. Set cell size, spacing, scrolling direction and buffer on the `ListView`.
 
 The table supports search, deletion and reordering. Unity disables reordering while searching; clear search to change the full order. Unity controls provide an Inspector entry. Godot provides binding buttons beneath common control properties.
 
-A shop can instantiate the same item template 30 times. Configure `Item.Price` on the template once. Within one Runtime, matching rows reuse the resolved member and converter. Each row connects its own VM and control. A Prefab override or a different PackedScene can point to another label. Removing a row releases its subscriptions while the remaining prices keep updating.
+Configure `Item.Price` once on the shop row template. Only visible and buffered rows need controls. Reusing a row connects the price label to its new product.
 
 ## Configure converters
 
@@ -66,8 +66,10 @@ Related: [Setup and ownership](mvvm.md) · [API](../api/mvvm.md)
 
 For commands, choose None, Constant or SourcePath; the editor shows the business parameter type and checks compatibility. Commands without a business parameter have no parameter fields.
 
-For collections, select an item resource and add parent-to-item source mappings. An optional factory references a Unity component or Godot node implementing `ICollectionItemFactory`. Factories also receive `IsPreview`: provide presentation-only preparation there. Preview never executes commands and restores controls when stopped. Item is supplied automatically.
+1. Add a `ListView`. In Unity, assign `RowPrefab` and put `MvvmBindings` on the prefab root. In Godot, assign `RowTemplate` and add an `MvvmBindings` child directly under the scene root.
+2. In the parent binding table, choose **Collection**, select the **ListView** control and enter `Inventory.Items`. Set **ItemKey** to the row VM member name, such as `Id` or `InstanceId`. Expose the key to the generated accessor, for example `[FieldNotify] public int Id { get; set; }`. Every row needs a stable, unique, non-null value. Set manual sources in `OnInitializeAsync`. You can replace them later.
+3. Bind the row’s label to `Item.Title`. A button can use the parent command `Inventory.Select` with source parameter `Item.Id`. Preview displays sample data and skips command execution and writeback.
 
 Project members added with `[BindProperty]` appear in the picker after compilation. For example, Unity's `slider.Bindable().MinValue()` appears as `minValue`. The row saves the native control reference and case-sensitive member key. Preview uses the same property definition. See [Declare control bindings](mvvm.md#declare-control-bindings).
 
-Godot factory node scripts need `[Tool]` for editor preview. When changing a command to one without a business parameter, explicitly clear any old parameter configuration using the editor action.
+When changing a command to one without a business parameter, explicitly clear any old parameter configuration using the editor action.

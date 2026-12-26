@@ -47,6 +47,21 @@ namespace StarCourt.UnityDemo.Tests
     }
     public sealed class MvvmNativeTests
     {
+        private sealed class TestLog : IUILog
+        {
+            public readonly List<Exception> Errors = new List<Exception>();
+
+            public void Error(string message)
+            {
+                new ConsoleUILog().Error(message);
+            }
+
+            public void Exception(Exception error, string context)
+            {
+                Errors.Add(error);
+            }
+        }
+
         [Test]
         public void FixedButtonInAListStillUsesOnClick()
         {
@@ -164,7 +179,11 @@ namespace StarCourt.UnityDemo.Tests
             }
         }
         [UnityTest] public IEnumerator AssetCloneBindingsAndNodeCleanup() => Wait(Run());
-        [UnityTest] public IEnumerator NativeCollectionRowsInitializeAsynchronously() => Wait(CollectionRun());
+        [UnityTest]
+        public IEnumerator NativeListRowsFollowSnapshotAndLifetime()
+        {
+            return Wait(ListViewRun());
+        }
         [UnityTest] public IEnumerator DefaultCatalogRegistersWithoutProjectInitialization() => Wait(DefaultCatalogRun());
         private static async Task DefaultCatalogRun()
         {
@@ -196,38 +215,83 @@ namespace StarCourt.UnityDemo.Tests
                 if (createdRoot) UnityEditor.AssetDatabase.DeleteAsset("Assets/Resources/UIFramework");
             }
         }
-        private sealed class TestLog : IUILog { public readonly List<Exception> Errors = new List<Exception>(); public void Error(string message) => new ConsoleUILog().Error(message);
-        public void Exception(Exception error, string context) => Errors.Add(error); }
-        private static async Task CollectionRun()
+
+        private static async Task ListViewRun()
         {
-            var events = new GameObject("Events", typeof(EventSystem)); var canvas = new GameObject("Canvas", typeof(Canvas));
-            var log = new TestLog(); var ui = EngineUI.UI.Create(canvas.GetComponent<Canvas>(), events.GetComponent<EventSystem>(), logger: log);
-            var root = new GameObject("Root", typeof(RectTransform)); root.transform.SetParent(canvas.transform, false);
-            var owner = new UINode();
-            await owner.AttachAsync(ui.Root, "Root",
-                new EngineUI.UIElement((EngineUI.UIHost)ui.Host, (RectTransform)root.transform), initiallyVisible: true);
-            var player = new ClientShopVm(); owner.SetViewModel("Player", player);
-            var template = new GameObject("Row", typeof(RectTransform), typeof(CollectionRowNode)); template.SetActive(false);
-            var target = new CollectionTarget(owner, (RectTransform)root.transform, template, sources: new[] { new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" } });
-            owner.BindCollection("Player.Items", target); var first = new ClientInventoryItemVm { Id = 1 }; var second = new ClientInventoryItemVm { Id = 2 };
-            player.Items.Add(first); player.Items.Add(second); player.Items.Move(0, 1); await ui.WhenMvvmIdleAsync();
-            var row = root.transform.GetChild(0).GetComponent<CollectionRowNode>(); Assert.That(row.ItemAtInitialize, Is.SameAs(second)); Assert.That(row.PlayerAtInitialize, Is.SameAs(player)); Assert.That(row.State, Is.EqualTo(NodeState.Ready));
-            var select = row.gameObject.AddComponent<Button>();
-            int selected = 0;
-            second.Open = () => { selected = second.Id; return Task.CompletedTask; };
-            row.BindCommand("Item.Select", select.Bindable().Click);
-            player.Items.ApplySnapshot(new[] { 1, 2 }, item => item.Id, id => id,
-                id => new ClientInventoryItemVm { Id = id }, (item, id) => item.Text = "Item " + id);
-            await ui.WhenMvvmIdleAsync();
-            Assert.That(root.transform.GetChild(1).GetComponent<CollectionRowNode>(), Is.SameAs(row));
-            select.onClick.Invoke();
-            await ui.WhenMvvmIdleAsync();
-            Assert.That(selected, Is.EqualTo(2));
-            Assert.That(second.Text, Is.EqualTo("Item 2"));
-            player.Items.Remove(second); await ui.WhenMvvmIdleAsync(); Assert.That(root.transform.childCount, Is.EqualTo(1));
-            player.Items.Add(second); await owner.DisposeAsync(); Assert.That(root.transform.childCount, Is.EqualTo(0)); await ui.DisposeAsync(); Assert.That(log.Errors.TrueForAll(error => error is OperationCanceledException), Is.True);
-            UnityEngine.Object.Destroy(template); UnityEngine.Object.Destroy(root); UnityEngine.Object.Destroy(canvas); UnityEngine.Object.Destroy(events);
+            var events = new GameObject("Events", typeof(EventSystem)).GetComponent<EventSystem>();
+            var canvas = new GameObject("Canvas", typeof(Canvas)).GetComponent<Canvas>();
+            var wallet = ScriptableObject.CreateInstance<ClientPlayerVm>();
+            var log = new TestLog();
+            try
+            {
+                await using var ui = EngineUI.UI.Create(canvas, events, logger: log);
+                var host = (EngineUI.UIHost)ui.Host;
+                var template = Resources.Load<GameObject>("UI/Shop").transform.Find("Cards").GetComponent<ListView>();
+                var list = UnityEngine.Object.Instantiate(template, canvas.transform, false);
+                list.Lanes = 1;
+                var owner = new UINode();
+                await owner.AttachAsync(ui.Root, "Shop",
+                    new EngineUI.UIElement(host, (RectTransform)list.transform), initiallyVisible: true);
+                var shop = new ClientShopVm();
+                wallet.Gold = 50;
+                owner.GetBinder().Items(list, shop.AsSource().Items, static item => item.Id, (card, source) =>
+                {
+                    var bind = card.GetBinder();
+                    var item = source.AsSource();
+                    bind.Apply(card.GetControl<Text>("Text"), item.Text, wallet.AsSource().Gold,
+                        static (label, text, gold) => label.text = $"{text} / {gold}");
+                    bind.Command(card.GetRoot().GetComponent<Button>(), item.Select);
+                });
+
+                int selected = 0;
+                var first = new ClientInventoryItemVm { Id = 1, Text = "First" };
+                var second = new ClientInventoryItemVm { Id = 2, Text = "Second" };
+                second.Open = () =>
+                {
+                    selected = second.Id;
+                    return Task.CompletedTask;
+                };
+                shop.Items.Add(first);
+                shop.Items.Add(second);
+                shop.Items.Move(0, 1);
+                await host.NextFrameAsync();
+                Assert.That(list.TryGetItemView(1, out var other), Is.True);
+                Assert.That(list.TryGetItemView(2, out var row), Is.True);
+                Assert.That(row.State, Is.EqualTo(NodeState.Ready));
+                Assert.That(row.GetRoot().anchoredPosition.y, Is.GreaterThan(other.GetRoot().anchoredPosition.y));
+                Assert.That(row.GetControl<Text>("Text").text, Is.EqualTo("Second / 50"));
+
+                wallet.Gold = 40;
+                shop.Items.ApplySnapshot(new[] { 1, 2 }, item => item.Id, id => id,
+                    id => new ClientInventoryItemVm { Id = id }, (item, id) => item.Text = "Item " + id);
+                await host.NextFrameAsync();
+                Assert.That(list.TryGetItemView(2, out var moved), Is.True);
+                Assert.That(moved, Is.SameAs(row));
+                Assert.That(row.GetRoot().anchoredPosition.y, Is.LessThan(other.GetRoot().anchoredPosition.y));
+                Assert.That(row.GetControl<Text>("Text").text, Is.EqualTo("Item 2 / 40"));
+                ExecuteEvents.Execute(row.GetRoot().gameObject, new BaseEventData(events), ExecuteEvents.submitHandler);
+                await ui.WhenMvvmIdleAsync();
+                Assert.That(selected, Is.EqualTo(2));
+
+                shop.Items.Remove(second);
+                await host.NextFrameAsync();
+                Assert.That(list.TryGetItemView(2, out _), Is.False);
+                Assert.That(list.TryGetItemView(1, out _), Is.True);
+                shop.Items.Add(second);
+                await owner.DisposeAsync();
+                await host.NextFrameAsync();
+                Assert.That(list.TryGetItemView(1, out _), Is.False);
+                Assert.That(list.TryGetItemView(2, out _), Is.False);
+            }
+            finally
+            {
+                UnityEngine.Object.Destroy(wallet);
+                UnityEngine.Object.Destroy(canvas.gameObject);
+                UnityEngine.Object.Destroy(events.gameObject);
+            }
+            Assert.That(log.Errors, Is.Empty);
         }
+
         private static IEnumerator Wait(Task task) { while (!task.IsCompleted) yield return null; task.GetAwaiter().GetResult(); }
         private static async Task Run()
         {

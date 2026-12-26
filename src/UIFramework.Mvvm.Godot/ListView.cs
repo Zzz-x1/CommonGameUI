@@ -4,10 +4,10 @@ using UIFramework.Godot;
 namespace UIFramework.Mvvm.Godot;
 
 /// <summary>Fixed-size cells in a native scroll container. The viewport owns its content control.</summary>
-[GlobalClass]
-public partial class ListView : ScrollContainer, IListViewport
+[Tool, GlobalClass]
+public partial class ListView : ScrollContainer, ISerializedListViewport
 {
-    private sealed class Row(Control control) : global::UIFramework.UINode
+    internal sealed class Row(Control control) : global::UIFramework.UINode
     {
         private bool _ready;
 
@@ -47,17 +47,33 @@ public partial class ListView : ScrollContainer, IListViewport
     public float ViewportSize => Horizontal ? Size.X : Size.Y;
     public float Offset
     {
-        get => (float)_bar.Value;
-        set => _bar.Value = value;
+        get => (float)Bar.Value;
+        set => Bar.Value = value;
+    }
+
+    private ScrollBar Bar => Horizontal ? GetHScrollBar() : GetVScrollBar();
+
+    internal Control Content
+    {
+        get
+        {
+            if (_content != null) return _content;
+            _content = new Control { Name = "Content", MouseFilter = MouseFilterEnum.Ignore };
+            AddChild(_content);
+            return _content;
+        }
     }
 
     public override void _Ready()
     {
-        HorizontalScrollMode = Horizontal ? ScrollMode.Auto : ScrollMode.Disabled;
-        VerticalScrollMode = Horizontal ? ScrollMode.Disabled : ScrollMode.Auto;
-        _bar = Horizontal ? GetHScrollBar() : GetVScrollBar();
-        _content = new Control { Name = "Content", MouseFilter = MouseFilterEnum.Ignore };
-        AddChild(_content);
+        // Keep the editor's authored scrolling options intact outside playback.
+        if (!Engine.IsEditorHint())
+        {
+            HorizontalScrollMode = Horizontal ? ScrollMode.Auto : ScrollMode.Disabled;
+            VerticalScrollMode = Horizontal ? ScrollMode.Disabled : ScrollMode.Auto;
+        }
+        _ = Content;
+        _bar = Bar;
         _bar.ValueChanged += Scrolled;
         Resized += State.Invalidate;
     }
@@ -66,9 +82,12 @@ public partial class ListView : ScrollContainer, IListViewport
     {
         // Reparenting a cached window exits and re-enters the tree without a second _Ready.
         // The viewport, its native subscriptions and its bound rows have one shared lifetime.
-        if (what != NotificationPredelete || _bar == null) return;
-        Resized -= State.Invalidate;
-        if (GodotObject.IsInstanceValid(_bar)) _bar.ValueChanged -= Scrolled;
+        if (what != NotificationPredelete) return;
+        if (_bar != null)
+        {
+            Resized -= State.Invalidate;
+            if (GodotObject.IsInstanceValid(_bar)) _bar.ValueChanged -= Scrolled;
+        }
         State.Dispose();
     }
 
@@ -79,11 +98,18 @@ public partial class ListView : ScrollContainer, IListViewport
 
     public void SetExtent(float extent)
     {
-        _content.CustomMinimumSize = Horizontal ? new Vector2(extent, 0) : new Vector2(0, extent);
+        Content.CustomMinimumSize = Horizontal ? new Vector2(extent, 0) : new Vector2(0, extent);
         // Godot normally updates the scrollbar on a deferred layout pass. A simultaneous
         // ScrollTo request must clamp against the new content size immediately.
-        _bar.MaxValue = Math.Max(ViewportSize, extent);
-        _bar.Page = ViewportSize;
+        var bar = Bar;
+        bar.MaxValue = Math.Max(ViewportSize, extent);
+        bar.Page = ViewportSize;
+    }
+
+    IViewBindingSlots ISerializedListViewport.GetRowBindings(IUINode row)
+    {
+        return row.GetRoot().GetChildren().OfType<MvvmBindings>().SingleOrDefault()
+            ?? throw new InvalidOperationException("Add MvvmBindings under the ListView row scene root.");
     }
 
     public async Task<IUINode> CreateRowAsync(IUINode owner, CancellationToken token)
@@ -99,7 +125,7 @@ public partial class ListView : ScrollContainer, IListViewport
 
         control.Hide();
         control.SetAnchorsPreset(LayoutPreset.TopLeft);
-        _content.AddChild(control);
+        Content.AddChild(control);
         var row = new Row(control);
         var display = new UIElement(control, owned: true);
         try

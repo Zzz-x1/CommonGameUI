@@ -20,6 +20,7 @@ namespace MvvmWebSample
 {
     [ViewModel] public class PlayerVm : IDisposable
     {
+        [FieldNotify] public int Id { get; set; }
         [FieldNotify] public int Gold { get; set; }
         [FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 10;
         [FieldNotify] public PlayerVm Selected { get; set; }
@@ -52,13 +53,6 @@ namespace MvvmWebSample
             yield return BindingTargetDefinition.Create<SamplePresentation, Vector2>("Request", t => t.Request, (t,v) => t.Request = v);
         }
     }
-    internal sealed class ItemFactory : ICollectionItemFactory
-    {
-        private readonly GameObject _template;
-        public ItemFactory(GameObject template) => _template = template;
-        public async Task<IUINode> CreateAsync(CollectionItemContext context, CancellationToken token)
-        { await Task.Yield(); return await context.CreateAsync(_template, cancellationToken: token); }
-    }
     internal sealed class Views : IUIResourceLoader, IUIResource
     {
         public EngineUI.UIHost Host;
@@ -86,7 +80,7 @@ namespace MvvmWebSample
             asset.name = "SharedPlayer"; asset.Gold = 42; SampleGlobals.Template = asset;
             var canvas = new GameObject("Canvas", typeof(Canvas)); canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
             var events = new GameObject("Events", typeof(EventSystem)); var views = new Views(); var ui = EngineUI.UI.Create(canvas.GetComponent<Canvas>(), events.GetComponent<EventSystem>(), views); views.Host = (EngineUI.UIHost)ui.Host;
-            var runtime = ui.GetMvvm(); var node = new UINode(); await node.AttachAsync(ui.Root, "Bindings");
+            var runtime = ui.GetMvvm(); var node = new UINode(); await node.AttachAsync(ui.Root, "Bindings", initiallyVisible: true);
             var vm = node.CreateViewModel<PlayerVm>("Player"); vm.Gold = 100; var label = new GameObject("Gold", typeof(RectTransform), typeof(Text)).GetComponent<Text>(); label.transform.SetParent(canvas.transform);
             node.Bind("Player.Gold", label.Bindable().Text, new BindingOptions { Convert = Converters.Find("MvvmWebSample.TextConversions.Gold") });
             Check(label.text == "Gold 100", "Woven getter/converter");
@@ -116,18 +110,44 @@ namespace MvvmWebSample
             node.BindCommand("Player.Spend", spend.Bindable().Click, new CommandBindingOptions { Mode = CommandParameterMode.Constant, ConstantText = "5" }); vm.Gold = 40; spend.onClick.Invoke(); Check(vm.Gold == 35, "Configured constant command parameter");
             var dynamicSpend = new GameObject("DynamicSpend", typeof(RectTransform), typeof(Button)).GetComponent<Button>(); vm.Selected = new PlayerVm { Gold = 2 };
             node.BindCommand("Player.Spend", dynamicSpend.Bindable().Click, new CommandBindingOptions { ParameterPath = "Player.Selected.Gold" }); vm.Selected = new PlayerVm { Gold = 3 }; dynamicSpend.onClick.Invoke(); Check(vm.Gold == 32, "Latest nested command parameter");
-            var listMount = new GameObject("List", typeof(RectTransform)); listMount.transform.SetParent(canvas.transform);
-            var itemTemplate = new GameObject("Item", typeof(RectTransform), typeof(Text), typeof(MvvmBindings)); itemTemplate.SetActive(false);
-            itemTemplate.GetComponent<MvvmBindings>().Bindings.Add(new ViewBindingData { Target = itemTemplate.GetComponent<Text>(), Source = "Item.Gold", Converter = "FormatNumber" });
-            var list = new CollectionTarget(node, (RectTransform)listMount.transform, itemTemplate, factory: new ItemFactory(itemTemplate), sources: new[] { new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" } });
-            node.BindCollection("Player.Items", list); vm.Items.Add(new PlayerVm { Gold = 11 }); vm.Items.Add(new PlayerVm { Gold = 22 }); vm.Items.Move(0, 1); await runtime.WhenIdleAsync();
-            Check(listMount.transform.childCount == 2 && listMount.transform.GetChild(0).GetComponent<Text>().text == "22", "Async items preserve logical move order");
-            vm.Items.Clear(); await runtime.WhenIdleAsync(); Check(listMount.transform.childCount == 0, "Async collection reset releases displays"); UnityEngine.Object.Destroy(itemTemplate);
+            var listMount = new GameObject("List", typeof(RectTransform), typeof(ScrollRect), typeof(ListView), typeof(MvvmBindings));
+            listMount.transform.SetParent(canvas.transform, false);
+            ((RectTransform)listMount.transform).sizeDelta = new Vector2(240, 120);
+            var content = new GameObject("Content", typeof(RectTransform)).GetComponent<RectTransform>();
+            content.SetParent(listMount.transform, false);
+            listMount.GetComponent<ScrollRect>().content = content;
+            var list = listMount.GetComponent<ListView>();
+            var itemTemplate = new GameObject("Item", typeof(RectTransform), typeof(Text), typeof(MvvmBindings));
+            itemTemplate.SetActive(false);
+            itemTemplate.GetComponent<MvvmBindings>().Bindings.Add(new ViewBindingData
+            {
+                Target = itemTemplate.GetComponent<Text>(), Source = "Item.Gold", Converter = "FormatNumber"
+            });
+            list.RowPrefab = (RectTransform)itemTemplate.transform;
+            var bindings = listMount.GetComponent<MvvmBindings>();
+            bindings.Bindings.Add(new ViewBindingData { Kind = ViewBindingKind.Collection, Target = list, Source = "Player.Items" });
+            bindings.Apply(node);
+            vm.Items.Add(new PlayerVm { Id = 1, Gold = 11 });
+            vm.Items.Add(new PlayerVm { Id = 2, Gold = 22 });
+            runtime.FlushBindings();
+            vm.Items.Move(0, 1);
+            runtime.FlushBindings();
+            Check(content.childCount == 2 && list.TryGetItemView(2, out var first) && list.TryGetItemView(1, out var second)
+                && first.GetRoot().GetComponent<Text>().text == "22" && first.GetRoot().anchoredPosition.y > second.GetRoot().anchoredPosition.y,
+                "ListView move preserves item identity and display order");
+            vm.Items.Clear();
+            runtime.FlushBindings();
+            Check(!list.TryGetItemView(1, out _) && !list.TryGetItemView(2, out _) && content.GetComponentsInChildren<Text>().Length == 0,
+                "ListView reset hides reusable rows");
+            UnityEngine.Object.Destroy(itemTemplate);
             var mount = new GameObject("Dialogs", typeof(RectTransform)); mount.transform.SetParent(canvas.transform); ui.Register<Confirm>("Dialog");
             var dialogs = await ui.Root.CreateContainerAsync<ModalContainerNode>("Dialogs", (RectTransform)mount.transform);
-            var answer = dialogs.ShowDialogAsync<Confirm, bool>(playAnimation: false); ((Confirm)dialogs.Current).Complete(true);
+            var answer = dialogs.ShowDialogAsync<Confirm, bool>(playAnimation: false);
+            while (dialogs.Current == null && !answer.IsCompleted)
+                await host.NextFrameAsync();
+            if (dialogs.Current is Confirm confirm) confirm.Complete(true);
             Check(await answer && dialogs.Current == null, "Deferred dialog result and cleanup");
-            var window = new UINode(); await window.AttachAsync(ui.Root, "ClosingWindow");
+            var window = new UINode(); await window.AttachAsync(ui.Root, "ClosingWindow", initiallyVisible: true);
             var closing = window.CreateViewModel<PlayerVm>("Dialog");
             closing.CloseView = async () =>
             {
