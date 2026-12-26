@@ -105,7 +105,7 @@ public sealed partial class BindingPauseTests
             var target = new Target { Value = 7 };
             page.SetViewModel("Cart", cart);
             page.Bind("Cart.Amount", target, mode);
-            await windows.CloseAsync(page);
+            await page.CloseAsync();
             cart.Amount = 42;
             await windows.OpenAsync<UINode>();
             Assert.Equal(7, target.Value);

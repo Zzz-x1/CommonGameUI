@@ -326,8 +326,8 @@ public class ContainerReturnTests
         await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(middle.IsVisible); Assert.True(target.IsVisible); Assert.False(middle.IsActive);
         using var queuedCancellation = new CancellationTokenSource();
-        var queuedClose = modals.CloseAsync(top, cancellationToken: queuedCancellation.Token); Assert.False(queuedClose.IsCompleted);
-        queuedCancellation.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queuedClose);
+        var queuedClose = top.CloseAsync(cancellationToken: queuedCancellation.Token); Assert.False(queuedClose.IsCompleted);
+        queuedCancellation.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await queuedClose);
         cancellation.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing);
         Assert.Same(top, modals.Current); Assert.Same(top, ui.InputOwner); Assert.True(top.IsVisible && top.IsInteractive);
         Assert.Equal(3, modals.Children.Count); Assert.Equal(NodeState.Ready, middle.State); Assert.True(backdrops.Created[0].Visible);
@@ -395,7 +395,7 @@ public class ContainerReturnTests
         var result = modals.ShowDialogAsync<BoolDialog, bool>();
         FrameTest.Tick();
         var dialog = modals.Current!;
-        await modals.CloseAsync(dialog); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => result);
+        await dialog.CloseAsync(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => result);
         Assert.Null(modals.Current); Assert.Equal(NodeState.Disposed, dialog.State);
     });
 

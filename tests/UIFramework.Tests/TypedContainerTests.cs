@@ -137,7 +137,7 @@ public sealed class TypedContainerTests
 
         internal UIOperation Back()
         {
-            return CloseSelfAsync();
+            return Self.CloseAsync();
         }
     }
 
@@ -145,7 +145,7 @@ public sealed class TypedContainerTests
     {
         internal UIOperation Back()
         {
-            return CloseSelfAsync();
+            return Self.CloseAsync();
         }
     }
 
@@ -442,10 +442,10 @@ public sealed class TypedContainerTests
         var left = Tick(first);
         Assert.Equal(new[] { left.View.Element, right.View.Element }, loader.Order);
         var token = left.View.OpenLifetime;
-        var hide = cards.HideAsync(left);
+        var hide = left.HideAsync();
         Assert.True(left.View.IsInteractive);
         Assert.True(right.View.IsInteractive);
-        var show = cards.ShowAsync(left);
+        var show = left.ShowAsync();
         host.Tick();
         hide.GetResult();
         Assert.False(left.View.IsVisible || show.IsCompleted);
@@ -454,11 +454,11 @@ public sealed class TypedContainerTests
         Assert.True(left.View.IsInteractive);
         Assert.Equal(token, left.View.OpenLifetime);
         display.Cleanup = new();
-        var a = cards.CloseAsync(left);
-        var b = cards.CloseAsync(right);
+        var a = left.CloseAsync();
+        var b = right.CloseAsync();
         host.Tick();
         Assert.False(a.IsCompleted);
-        var joined = cards.CloseAsync(left);
+        var joined = left.CloseAsync();
         Assert.NotSame(a, joined);
         Assert.True(b.IsCompleted);
         b.GetResult();
@@ -469,7 +469,7 @@ public sealed class TypedContainerTests
         joined.GetResult();
         Assert.Equal(1, display.Released);
         Assert.Empty(loader.Order);
-        var stale = cards.ShowAsync(left);
+        var stale = left.ShowAsync();
         host.Tick();
         Assert.True(stale.IsCompleted);
         Assert.Throws<InvalidOperationException>(stale.GetResult);
@@ -518,7 +518,7 @@ public sealed class TypedContainerTests
         close = pages.PopAsync();
         host.Tick();
         close.GetResult();
-        var clear = pages.ClearCacheAsync<Inventory>();
+        var clear = ui.ClearCacheAsync<Inventory>();
         host.Tick();
         await clear;
         Assert.Equal(NodeState.Disposed, view.State);
@@ -736,7 +736,7 @@ public sealed class TypedContainerTests
         if (level == "view") opening.View.Transition = effect;
         else if (level == "container") cards.DefaultTransition = effect;
         else ui.DefaultTransition = effect;
-        var close = cards.CloseAsync(opening);
+        var close = opening.CloseAsync();
         host.Tick();
         close.GetResult();
         Assert.Equal(1, runs);

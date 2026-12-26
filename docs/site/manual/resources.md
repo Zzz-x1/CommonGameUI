@@ -23,7 +23,7 @@ var view = await windows.OpenAsync<InventoryView>(cancellationToken: token);
 - 同一 Context 按路径共享加载，各句柄／实例独立持有，最后持有释放后归还资源。
 - 一个等待者取消不影响其他等待者；无资源路径不能预加载；未注册类型、空类型明确报错。
 - Context 销毁等待加载收尾并清理资源。底层请求不可取消时，取消可能延迟完成。
-- 容器销毁（例如切换场景时）会归还实例与资源持有，缓存不跨场景保留；需要跨场景保留时由调用方自己持有预加载句柄。
+- 切换场景时，保留同一个 `UIContext` 即可保留已缓存的实例。预加载句柄还会保留尚未取用的预热副本，直到新建窗口取走它或最后一份资源持有被释放。
 - Godot 默认 loader 在场景线程同步调用 `ResourceLoader.Load`；`LoadAsync` 不代表后台加载。加载无法中断，结束后检查取消令牌。
 - 释放框架引用不保证引擎立即回收纹理或缓存。
 
@@ -47,18 +47,31 @@ var reused = await pages.PushAsync<ItemDetailsView>(new ItemArgs("shield-01"));
 await pages.PopAsync(playAnimation: true);
 await pages.PopAsync(playAnimation: true);
 
-await pages.ClearCacheAsync<ItemDetailsView>();
-await pages.ClearCacheAsync();
+await ui.ClearCacheAsync<ItemDetailsView>();
 await ui.ClearCacheAsync();
 ```
 
 `same` 与 `inventory`、`reused` 与 `details` 分别是同一个实例。详情继承 `UINode<ItemArgs>`，在 `OnEnteringAsync` 按本次参数刷新内容；控件事件和绑定在初始化中创建一次。
 
-- Panel Close、Stack Pop／PopTo、Modal Close／CloseTo 共用策略。每个容器、每种注册类型只保留最后关闭的一个实例，不跨容器复用。
-- 缓存退出 TryGet、History 和 Current，但仍是原容器拥有的子节点。`IsCached` 对整个子树为 true，窗口不可见、不可交互；隐藏项仍属于已打开窗口。
+- Panel、Stack 和 Modal 在同一 `UIContext` 内共享缓存。即使原容器已经销毁，其他容器仍可复用匹配的实例。
+- 关闭提交时，实例离开原容器的 `Children`、`TryGet`、`History` 和 `Current`。整个子树在逻辑和原生层级都移到隐藏的 `CacheRoot` 下。缓存节点的 `IsCached` 为 true，无法接收输入。隐藏窗口仍处于打开状态。
 - 重开更新参数并执行入场，不重复初始化。`LifecycleContext.IsCacheReuse` 为 true，`IsFirstEnter` 为 false。内部 Tab、历史、VM 与绑定均保留。
 - 缓存期间解除 MVVM 监听和输入。重开时响应式绑定读取最新值，动态集合重新构建。已启动命令仍受观察。关闭不取消 Lifetime；仅显示时运行的任务或动画由退出／失活回调停止。最终销毁才解除绑定、取消任务并释放 VM 和资源。
 - Dialog 每次打开有独立结果会话；关闭未回答的会话取消等待。Modal 遮罩按原规则释放，不随窗口缓存。
-- ClearCache 不关闭当前或隐藏窗口。父节点、Context、引擎绑定对象销毁时也释放缓存。重开准备失败或取消时销毁该实例，传播原始错误。
+- `ui.ClearCacheAsync<T>()` 按类型释放缓存，`ui.ClearCacheAsync()` 清空上下文缓存。两者均保留打开和隐藏的窗口。释放上下文时也清空缓存。
 
 LRU、容量预算和通用对象池留待后续。本版不自动淘汰其他类型的缓存。
+
+## 窗口与内嵌内容的归属
+
+常驻房间预制体内绑定的玩家卡片或 Tab 满足 `IsNested == true`。它随房间移动，房间释放时解除绑定。单独对卡片调用 `DestroyAsync()` 或 `DisposeAsync()` 会失败。动态打开的窗口满足 `IsNested == false`。
+
+更换挂载位置时沿用同一个强类型定义。以下 `lobby` 和 `battle` 是同一 `UIContext` 下的独立面板。复用同一个 View 实例时也会取得新的打开引用。
+
+```csharp
+var bag = new Window<InventoryView>("UI/Inventory", cacheMode: NodeCacheMode.KeepAlive);
+var original = await lobby.OpenAsync(bag);
+await original.CloseAsync();
+await lobby.DestroyAsync();
+var reopened = await battle.OpenAsync(bag);
+```

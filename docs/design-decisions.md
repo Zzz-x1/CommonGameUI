@@ -405,10 +405,10 @@ V1 范围建议、默认规则、开发阶段及验收标准统一维护在 [V1 
 | UIContext | 构造时创建唯一实例 Root；提供 Register<T>、工厂注册和 DisposeAsync；没有全局静态实例 |
 | UINode / UINode<TArgs> | Id、Name、Parent、Children、Context、Element、State、Lifetime；AttachAsync、GetChild、DisposeAsync；可选类型化参数 |
 | ContainerNode | 容器共享异步操作控制，不公开 Push / Switch / Open |
-| PanelContainerNode | OpenAsync<T>(args = null, playAnimation = true, cancellationToken = default)、TryGet<T>、HideAsync、ShowAsync、CloseAsync；注册模式决定容器内 Single/Multiple，隐藏保留，关闭销毁 |
-| StackContainerNode | PushAsync<T>(args = null, playAnimation = true, cancellationToken = default)、PopAsync、PopToAsync、Current、History；覆盖保留，返回恢复原实例，移除项销毁 |
+| PanelContainerNode | OpenAsync<T>(args = null, playAnimation = true, cancellationToken = default)、TryGet<T>、CloseAllAsync。注册模式决定容器内 Single/Multiple，窗口引用负责隐藏、显示和关闭 |
+| StackContainerNode | PushAsync<T>(args = null, playAnimation = true, cancellationToken = default)、PopAsync、PopToAsync、CloseAllAsync、Current、History。覆盖保留，返回恢复原实例，移除项按配置缓存或销毁 |
 | TabContainerNode | BindAsync(name, node, embeddedElement, token)、SwitchAsync(name, playAnimation = true, cancellationToken = default)、Items、CurrentName；仅绑定既有项 |
-| ModalContainerNode | OpenAsync<T>、CloseAsync(node)、CloseToAsync(target)、ShowDialogAsync<T,TResult>；单步关闭或一次返回下层实例，持有输入并恢复焦点；ConfigureBackdrop、RequestDismissAsync、CurrentBackdrop 管理遮罩 |
+| ModalContainerNode | OpenAsync<T>、CloseAllAsync()、CloseToAsync(target)、ShowDialogAsync<T,TResult>；单步关闭或一次返回下层实例，持有输入并恢复焦点；ConfigureBackdrop、RequestDismissAsync、CurrentBackdrop 管理遮罩 |
 | DialogNode<TResult> | 可选结果契约，Complete(result)；普通模态窗口仍可为一般 UINode，不要求继承此类 |
 | GodotUIElement | owned 动态场景与 borrowed 内嵌 Control 句柄；显隐、输入、排序及按所有权销毁 |
 | Source Generator | UIResource 特性生成模块注册、容器直接调用、类型化参数及弹窗结果便利 API |
@@ -593,24 +593,24 @@ API 候选按场景区分，不增加 Navigation/Selection 中间对象：
 
 ```csharp
 var inventory = await windows.OpenAsync<InventoryView>(); // 候选：取得或创建单实例并显示
-await windows.HideAsync(inventory);                       // 保留实例与页面状态
-await windows.ShowAsync(inventory);                       // 显示同一实例
-await windows.CloseAsync(inventory);                      // 最终销毁
+await inventory.HideAsync();                       // 保留实例与页面状态
+await inventory.ShowAsync();                       // 显示同一实例
+await inventory.CloseAsync();                      // 最终销毁
 
 var left = await windows.OpenNewAsync<ItemDetailsView>(leftItem);
 var right = await windows.OpenNewAsync<ItemDetailsView>(rightItem);
-await windows.CloseAsync(left);                           // 操作具体实例，不按类型猜测
+await left.CloseAsync();                           // 操作具体实例，不按类型猜测
 ```
 
 倾向显式入口区分取得/创建单实例与创建新实例，避免频繁传策略枚举；也可以采用注册时声明实例策略，最终选择待定，不同时引入互相矛盾的两套规则。单实例身份建议限定在容器内，不强制全局唯一；按类型、注册资源还是业务键识别仍需确定。同类型存在多个实例时，查询须返回集合或要求 Id/实例，唯一查询遇到歧义报错。构造、配置、查询保持同步。
 
 重复 Open 的行为必须明确：隐藏实例可重新显示；已显示实例不能重新初始化或伪造一次退出/进入。携带新数据时如何刷新、是否置前，以及同一容器并发请求如何处理仍待定；不隐式丢参数、不静默跳过、不自动合并失败任务。刷新职责与初始化、显示生命周期分别定义，不直接照搬 UIKit 每次 Open 的回调时序。
 
-建议提供集合查询和 CloseAllAsync；关闭完成等待所有目标清理。批量处理失败继续必要清理，传播首个原异常并暴露其他原异常，复用既有失败契约。实例保留由 Hide 表达，暂不同时加入 Close 保留策略和自动池化，避免多个 API 表达同一种行为。
+`CloseAllAsync()` 等待所有目标完成必要清理。清理失败时继续处理其余目标，传播首个原异常并保留其他异常。`HideAsync()` 保留当前打开。关闭后能否复用实例由[缓存策略](#24-关闭后实例缓存2026-10-07已确认)决定。
 
 #### 完整栈流程
 
-建议保持 V2 的实例历史：Push 创建新页；覆盖页留在历史中；返回恢复指定原实例；移除项最终销毁。栈上的单实例复用与独立窗口复用不能直接混用，一个节点不能重复占据多个历史位置。
+建议保持 V2 的实例历史：Push 创建新页；覆盖页留在历史中，返回恢复指定原实例，移除项按策略释放或缓存。栈上的单实例复用与独立窗口复用不能直接混用，一个节点不能重复占据多个历史位置。
 
 | API 候选 | 示例（左侧为栈底） | 语义建议 |
 | --- | --- | --- |
@@ -743,9 +743,12 @@ public class CardView : UINode<CardArgs> { /* 业务实现 */ }
 // 公开签名；泛型方法约束 where T : UINode。
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default);
 bool TryGet<T>(out T? node);
-Task HideAsync(UINode node, bool playAnimation = true, CancellationToken cancellationToken = default);
-Task ShowAsync(UINode node, bool playAnimation = true, CancellationToken cancellationToken = default);
-Task CloseAsync(UINode node, bool playAnimation = true, CancellationToken cancellationToken = default);
+UIOperation CloseAllAsync(CancellationToken cancellationToken = default);
+
+// IUINode 扩展方法
+static UIOperation HideAsync(this IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default);
+static UIOperation ShowAsync(this IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default);
+static UIOperation CloseAsync(this IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default);
 ```
 
 | 操作 | 实际行为 |
@@ -757,7 +760,7 @@ Task CloseAsync(UINode node, bool playAnimation = true, CancellationToken cancel
 | TryGet<T> | 在当前容器中查找已提交、仍存续的注册类型 T 实例，含隐藏项；零个返回 false，一个返回 true，多个报歧义错误，不默认选一个 |
 | Hide | 本地显示中的所属窗口退出显示、失活，保留实例和资源 |
 | Show | 本地隐藏的所属窗口准备进入并恢复显示，不重新初始化 |
-| Close | 显示项退出后销毁；隐藏项直接销毁，不重复 Exiting/Exited；均等待必要清理 |
+| Close | 显示项先退出，隐藏项跳过重复的 Exiting/Exited。按配置缓存或销毁并等待必要清理 |
 
 TryGet 是明确的存在性查询，false 表示正常的“不存在”，不是异常兜底。多实例集合仍可用 Children，具体对象已有 Id，不新增句柄或全局查询系统。查询不能返回正在初始化/准备进入、尚未提交的新实例，也不能返回已从管理表移除但正在清理的实例。
 
@@ -766,15 +769,15 @@ TryGet 是明确的存在性查询，false 表示正常的“不存在”，不�
 ```csharp
 var inventory = await windows.OpenAsync<InventoryView>();
 var same = await windows.OpenAsync<InventoryView>(); // 同一对象，不是第二个窗口
-await windows.HideAsync(inventory);
+await inventory.HideAsync();
 var restored = await windows.OpenAsync<InventoryView>(); // 自动显示原对象
-await windows.HideAsync(restored);
-await windows.ShowAsync(restored); // 已持有引用时直接恢复
-await windows.CloseAsync(restored); // 释放；下次 Open 创建新对象
+await restored.HideAsync();
+await restored.ShowAsync(); // 已持有引用时直接恢复
+await restored.CloseAsync(); // 释放；下次 Open 创建新对象
 
 var left = await windows.OpenAsync<CardView>(leftArgs);   // Card 注册为 Multiple
 var right = await windows.OpenAsync<CardView>(rightArgs);
-await windows.CloseAsync(left); // 不影响 right
+await left.CloseAsync(); // 不影响 right
 ```
 
 Hide 已隐藏、Show 已显示正常完成；操作其他容器节点或已销毁目标仍报错（正常关闭后的重复 Close 除外）。判断使用窗口本地已提交显示状态，不用有效 IsVisible 推断：父隐藏不意味着窗口已执行 Hide；窗口本地隐藏时，即使父恢复也不得自动显示。Open 已显示单实例的“取得现有对象”属于明确成功语义，不是忽略非法状态；并发结构请求按提交顺序排队，同一次打开的重复 Close 共享执行结果（第 27 节）。
@@ -983,7 +986,7 @@ Shared 首次打开创建并淡入一张遮罩；再次打开复用并放到当�
 
 并行时序验证（2026-10-07）：核心／生成器 173 项通过，新增 8 项覆盖准备完成后启动、两侧完成前不提交／释放、窗口或遮罩失败后的同伴取消与收尾、调用取消及容器销毁。原有 Shared／PerModal、关闭返回、结果等待和无动画流程继续通过。两端共用核心实现，Demo 操作说明与中英文指南同步；全仓库链接／锚点、32 组双语示例检查通过。本轮未启动 Unity／Godot，未新增原生动画验收结论。
 
-`UINode.DismissRequested` 为可选 `Func<CancellationToken, Task>` 业务处理器。普通设置配置为 CloseAsync(this, cancellationToken: token)，Confirm 配置为 Complete(false) 并返回已完成任务。`RequestDismissAsync(token)` 返回 Task<bool>：处理器缺省是明确的“不允许外部点击关闭”，返回 false；已处理返回 true；不存在模态、失去输入、操作中或重复并发请求直接报错。异步业务失败原样传播，不转换为 false。该入口只用于模态外部点击，不扩展为未选择的 Esc/返回路由系统。
+`UINode.DismissRequested` 为可选 `Func<CancellationToken, Task>` 业务处理器。普通设置配置为 this.CloseAsync(cancellationToken: token).AsTask()，Confirm 配置为 Complete(false) 并返回已完成任务。`RequestDismissAsync(token)` 返回 Task<bool>：处理器缺省是明确的“不允许外部点击关闭”，返回 false；已处理返回 true；不存在模态、失去输入、操作中或重复并发请求直接报错。异步业务失败原样传播，不转换为 false。该入口只用于模态外部点击，不扩展为未选择的 Esc/返回路由系统。
 
 GodotBackdrops.Dim 要求提供 `Action<Task>` 观察入口。Demo 使用已有 Track，任务由应用持有，在帧入口直接读取已完成任务的结果，原始异常交给 Godot 报错，不手工捕获、包装或强制退出；即使遮罩已 QueueFree 也不丢弃任务。没有 async void、后台任务或遮罩自身销毁时停止观察的机制。没有处理器时遮罩仍拦截鼠标，不穿透背景。
 
@@ -1113,12 +1116,12 @@ var prepared = await ui.PreloadAsync<InventoryWindowView>();
 var backpack = await windows.OpenAsync<InventoryWindowView>();
 prepared.Dispose();
 // backpack 仍可显示、隐藏、恢复；关闭时归还实例自己的持有。
-await windows.CloseAsync(backpack);
+await backpack.CloseAsync();
 ```
 
 非泛型重载按注册类型解析资源路径，接受手写 `Type[]` 清单；空类型报 `ArgumentNullException`，未注册类型与无资源节点沿用与泛型重载相同的错误。
 
-容器销毁会归还其**实例持有**与**资源持有**，因此切场景后缓存与资源都归零；跨场景需要保留的资源由调用方自行持有预加载句柄，框架不额外维护全局预热表。只预加载资源时，实例化与节点初始化仍在首次打开时发生。需要提前创建显示实例时见[第 48 节](#48-资源预加载与实例预热)。
+容器销毁时释放仍由它持有的实例和资源。已关闭且由 `UIContext` 缓存的实例可跨容器复用。切换场景时，保留同一上下文才能保留这些实例。仅需保留资源时，由调用方持有预加载句柄。只预加载资源时，实例化与节点初始化仍在首次打开时发生。需要提前创建显示实例时见[第 48 节](#48-资源预加载与实例预热)。
 
 句柄同步、幂等释放；只能在宿主 UI 线程操作。未注册类型、没有资源的结构性类型、已销毁 Context 均明确报错，不返回空凭据。最后一个持有释放后移除资源记录，下一次显式请求重新取得；不缓存没有持有者的已完成资源。
 
@@ -1193,9 +1196,9 @@ await pages.PopAsync(playAnimation: false);
 await pages.PopToAsync(itemList, playAnimation: false);
 await tabs.SwitchAsync("Graphics", playAnimation: false);
 await windows.OpenAsync<InventoryWindow>(playAnimation: false);
-await windows.HideAsync(inventory, playAnimation: false);
+await inventory.HideAsync(playAnimation: false);
 await modals.OpenAsync<SettingsView>(playAnimation: false);
-await modals.CloseAsync(settings, playAnimation: false);
+await settings.CloseAsync(playAnimation: false);
 ```
 
 影响 Panel Open/Show/Hide/Close、Stack Push/Pop/PopTo、Tab Switch（名称和类型入口）、Modal Open/Close/ShowDialog。构造/注册/Attach/Bind/Dispose 不新增动画开关；显式销毁保持清理语义，不变成自动播放退出动画。未来新增操作若包含转场再遵循相同约定。
@@ -1975,10 +1978,10 @@ MVVM 内部增加条目初始化回调，在来源创建后、业务初始化前
 
 注册 `NodeCacheMode.KeepAlive` 后，Panel Close、Stack Pop／PopTo、Modal Close／CloseTo 使用统一归还流程；默认 None 仍销毁。替代此前“只用 Hide 表达实例保留、不加 Close 保留策略”的候选建议。LRU、容量预算、通用对象池列为后续计划，不在本轮实现。
 
-- 缓存以原容器与注册类型区分，每种类型只保留最后关闭的一个实例，替换时等待旧实例销毁。不得跨容器／Context 复用；缓存退出窗口记录、历史、输入和焦点，但仍保留逻辑父子关系、原生挂载和资源持有。IsCached 对整个子树有效，普通结构操作拒绝操作缓存子树；内部 MVVM 集合维护仍允许初始化新条目。
+- 每个 `UIContext` 通过隐藏的 `CacheRoot` 持有已关闭的实例。提交时从原容器的 `Children`、历史与输入记录移除，同时迁移逻辑与原生子树。缓存期间 `IsCached` 对整个子树有效，保留资源和内嵌内容。另一容器可在同一上下文复用匹配的实例。原容器销毁不影响缓存。
 - 初始化与注册配置只执行一次；复用先重新设置参数，再执行入场。LifecycleContext.IsCacheReuse 标识缓存重开，IsFirstEnter 仍表示该实例首次进入。保留整个子树、Tab、内部历史、VM、绑定；缓存不取消 Lifetime 或自动取消命令，业务负责在退出／失活时停止只在显示期运行的任务和动画。
 - Dialog 按每次打开创建独立结果会话。关闭取消未回答会话；已接受结果保持有效。等待与延后发布捕获原会话，原关闭记录不会作用于新会话。Modal 遮罩独立释放，缓存窗口不得持有旧遮罩；出入场仍与遮罩并行。
-- ContainerNode.ClearCacheAsync<T>／ClearCacheAsync 清理自身缓存；UIContext.ClearCacheAsync 清理上下文缓存，不关闭打开或隐藏窗口。最终 Dispose、父级／Context／引擎绑定对象销毁直接释放缓存。复用准备失败或取消释放实例，原始异常继续传播；关闭准备失败恢复窗口，提交／清理失败不缓存异常实例。
+- `ui.ClearCacheAsync<T>()` 按类型清理，`ui.ClearCacheAsync()` 清理整个上下文的缓存。二者均保留打开和隐藏的窗口。上下文最终释放时清空缓存。复用准备失败或取消时释放该实例并传播原始错误。
 - 两端 Demo 缓存背包、装备详情和确认框。内容更新迁至每次入场，订阅不重复初始化。LRU、容量预算和通用池不添加预留接口。
 
 验证：核心／生成器 193 项、MVVM 69 项通过，包含延后结果在旧 Dialog 关闭并重开后才发布的确定性测试；Godot 4.7.2 .NET headless 客户端 143 项通过，构建无警告、退出无 ObjectDB／资源持有警告。Unity 6000.3.24f1 后台 Play Mode 的 TabsComparisonSettingsAndTeamRestrictions 通过，涵盖缓存身份、Tab 保留、新详情参数及设置确认；首次无图形执行因测试初始化 Game View 失败，改用后台图形模式后通过。两端消费的 Core／MVVM 程序集已更新。中英文 32 对页面的代码／本地链接／锚点检查通过。本轮未做全量 Unity 测试、IL2CPP 导出或三种分辨率视觉审核，未修改外部 Fruit-platter 业务或场景。
@@ -2012,7 +2015,7 @@ Core 在进入准备完成后同步显示窗口，并在同一调用帧启动窗
 - 普通操作失败只结束该请求，后续请求按执行时状态校验。恢复显示、输入锁或绘制顺序失败时保留原异常并停止队列后续操作，直到显式销毁；不自动恢复、重置或保底跳过。
 - 同步生命周期通知保持只读；活动生命周期不能请求自身操作容器或祖先，允许初始化并等待子容器。每个请求保存提交方 ExecutionContext，在原 UI 线程执行时恢复，保留 MVVM 命令自关闭身份等 AsyncLocal 状态；不从队列首项继承后续请求的上下文。操作上下文结束后失活，避免延后回调被误判。内部请求依赖检查发现跨容器循环等待时直接报错；不声称解决项目任意锁或任务的死锁。不用未观察任务绕开生命周期等待约定。
 
-两端 Demo 的装备对比退出使用 Task.WhenAll 一次提交关闭请求，由 Panel 排序。测试覆盖 FIFO、失败后续、独立容器、取消、重复关闭、缓存旧目标、幂等边界、子容器初始化、失活上下文、循环依赖、销毁等待与恢复失败。验证：核心／生成器 213、MVVM 70、Godot 客户端 headless 145 项通过；Unity QueuedNativeWindows 原生 Play Mode 单项通过，确认多实例排队打开、重复关闭及全部清理。文档 74 页／32 双语对应检查通过。两端实际引用的 Core DLL 已同步，Unity 包与 Release、Godot 输出与 Debug 文件散列分别一致。本轮未执行完整 Unity 原生套件、WebGL／IL2CPP 导出或整站浏览器验收。
+两端 Demo 离开装备对比时调用 `CloseAllAsync()`，由 Panel 一次清空对比层。测试覆盖 FIFO、失败后续、独立容器、取消、重复关闭、缓存旧目标、幂等边界、子容器初始化、失活上下文、循环依赖、销毁等待与恢复失败。验证：核心／生成器 213、MVVM 70、Godot 客户端 headless 145 项通过；Unity QueuedNativeWindows 原生 Play Mode 单项通过，确认多实例排队打开、重复关闭及全部清理。文档 74 页／32 双语对应检查通过。两端实际引用的 Core DLL 已同步，Unity 包与 Release、Godot 输出与 Debug 文件散列分别一致。本轮未执行完整 Unity 原生套件、WebGL／IL2CPP 导出或整站浏览器验收。
 
 ## 28. 发布名称（2026-10-08，已确认）
 
@@ -2198,7 +2201,7 @@ async Task SellAsync(int equipmentId)
 
 `Single` 命中沿用当前打开身份和参数规则。`Multiple` 每次打开建立新条目。`KeepAlive` 关闭结束旧会话；再次打开同一个节点时创建新会话，重新应用参数。覆盖、隐藏和切 Tab 均不结束会话。项目继续自行定义层级和跨页面业务流程。
 
-`WaitForCloseAsync()` 在调用时捕获会话，直到此次关闭的动画、通知和资源收尾结束。需要等待 A，即在 A 打开时取得该任务。`CloseAsync(node)` 针对调用时的打开；已提交的关闭请求捕获相应条目。**本方案不新增公开打开凭证**。如果业务在缓存重开后才发起旧回调，应在项目端取消旧工作或校验业务身份。
+`WaitForCloseAsync()` 在调用时捕获会话，直到此次关闭的动画、通知和资源收尾结束。需要等待 A，即在 A 打开时取得该任务。`node.CloseAsync()` 针对调用时的打开；已提交的关闭请求捕获相应条目。注册式窗口返回节点本身。如果业务在缓存重开后才发起旧回调，应在项目端取消旧工作或校验业务身份。
 
 ### 42.3 一次变更如何完成
 
@@ -2426,7 +2429,7 @@ A–D 已分别实现。自定义引擎宿主需迁移焦点接口；自定义�
 | 退出正在加载的窗口、取消动画或销毁 Context | 直接 | 有令牌、操作收尾与原异常传播；底层工作不支持取消时仍需等它结束并释放。 |
 | 短暂切后台、恢复后刷新赛季时间／活动状态 | 组合 | 节点显隐和激活有通知；应用挂起、联网校时及回前台的数据刷新由项目接入平台回调。 |
 | 缓存中旧详情的下载晚到，不能覆盖新物品 | 组合 | KeepAlive 的节点 Lifetime 跨重开；业务须按请求或物品身份取消／校验，关闭等待只能标识捕获时的会话。 |
-| 低内存时按预算自动淘汰多个缓存窗口 | 缺口 | 可显式 ClearCacheAsync；现有策略每容器每类型一个槽，无 LRU、预算或通用窗口池。 |
+| 低内存时按预算自动淘汰多个缓存窗口 | 缺口 | 可显式 ClearCacheAsync；现有策略由上下文按类型管理，无 LRU、预算或通用窗口池。 |
 | 网络失败后保留页面，展示错误与“重试” | 组合 | 异常可观察，取消可区分。错误面板、退避、重试与是否允许离线由项目定义。 |
 
 ### 43.5 背包、商店与数据密集型列表
@@ -2572,7 +2575,7 @@ var settings = await modals.OpenAsync<SettingsFlowWindow>();
 // SettingsFlowWindow 初始化时已将设置首页推入自己的 Pages。
 await settings.Pages.PushAsync<GraphicsSettingsView>();
 await settings.Pages.PopAsync();        // 恢复原设置页
-await modals.CloseAsync(settings);      // 此时才释放遮罩
+await settings.CloseAsync();      // 此时才释放遮罩
 ```
 
 **背包排序后保留装备行。** A–D 实施后，对绑定集合调用 `ApplySnapshot`，装备实例 ID 相同的行会移动并更新。移除的装备走原有释放流程。示例见 [Godot 背包](../Demo/Godot/Scripts/ClientPage.cs)。
@@ -2708,7 +2711,7 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 | 时点 | 结构请求的处理 |
 | --- | --- |
-| 调用 API | 检查 UI 线程和不依赖页面状态的参数。记录容器、操作、显式打开身份或目标定义、参数、转场、令牌和入队顺序。`CloseSelfAsync()` 在此时取得 `Self` |
+| 调用 API | 检查 UI 线程和不依赖页面状态的参数。记录容器、操作、显式打开身份或目标定义、参数、转场、令牌和入队顺序。`Self.CloseAsync()` 捕获调用时的打开身份 |
 | 尚未轮到 | 请求不改变输入、历史或子操作。无额外防重标志，不预留单实例或遮罩，不取缓存、不加载、不执行生命周期回调 |
 | 内核选中队首 | 按已提交状态解析目标、校验资格和依赖。已取消、被拒绝或已满足的请求直接进入结果处理。实际启动时才保护输入、撤销冲突的子工作并准备界面 |
 | 最终复核与提交 | 核对本批候选和取消，合并兼容变更。成功后统一发布，再通知、清理和分别交付结果。准备失败或取消须撤回临时表现并释放所属保护 |
@@ -2942,7 +2945,7 @@ private async Task TryCloseAsync()
             return;
     }
 
-    await CloseSelfAsync();
+    await Self.CloseAsync();
 }
 ```
 
@@ -2986,7 +2989,7 @@ public sealed class ConfirmView : Dialog<string, bool>
 }
 ```
 
-点“否”或按 Escape 得到正常结果 `false`。点关闭按钮调用 `Cancel()`，等待方在关闭和必要清理成功后收到 `OperationCanceledException`。两种操作都由框架发起关闭，无需再调用 `CloseSelfAsync()`。点击遮罩时等待继续，输入不会传给下层。
+点“否”或按 Escape 得到正常结果 `false`。点关闭按钮调用 `Cancel()`，等待方在关闭和必要清理成功后收到 `OperationCanceledException`。两种操作都由框架发起关闭，无需再调用 `Self.CloseAsync()`。点击遮罩时等待继续，输入不会传给下层。
 
 **输入路由。** 宿主在 UI 线程将一次按键交给持有输入的容器，通过 `modals.RequestDismiss(DismissSource.Escape)` 请求关闭。适配器只在实际点中遮罩时传入 `Backdrop`。两种请求只向已提交、持有输入且可交互的栈顶 View 投递一次。Modal 占用输入时返回 `true`。忽略、输入受保护或正在退场时仍消费输入，禁止同一事件落到下一层。首次受理答案或取消后停止投递。没有 Modal 占用输入时返回 `false`，宿主可继续处理返回操作。
 
@@ -3037,7 +3040,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 
 **待显示队列。** 按需创建待显示队列。容器状态变化、操作交付和排队取消只标记需复核的容器，避免每帧遍历等待中的请求。直接打开与排队提问都在轮到执行时检查容器、目标和取消令牌。未激活的 Modal 在加载前以 `InvalidOperationException` 拒绝新弹窗，已有弹窗仍可关闭或清理。启动打开时才预留单实例，发布前再复核容器是否激活。每次最多启动一个有效请求。前项失败时向原调用方交付原始异常，只有窗口安全退出且容器可用时才能继续。
 
-**被独立弹窗覆盖的结果弹窗在作答前取消，下一次安全提交只移除该弹窗。** 例如甲的组队邀请被重连提示覆盖时过期。受理取消后甲不再接受作答。内核按甲的打开身份移除它，保留上层弹窗及其输入、遮罩和结果。甲完成关闭通知和必要清理后交付取消，无需等待重连结束。此规则限于内核处理结果请求取消，业务调用 `CloseAsync(self)` 仍需通过栈顶校验。
+**被独立弹窗覆盖的结果弹窗在作答前取消，下一次安全提交只移除该弹窗。** 例如甲的组队邀请被重连提示覆盖时过期。受理取消后甲不再接受作答。内核按甲的打开身份移除它，保留上层弹窗及其输入、遮罩和结果。甲完成关闭通知和必要清理后交付取消，无需等待重连结束。此规则限于内核处理结果请求取消，业务调用 `self.CloseAsync()` 仍需通过栈顶校验。
 
 | 时点 | 甲的邀请 | 上层重连提示 |
 | --- | --- | --- |
@@ -3061,7 +3064,7 @@ bool accepted = await modals.EnqueueDialogAsync(
 
 **空闲检查时点。** [Unity 购买页](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/UnityClient.cs#L133)本身是弹窗，[购买确认结束](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Unity/Assets/Scripts/ClientItemVm.cs#L38)时它仍在栈内。[Godot 任务领奖](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L331)则先关任务详情，再在[同一个 Modal 容器](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/DemoApp.cs#L283)打开奖励。若任务详情是最后一层，两个操作之间栈会短暂为空。交付关闭结果后，本批直接等待者可将奖励请求入队。下一次调度先处理已收到的直接请求，再复核待显示队首。奖励优先，邀请继续等待。若业务另行等待网络，框架不为尚未发起的奖励请求预留容器。
 
-[Godot 任务与成就](../Demo/Godot/Scripts/ClientModals.cs)的 `GoalDetails.ClaimAsync` 直接等待 `CloseSelfAsync()` 后打开奖励。同一容器中的退出确认使用 `ShowDialogAsync`，测试模拟到达的邀请使用 `EnqueueDialogAsync`。这两个问题共用 `ClientQuestion` 定义。页面在 `OnActivated` 中选择原生按钮。
+[Godot 任务与成就](../Demo/Godot/Scripts/ClientModals.cs)的 `GoalDetails.ClaimAsync` 直接等待 `Self.CloseAsync()` 后打开奖励。同一容器中的退出确认使用 `ShowDialogAsync`，测试模拟到达的邀请使用 `EnqueueDialogAsync`。这两个问题共用 `ClientQuestion` 定义。页面在 `OnActivated` 中选择原生按钮。
 
 **其他项目如何判断重复请求。** 以下是公开源码中的不同做法。它们适用的对象不同，无法据此推断哪一种占多数。
 
@@ -3282,8 +3285,8 @@ private async Task ShowRewardAsync()
 
 ```csharp
 var returning = modals.CloseToAsync(a, returnToken);
-var closeB = modals.CloseAsync(b, bToken);
-var closeC = modals.CloseAsync(c, cToken);
+var closeB = b.CloseAsync(bToken);
+var closeC = c.CloseAsync(cToken);
 ```
 
 **提交前按仍有效的请求重算范围。** 返回负责移除 A 上方的 B 和 C。后两条请求各自只要求移除指定的窗口。每条请求都可以独立撤回。撤回返回请求后，内核保留仍有效的定向关闭。
@@ -3314,7 +3317,7 @@ var closeC = modals.CloseAsync(c, cToken);
 
 #### 打开引用与实例复用
 
-**`OpenAsync` 和 `PushAsync` 返回代表本次打开的独立引用。** 暂用 `UIOperation<WindowRef<TView>>` 表示返回类型。窗口 View 通过 `Self` 获取代表本次打开的引用。业务直接向容器传入该引用，例如 `await windows.HideAsync(window)`。调用页面业务方法时通过 `window.View` 访问具体实例。`ShowDialogAsync` 继续交付玩家答案。
+**`OpenAsync` 和 `PushAsync` 返回代表本次打开的独立引用。** 返回类型为 `UIOperation<WindowRef<TView>>`。窗口 View 通过 `Self` 获取代表本次打开的引用。业务直接在该引用上请求操作，例如 `await window.HideAsync()`。调用页面业务方法时通过 `window.View` 访问具体实例。`ShowDialogAsync` 继续交付玩家答案。
 
 **操作、打开和实例分别标识。** 再次等待原操作得到同一次打开的引用。隐藏和覆盖保留打开身份。关闭提交结束本次打开，即使缓存重开复用同一个 View，新引用也与旧引用不同。旧结果只能指向原来那次打开，不能借此访问或操作重开的页面。
 
@@ -3363,7 +3366,7 @@ var closeC = modals.CloseAsync(c, cToken);
 | 请求类型 | 入队时保留 | 轮到执行时的处理提案 |
 | --- | --- | --- |
 | 请求打开 `PushAsync`、`OpenAsync` | 注册类型、参数与受理顺序 | 根据此时已提交的历史选择创建、复用、更新参数、返回或报错 |
-| `CloseAsync(self)` 关闭自己 | 调用方显式传入的打开身份 | 仅处理原目标。先核对已有关闭及返回范围，单独关闭 Modal 时复核顶层，不能误关覆盖它的弹窗 |
+| `Self.CloseAsync()` 关闭自己 | 点击时的打开身份 | 仅处理原目标。先核对已有关闭及返回范围，单独关闭 Modal 时复核顶层，不能误关覆盖它的弹窗 |
 | Stack 的 `PopToAsync` | 原目标的打开身份 | 调用时已失效或属于其他栈的引用报错。入队后原目标被引擎销毁则取消返回，不改选新实例 |
 | Modal 的 `CloseToAsync` | 原目标的打开身份 | 重新定位原目标，失效时明确报错，不能改用同类型的新实例 |
 | 无目标的 `PopAsync`、`CloseCurrentAsync` | 退一层的请求和入队顺序 | 内核确定前序依赖。依赖成立后按当时的顶层退一步。前一项在提交前失败或取消时，这次返回也取消 |
@@ -3379,24 +3382,23 @@ var closeC = modals.CloseAsync(c, cToken);
 
 **执行提案。** 在同一串行队列内，内核调度时按入队顺序为无目标返回关联尚未确定结构结果的直接前序。多个关闭请求共用一次执行时，返回依赖这次结构执行。若仍有有效请求维持这次关闭，单条请求的取消不影响后续返回。最后一条请求撤回且关闭未提交时，取消依赖它的无目标返回。前序已提交或成功确认无需变更即可解除依赖，通知完成后按队列顺序继续。若前序在提交前失败或取消，沿连续依赖标记取消，逐项释放输入保护，再交付结果。只处理已登记的依赖，遇到独立请求即停止。后续新受理的请求不继承已取消的队尾。结构结果与 `UIOperation` 的最终结果分开保存，避免清理异常触发误取消。
 
-**View 用 `CloseSelfAsync()` 关闭自己。** 在 `OnCreate` 中绑定一次按钮。每次点击时，方法在 UI 线程取得当前 `Self`，将这次打开的定向关闭请求入队。外部调用方仍使用 `windows.CloseAsync(window)`。两个入口各自取得结果，由内核统一校验身份、调度关闭和清理。
+**View 用 `Self.CloseAsync()` 关闭自己。** 在 `OnCreate` 中绑定一次按钮。点击时读取当前 `Self` 并排入关闭请求。外部调用方使用 `window.CloseAsync()`。两处操作都由内核按本次打开的身份调度和清理。
 
 ```csharp
 protected override void OnCreate()
 {
-    BindClick(closeButton, CloseSelfAsync);
+    BindClick(closeButton, () => Self.CloseAsync());
 }
 ```
 
-**先等待业务工作时，保存原打开引用。** [选择物品的弹窗](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L282)需要在保存完成后关闭自己。`CloseSelfAsync()` 以调用时的打开身份为准。若需要关闭保存开始时的窗口，先取得 `Self` 和所属容器，恢复到 UI 线程后用原引用请求关闭。即使实例已经重开，旧请求也无法关闭新窗口。
+**先等待业务工作时，保存原打开引用。** [选择物品的弹窗](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientModalView.cs#L282)需要在保存完成后关闭自己。`Self.CloseAsync()` 以调用时的打开身份为准。若需要关闭保存开始时的窗口，先取得 `Self`，恢复到 UI 线程后用原引用请求关闭。即使实例已经重开，旧请求也无法关闭新窗口。
 
 ```csharp
 private async Task SaveAndCloseAsync()
 {
     var self = Self;
-    var dialogs = _dialogs;
     await SaveAsync(OpenLifetime); // 项目保存服务在 UI 线程交还结果
-    await dialogs.CloseAsync(self);
+    await self.CloseAsync();
 }
 ```
 
@@ -3449,7 +3451,7 @@ private async Task SaveAndCloseAsync()
 
 **普通 View 事件和 MVVM 命令支持同步方法与返回 `Task` 的业务方法。** 基础适配器管理订阅、停用与解绑，观察异步结果并在 UI 线程解除保护。区分预期取消和真实失败，保留原始异常。业务方法内部可以直接等待窗口操作。避免把异步回调绑定为 `async void`。
 
-**直接绑定关闭按钮的签名提案。** `CloseSelfAsync()` 直接返回容器的 `UIOperation`。普通 View 的 `BindClick` 增加接受 `Func<UIOperation>` 的重载，观察返回的操作，沿用已有的输入保护和错误处理。这样可直接传入方法组，省去额外的 `Task` 包装。同步和多步业务方法继续使用原有签名。
+**直接绑定关闭按钮。** `BindClick` 接受 `Func<UIOperation>`，由框架观察操作并保护输入。使用 `() => Self.CloseAsync()` 在点击时解析当前打开的身份。同步和多步业务方法继续使用原有签名。
 
 **解绑、取消与结束是三件事。** 解绑阻止后续事件。请求取消能否让执行中的业务停下，取决于它是否响应取消。业务事件与命令即使已收到取消请求，框架也继续观察其结果并保留尚在使用的自有资源。[分类切换](https://github.com/Zzz-x1/CommonGameUI/blob/1c08d220ce4b9382b774388dad37038f09aaad77/Demo/Godot/Scripts/ClientPage.cs#L110)等结构操作仍按内核规则处理，父页关闭会取消准备或转场中的子切换。项目自行启动且未交给框架的任务由项目观察。
 
@@ -3465,7 +3467,7 @@ private async Task SaveAndCloseAsync()
 
 ### 47.11 Core 的公开 API
 
-**业务直接操作容器。** 项目决定容器的层级与挂载位置，每次打开时选择具体容器。`OpenAsync` 和 `PushAsync` 的等待结果标识本次打开。指定目标时，引用作为 `HideAsync`、`CloseAsync`、`PopToAsync` 等容器方法的参数。Core 不提供按页面类型自动路由的统一入口。
+**业务直接操作容器。** 项目决定容器的层级与挂载位置，每次打开时选择具体容器。`OpenAsync` 和 `PushAsync` 的等待结果标识本次打开。在引用上直接调用 `HideAsync`、`ShowAsync` 和 `CloseAsync`。跨层返回用 `pages.PopToAsync(window)`。Core 不提供按页面类型自动路由的统一入口。
 
 **保留四种专用容器。** 容器可由项目按需创建和嵌套，名称由项目决定。
 
@@ -3494,7 +3496,7 @@ public static class Views
 ```csharp
 await windows.OpenAsync(Views.Settings);
 var item = await windows.OpenAsync(Views.Item, 1001);
-await windows.CloseAsync(item);
+await item.CloseAsync();
 ```
 
 **声明和调用分别检查。** 无参定义只适用于无参 View。带参定义必须与 View 接受的参数类型匹配。调用时不能漏传必传参数、传入不兼容的值或给无参窗口额外传入业务参数。资源地址是否有效、加载出的实例是否与声明一致仍由适配器在运行时检查。
@@ -3559,12 +3561,12 @@ await pages.PopToAsync(bag);
 
 var left = await cards.OpenAsync(Views.Compare, 1001);
 var right = await cards.OpenAsync(Views.Compare, 1002);
-await cards.HideAsync(left);
-await cards.ShowAsync(left);
-await cards.CloseAsync(right);
+await left.HideAsync();
+await left.ShowAsync();
+await right.CloseAsync();
 ```
 
-**返回与关闭。** 全局返回调用 `pages.PopAsync()`。已打开详情的返回按钮可直接绑定 `CloseSelfAsync`，它只在该次打开仍为栈顶时关闭。指定的 `PopToAsync(bag)` 保留背包并退出其上所有页面。若详情在提交前失败，依赖这次进入的无目标返回随之取消，避免误关背包。无参再次进入栈内已有的单实例背包，返回原引用。带参原位更新只用于 Panel，Stack 不默默改写已有历史。
+**返回与关闭。** 全局返回调用 `pages.PopAsync()`。已打开详情的返回按钮可直接绑定 `() => Self.CloseAsync()`，它只在该次打开仍为栈顶时关闭。指定的 `PopToAsync(bag)` 保留背包并退出其上所有页面。若详情在提交前失败，依赖这次进入的无目标返回随之取消，避免误关背包。无参再次进入栈内已有的单实例背包，返回原引用。带参原位更新只用于 Panel，Stack 不默默改写已有历史。
 
 ##### 内嵌 Tab 与自定义 View
 
@@ -3583,7 +3585,7 @@ public sealed class InventoryView : WindowView
 
         BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
         BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
-        BindClick("Back", CloseSelfAsync);
+        BindClick("Back", () => Self.CloseAsync());
     }
 }
 ```
@@ -3619,7 +3621,7 @@ public sealed class EquipmentView : TabView
 
 ##### 缓存与按钮保护
 
-**显示、关闭与缓存。** 返回背包或重新显示对比卡保留原引用和令牌，显示前补齐必要更新。返回保留分类与是否缓存无关。关闭结束本次打开，默认销毁。`KeepAlive` 只允许复用已关闭且空闲的实例，重开会获得新的引用和令牌，旧回调仍占用实例时另建。清理空闲缓存沿用容器的 `ClearCacheAsync<TView>()`。
+**显示、关闭与缓存。** 返回背包或重新显示对比卡保留原引用和令牌，显示前补齐必要更新。返回保留分类与是否缓存无关。关闭结束本次打开，默认销毁。`KeepAlive` 只允许复用已关闭且空闲的实例，重开会获得新的引用和令牌，旧回调仍占用实例时另建。清理空闲缓存使用 `ui.ClearCacheAsync<TView>()`。
 
 **按钮保护。** 沿用 `BindClick`，接受同步动作、`Func<UIOperation>` 和 `Func<Task>`。普通异步动作默认防止同一按钮重复触发，用 `BindClick("Equip", EquipAsync, protect: this)` 可扩展到当前页。操作只保护相关区域，独立窗口不受牵连。允许业务回调等待自己关闭，旧回调结束不能解除新绑定的保护。
 
@@ -4234,7 +4236,7 @@ protected override void OnCreate()
         open: effects.SlideIn.WithArgs(settings.Slide),
         close: effects.FadeOut.WithArgs(settings.Fade));
 
-    BindClick("Panel/Close", CloseSelfAsync);
+    BindClick("Panel/Close", () => Self.CloseAsync());
 }
 ```
 
@@ -4448,3 +4450,13 @@ var reveal = Transitions.Async(
 - 实现 `IPrewarmableUIResource` 的资源为下一次 `Instantiate(mount)` 保留一份未使用实例。同一 Context 内按资源路径共享。取用前重复请求幂等，不同路径互不影响。没有该能力的后端仍可只加载资源，显式要求预热时报 `NotSupportedException`。
 - Unity 在未激活的层级下克隆，副本保持关闭。Godot 将隐藏的 Control 留在场景树外。首次实际创建窗口时挂到本次指定的位置，再按普通开窗流程完成原生准备、参数、绑定和业务生命周期。已有 Single 或 KeepAlive 实例仍优先复用，不消耗预热副本。
 - 副本交给窗口之后，窗口持有自己的资源。释放最后一份资源持有或销毁 Context 时清理未使用的副本。没有后台自动补充或实例池。预热不会消除首次布局、VM 初始化和入场动画的成本。
+
+## 49. 窗口操作与生命周期归属
+
+**目标与时序。** 容器接收打开和导航请求。针对单次打开的操作直接调用 `room.HideAsync()`、`room.ShowAsync()` 和 `room.CloseAsync()`。隐藏保留打开身份、参数和子树，失去可见性及交互。显示时仍受父级、模态归属和输入保护限制。关闭结束这次打开，按定义销毁或缓存。异步操作保留 `Async` 后缀，入队后由 UI 线程执行。先等待业务任务时保存原 `Self`，避免旧回调操作下一次打开。
+
+**结算替换。** HUD 在独立层。对菜单容器先发 `overlays.CloseAllAsync()`，再发 `overlays.OpenAsync(Views.Result, result)`，中间不等待。Panel、Stack 和 Modal 支持清空，保留容器。范围截至清空请求，覆盖隐藏和此前尚在准备的菜单，排在后面的结果页保留。同批替换一次发布，避免恢复中间窗口的输入。准备失败或提交前撤回任一请求时保留原已提交页面。Panel 内即使只用一种 API 打开旧窗口，再用另一种 API 打开结果页，也需等双方都准备好后再发布。
+
+**匹配成功。** 游戏先在独立的常驻 Modal 打开加载页，等待 `screens.CloseAllAsync()` 清理房间、背包和详情。切换场景按游戏需求执行。战斗初始化和战斗 UI 就绪后才关闭加载页。业务负责失败时提供重试或返回。
+
+**实例所有权。** 缓存归属见第 24 节。`node.DestroyAsync()` 释放独立节点和它的子树。`IsNested` 标识父资源自带并绑定的子节点，包括内嵌 Tab。动态打开的窗口有独立寿命。内嵌节点不得单独销毁或释放，跟随所属实例一起移动，最终由所属实例释放。引擎意外销毁时清理过期记录，避免再次销毁原生对象。

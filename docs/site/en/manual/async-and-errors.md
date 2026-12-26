@@ -25,7 +25,7 @@ await ui.DisposeAsync();
 
 The framework changes state and invokes lifecycle callbacks on the host's UI thread. External tasks can finish on a worker. After success, failure or cancellation, the framework uses the host to resume on the UI thread before handling the result, cleaning up or invoking the next callback.
 
-If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. For example, switch back after a background save before calling `CloseSelfAsync()`.
+If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. For example, switch back after a background save before calling `Self.CloseAsync()`.
 
 ## Open a page and continue after it closes
 
@@ -50,9 +50,9 @@ Wait from an external flow, not from the window's own, ancestor or descendant ac
 When leaving equipment details, request both registered comparison windows to close and use `WhenAll` to observe both tasks.
 
 ```csharp
-var closeLeft = windows.CloseAsync(left);
-var closeRight = windows.CloseAsync(right);
-await Task.WhenAll(closeLeft, closeRight);
+var closeLeft = left.CloseAsync();
+var closeRight = right.CloseAsync();
+await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 ```
 
 ## Key points

@@ -214,7 +214,7 @@ public sealed class KernelBaselineTests(ITestOutputHelper output)
         var panels = await Attach<PanelContainerNode>(ui);
         var page = await panels.OpenAsync<ArgumentView>("shield");
         var closed = page.WaitForCloseAsync();
-        await MeasureAsync(() => panels.CloseAsync(page, false));
+        await MeasureAsync(() => page.CloseAsync(false).AsTask());
         await closed;
         await MeasureAsync(() => panels.OpenAsync<ArgumentView>("potion", false));
         Assert.True(panels.TryGet<ArgumentView>(out var current));

@@ -65,7 +65,7 @@ public sealed class UIContext : IAsyncDisposable
     {
         Host.VerifyAccess(); VerifyMutation();
         if (extension == null) throw new ArgumentNullException(nameof(extension));
-        if (Root.Children.Count != 0 || Root.State != NodeState.Ready)
+        if (Root.ChildrenCore.Count != 0 || CacheRoot.ChildrenCore.Count != 0 || Root.State != NodeState.Ready)
             throw new InvalidOperationException("Configure node extensions before creating nodes.");
         if (_extensions.Contains(extension)) throw new InvalidOperationException("Extension already registered.");
         _extensions.Add(extension);
@@ -81,6 +81,8 @@ public sealed class UIContext : IAsyncDisposable
         Host.VerifyAccess();
         Root = new UINode();
         Root.InitializeRoot(this);
+        CacheRoot = new UINode();
+        CacheRoot.InitializeRoot(this, cache: true);
         _resources = new UIResources(this);
         _contextExtensions = UIContextExtensions.Create();
         foreach (var extension in _contextExtensions) extension.Initialize(this);
@@ -185,7 +187,8 @@ public sealed class UIContext : IAsyncDisposable
         catch (Exception ex) { Report(ex, stage + "; remaining notification chain aborted"); throw; }
         finally { _notificationDepth--; }
     }
-    internal void PublishChanges(LifecycleContext operation, LifecycleContext? source = null, bool continueOnFailure = false, UINode? subtree = null)
+    internal void PublishChanges(LifecycleContext operation, LifecycleContext? source = null, bool continueOnFailure = false,
+        UINode? subtree = null, IReadOnlyList<PresentationSession>? removed = null)
     {
         var changes = new List<(UINode Node, bool Visible, bool Active, bool OldVisible, bool OldActive)>();
         void Visit(UINode node)
@@ -202,6 +205,14 @@ public sealed class UIContext : IAsyncDisposable
         }
         // Snapshot and commit the affected tree before the first callback.
         Visit(subtree ?? Root);
+        // A registered close already detached these branches. Include only this batch's
+        // departures so their final visibility and activation callbacks still run.
+        if (removed != null)
+        {
+            foreach (var entry in removed)
+                if (entry.Node.Cached) Visit(entry.Node);
+        }
+        else if (source?.Node.Node is { Cached: true } exiting) Visit(exiting);
         Exception? first = null;
         void Deliver(Action callback)
         {
@@ -453,24 +464,84 @@ public sealed class UIContext : IAsyncDisposable
         _registrations.TryGetValue(typeof(T), out var registration) ? registration.WindowMode :
             throw new KeyNotFoundException($"Node {typeof(T).FullName} has not been registered.");
 
-    public async Task ClearCacheAsync(CancellationToken cancellationToken = default)
+    // The cache owns only dormant instances. Its root never participates in screen traversal or input.
+    internal UINode CacheRoot { get; }
+    private readonly Dictionary<(Type Type, string? Resource, object? Factory, WindowInstanceMode Mode), UINode> _cache = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Delegate, object> _factories = new();
+
+    internal object CacheFactory(Delegate create)
     {
-        Host.VerifyAccess(); VerifyMutation();
-        if (Root.State != NodeState.Ready) throw new ObjectDisposedException(nameof(UIContext));
-        var containers = new List<ContainerNode>();
-        void Collect(UINode node)
+        // A factory can close over a scene. Keep a stable identity without retaining the delegate.
+        return _factories.GetOrCreateValue(create);
+    }
+
+    private static (Type, string?, object?, WindowInstanceMode) CacheKey(UINode node)
+    {
+        return (node.RegisteredType!, node.CacheFactory == null ? null : node.Name, node.CacheFactory, node.CacheInstanceMode);
+    }
+
+    internal UINode? StoreCached(UINode node)
+    {
+        var key = CacheKey(node);
+        _cache.TryGetValue(key, out var previous);
+        if (node.Parent != CacheRoot) node.MoveTo(CacheRoot);
+        _cache[key] = node;
+        return previous;
+    }
+
+    internal bool RemoveCached(UINode node)
+    {
+        var key = CacheKey(node);
+        return _cache.TryGetValue(key, out var cached) && cached == node && _cache.Remove(key);
+    }
+
+    internal UINode? TakeCached(Type type, string? resource = null, object? factory = null,
+        WindowInstanceMode mode = WindowInstanceMode.Single)
+    {
+        if (!_cache.Remove((type, resource, factory, mode), out var node)) return null;
+        if (node is WindowViewBase { Callbacks: > 0 } busy)
         {
-            foreach (var child in node.ChildrenCore.ToArray()) Collect(child);
-            if (node is ContainerNode container) containers.Add(container);
+            _ = busy.Evict();
+            return null;
         }
-        Collect(Root);
+        return node;
+    }
+
+    public Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
+    {
+        return ClearCacheAsync(typeof(T), cancellationToken);
+    }
+
+    public Task ClearCacheAsync(CancellationToken cancellationToken = default)
+    {
+        return ClearCacheAsync(null, cancellationToken);
+    }
+
+    private async Task ClearCacheAsync(Type? type, CancellationToken cancellationToken)
+    {
+        Host.VerifyAccess();
+        VerifyMutation();
+        if (Root.State != NodeState.Ready) throw new ObjectDisposedException(nameof(UIContext));
+        cancellationToken.ThrowIfCancellationRequested();
+        // Claim the whole snapshot before a disposal callback can open a new instance.
+        var nodes = _cache.Values.Where(node => type == null || node.RegisteredType == type).ToArray();
+        foreach (var node in nodes)
+            RemoveCached(node);
         Exception? first = null;
-        foreach (var container in containers)
+        foreach (var node in nodes)
         {
-            if (first != null && cancellationToken.IsCancellationRequested) break;
-            cancellationToken.ThrowIfCancellationRequested();
-            try { await container.ClearContextCacheAsync(cancellationToken); }
-            catch (Exception ex) { Report(ex, "Clear context cache"); if (first == null) first = ex; else UIFailure.AddSecondary(first, ex); }
+            try
+            {
+                var release = node is WindowViewBase view ? view.Evict() : node.DisposeAsync();
+                if (release.IsCompleted) release.GetAwaiter().GetResult();
+                else await new CleanupTask(Host, release.AsTask());
+            }
+            catch (Exception error)
+            {
+                Report(error, "Clear cached node");
+                if (first == null) first = error;
+                else UIFailure.AddSecondary(first, error);
+            }
         }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }

@@ -85,7 +85,7 @@ public class AnimationCapabilityTests
             TransitionStage.Playing, TransitionStage.Completed }, states.Select(s => s.Stage));
         Assert.Equal(new[] { 0f, 0f, .25f, .75f, 1f }, states.Select(s => s.Progress));
         Assert.All(states, s => Assert.Same(view, s.Context.Node)); Assert.Equal(1, recipe.Restored);
-        states.Clear(); await panels.HideAsync(view, playAnimation: false);
+        states.Clear(); await view.HideAsync(playAnimation: false);
         Assert.Equal(new[] { TransitionStage.Preparing, TransitionStage.Completed }, states.Select(s => s.Stage));
         Assert.Equal(TransitionPhase.Exit, states[0].Context.Phase); Assert.Equal(1, recipe.Restored);
         Assert.Throws<InvalidOperationException>(() => recipe.LastContext!.ReportProgress(.8f));

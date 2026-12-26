@@ -83,7 +83,7 @@ public partial class DemoApp : Control
             using var shell = await _ui.PreloadAsync<ShellView>();
             lobby.PrewarmInstance();
             Store.Count("login");
-            await _shells.HideAsync(_login);
+            await _login.HideAsync();
             Shell = await _shells.OpenAsync<ShellView>();
             await Shell.EnterLobbyAsync();
         });
@@ -91,7 +91,7 @@ public partial class DemoApp : Control
 
     public Task OpenAsync(string destination) => RunAsync(async () =>
     {
-        await CloseComparisonsAsync();
+        if (Floating.Children.Count > 0) await Floating.CloseAllAsync();
         if (destination == "Home")
         {
             if (Shell.Pages.Current != Shell.Home)
@@ -188,7 +188,7 @@ public partial class DemoApp : Control
 
         if (Floating.Children.Count > 0)
         {
-            await CloseComparisonsAsync();
+            await Floating.CloseAllAsync();
             return;
         }
 
@@ -202,9 +202,9 @@ public partial class DemoApp : Control
         {
             await RunAsync(async () =>
             {
-                await _shells.CloseAsync(Shell);
+                await Shell.CloseAsync();
                 Shell = null!;
-                await _shells.ShowAsync(_login!);
+                await _login!.ShowAsync();
             });
         }
     }
@@ -292,11 +292,6 @@ public partial class DemoApp : Control
         AudioServer.SetBusVolumeDb(0, Store.State.Volume == 0 ? -80 : Mathf.LinearToDb((float)Store.State.Volume / 100));
         if (!OS.GetCmdlineUserArgs().Contains("--lifetime-tests") && !OS.GetCmdlineUserArgs().Contains("--self-test") && !OS.GetCmdlineUserArgs().Contains("--capture-client") && !OS.GetCmdlineUserArgs().Contains("--verify-client-save"))
             DisplayServer.WindowSetMode(Store.State.Fullscreen ? DisplayServer.WindowMode.Fullscreen : DisplayServer.WindowMode.Windowed);
-    }
-
-    public Task CloseComparisonsAsync()
-    {
-        return Task.WhenAll(Floating.Children.Cast<CompareView>().Select(async card => await Floating.CloseAsync(card.Self)));
     }
 
     public Task RewardAsync(string text, params RewardEntry[] rewards) => Modals.OpenAsync<RewardView>(new PresentationArgs(text, Rewards: rewards));

@@ -44,7 +44,7 @@ public class ModalFocusChainTests
         await (oldestFirst ? second : first).DisposeAsync();
         Assert.Same(top, ui.InputOwner);
         Assert.Same(top.Element, host.Focus);
-        await modals.CloseAsync(top);
+        await top.CloseAsync();
         Assert.Same(opener, host.Focus);
     });
 
@@ -58,7 +58,7 @@ public class ModalFocusChainTests
         host.Focus = other;
         var top = await modals.OpenAsync<CounterView>();
         await first.DisposeAsync();
-        await modals.CloseAsync(top);
+        await top.CloseAsync();
         Assert.Same(other, host.Focus);
     });
 
@@ -78,7 +78,7 @@ public class ModalFocusChainTests
         await first.DisposeAsync();
         host.LoadGate.SetResult(true);
         var top = await opening;
-        await modals.CloseAsync(top);
+        await top.CloseAsync();
         Assert.Same(opener, host.Focus);
     });
 
@@ -109,9 +109,9 @@ public class ModalFocusChainTests
         host.Focus = new MemoryFocus(content.Element!);
         var modals = await Attach<ModalContainerNode>(ui);
         var dialog = await modals.OpenAsync<CounterView>();
-        await panels.CloseAsync(inventory);
+        await inventory.CloseAsync();
         Assert.Same(inventory, await panels.OpenAsync<Inventory>());
-        await modals.CloseAsync(dialog);
+        await dialog.CloseAsync();
         Assert.Same(inventory.PreferredFocus, host.Focus);
     });
 

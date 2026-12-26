@@ -39,7 +39,7 @@ if (accepted)
 }
 ```
 
-Save the purchase before opening rewards. Its Close button calls CloseAsync(this), restoring the details beneath it. See [Transitions](../manual/transitions.md) for source-based animation.
+Save the purchase before opening rewards. Its Close button calls `this.CloseAsync()`, restoring the details beneath it. See [Transitions](../manual/transitions.md) for source-based animation.
 
 ## Two equipment comparison cards
 
@@ -61,3 +61,26 @@ await tabs.SwitchAsync(selected);
 Retain selected for restoration. Disable Fold/Close controls outside the mount during the operation.
 
 [Modal](../manual/modals-and-dialogs.md) · [Panel](../manual/panels.md) · [Transitions](../manual/transitions.md)
+
+## Replace match menus with results
+
+Use a Modal named `overlays` above a separate HUD layer. Queue both operations in the same UI frame. The kernel prepares the result before publishing the replacement. This avoids briefly returning input to the HUD. If the replacement fails or either request is canceled before commit, the previously committed menus remain open.
+
+```csharp
+overlays.CloseAllAsync();
+await overlays.OpenAsync(Views.Result, result);
+```
+
+## Start a match while inventory is open
+
+Keep the loading modal and its host alive across scene changes, outside `screens`. The game supplies `PrepareBattleAsync`. It loads a scene when needed, waits for initialization and returns the active battle panel on the UI thread. The loading modal keeps input until the battle UI is ready.
+
+```csharp
+var loading = await persistentModals.OpenAsync(Views.Loading);
+await screens.CloseAllAsync();
+var battlePanel = await game.PrepareBattleAsync(match);
+await battlePanel.OpenAsync(Views.Battle, match);
+await loading.CloseAsync();
+```
+
+Keep the loading View available if preparation fails. Use the game’s error handler to replace the spinner with Retry or Return. Close it after the chosen destination is ready.

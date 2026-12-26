@@ -150,7 +150,7 @@ public sealed partial class ListViewTests
         view.Selected.Value = new PlayerVm { Gold = 5 };
         var first = panels.OpenAsync(def, new PlayerVm { Gold = 3 });
         host.Tick();
-        var hide = panels.HideAsync(first.GetResult());
+        var hide = first.GetResult().HideAsync();
         host.Tick();
         hide.GetResult();
         ui.GetMvvm().FlushBindings();

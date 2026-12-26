@@ -24,7 +24,7 @@ public abstract class Dialog<TArgs, TResult> : ParameterizedWindow<TArgs>
         {
             ((UIOperation<TResult>)session.Result).Result = answer;
             session.Answered = true;
-            _ = CloseSelfAsync();
+            _ = Self.CloseAsync();
         }
     }
 
@@ -33,7 +33,7 @@ public abstract class Dialog<TArgs, TResult> : ParameterizedWindow<TArgs>
         if (Accept() is { } session)
         {
             session.Cancelled = true;
-            _ = CloseSelfAsync();
+            _ = Self.CloseAsync();
         }
     }
 
@@ -44,7 +44,7 @@ public abstract class Dialog<TArgs, TResult> : ParameterizedWindow<TArgs>
         if (!CanAnswer || Self.Dialog is not { } session || session.Settled) return null;
         if (!session.Token.IsCancellationRequested) return session;
         session.Cancelled = true;
-        _ = CloseSelfAsync();
+        _ = Self.CloseAsync();
         return null;
     }
 }
@@ -122,12 +122,6 @@ public partial class ModalContainerNode
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
         return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition);
-    }
-
-    public UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default,
-        IUITransition? transition = null)
-    {
-        return Target(window, WindowAction.Close, cancellationToken, transition);
     }
 
     public UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default,

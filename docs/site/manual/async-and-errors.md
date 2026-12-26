@@ -25,7 +25,7 @@ await ui.DisposeAsync();
 
 框架只在所属 UI 线程修改状态和调用生命周期回调。外部任务可以在工作线程完成。无论成功、失败还是取消，框架都会通过宿主回到 UI 线程，再处理结果、清理资源或调用下一个回调。
 
-在自己的异步方法中，若 `await` 后在工作线程继续执行，请先切回 UI 线程，再访问控件、已绑定的 VM 或框架 API。例如，后台保存完成后要先切回 UI 线程才能调用 `CloseSelfAsync()`。
+在自己的异步方法中，若 `await` 后在工作线程继续执行，请先切回 UI 线程，再访问控件、已绑定的 VM 或框架 API。例如，后台保存完成后要先切回 UI 线程才能调用 `Self.CloseAsync()`。
 
 ## 打开页面，等待关闭后继续
 
@@ -50,9 +50,9 @@ await inventory.WaitForCloseAsync(token);
 离开装备详情时，可以先请求关闭两张已注册的对比浮窗，再用 `WhenAll` 等待两个任务的结果。
 
 ```csharp
-var closeLeft = windows.CloseAsync(left);
-var closeRight = windows.CloseAsync(right);
-await Task.WhenAll(closeLeft, closeRight);
+var closeLeft = left.CloseAsync();
+var closeRight = right.CloseAsync();
+await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 ```
 
 ## 要点

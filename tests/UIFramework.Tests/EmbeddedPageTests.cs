@@ -189,7 +189,7 @@ public sealed class EmbeddedPageTests
 
         internal UIOperation Close()
         {
-            return CloseSelfAsync();
+            return Self.CloseAsync();
         }
 
         protected override void OnCreate()
@@ -361,7 +361,7 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task DestroyingNestedInitialPageWakesParentWithoutWaitingForData()
+    public async Task DestroyingWindowWakesNestedInitialPageWithoutWaitingForData()
     {
         await using var ui = await Create();
         var wait = new TaskCompletionSource<int>();
@@ -370,7 +370,9 @@ public sealed class EmbeddedPageTests
         host.Tick();
         var first = (Equipment)view.Tabs.GetChild("Equipment");
         var child = (Category)first.Nested.GetChild("Head");
-        await child.DisposeAsync();
+        Assert.True(child.IsNested && first.IsNested && first.Nested.IsNested);
+        Assert.Throws<InvalidOperationException>(() => { _ = child.DisposeAsync(); });
+        await view.DisposeAsync();
         host.Tick();
         Assert.Throws<ObjectDisposedException>(() => open.GetResult());
         Assert.Empty(stack.History);
@@ -683,9 +685,9 @@ public sealed class EmbeddedPageTests
         host.Tick();
         UIOperation close = action switch
         {
-            "panel" => panel.CloseAsync(current, transition: transition),
+            "panel" => current.CloseAsync(transition: transition),
             "self" => view.Close(),
-            "modal" => dialogs.CloseAsync(current, transition: transition),
+            "modal" => current.CloseAsync(transition: transition),
             "popTo" => stack.PopToAsync(target, transition: transition),
             "reuse" => stack.PushAsync(home, transition: transition),
             _ => stack.PopAsync(transition: transition)
@@ -844,7 +846,7 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task DisposingTabSourceStopsWriterBeforeRelease()
+    public async Task DisposingWindowStopsTabWriterBeforeRelease()
     {
         await using var ui = await Create();
         var open = stack.PushAsync(bag);
@@ -858,14 +860,15 @@ public sealed class EmbeddedPageTests
             return writer.Task;
         }));
         host.Tick();
-        var disposal = view.Tabs.GetChild("Equipment").DisposeAsync();
+        var disposal = view.DisposeAsync();
         host.Tick();
         bool cancelled = stop.IsCancellationRequested;
+        Assert.False(disposal.IsCompleted);
         writer.SetResult(true);
         host.Tick();
         await disposal;
         Assert.True(cancelled);
-        Assert.Throws<ObjectDisposedException>(change.GetResult);
+        Assert.Throws<OperationCanceledException>(change.GetResult);
     }
 
     [Theory]
@@ -1190,7 +1193,7 @@ public sealed class EmbeddedPageTests
         await panel.AttachAsync(ui.Root, "Panel");
         var unrelated = panel.OpenAsync(new Window<WindowViewForClock>("Notice"));
         var rejected = ui.Kernel.SwitchAsync(tabs, "Graphics");
-        await invalid.DisposeAsync();
+        await tabs.DisposeAsync();
         if (sameBatch) writer.SetResult(true);
         host.Reported = expiry.Cancel;
         host.Tick();

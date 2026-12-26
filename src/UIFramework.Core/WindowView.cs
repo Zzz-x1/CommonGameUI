@@ -223,7 +223,7 @@ public abstract partial class PageView : UINode, IInputProtection
         if (Groups != null)
         {
             foreach (var tabs in Groups)
-                await tabs.AttachAsync(this, tabs.Path, cancellationToken: token, initiallyVisible: true);
+                await tabs.AttachNestedAsync(this, tabs.Path, null, token, initiallyVisible: true);
         }
     }
 
@@ -315,11 +315,7 @@ public abstract class WindowViewBase : PageView
         }
     }
 
-    protected UIOperation CloseSelfAsync()
-    {
-        var self = Self;
-        return self.Channel!.Owner.Target(self, WindowAction.Close, default, null);
-    }
+    internal WindowRef? Opening => _self;
 
     internal void Begin(WindowRef opening)
     {

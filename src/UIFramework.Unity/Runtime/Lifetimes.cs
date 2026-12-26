@@ -85,6 +85,7 @@ namespace UIFramework.Unity
             if (node == null) throw new ArgumentNullException(nameof(node));
             if (!(node.Context.Host is UIHost)) throw new InvalidOperationException("Expected a Unity UI context.");
             node.Context.Host.VerifyAccess();
+            if (node.IsNested) throw new InvalidOperationException("Bind the lifetime of the owning view.");
             if (node.State != NodeState.Ready && node.State != NodeState.Initializing) throw new InvalidOperationException("Bind an attached, live node.");
         }
         private static LifetimeBinding Bind(CoreNode node, GameObject owner, bool sceneAnchor)

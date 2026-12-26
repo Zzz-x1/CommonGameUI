@@ -28,7 +28,7 @@ public sealed partial class CompareView : WindowView<CompareArgs>
 
     private async Task CloseAsync()
     {
-        await CloseSelfAsync();
+        await Self.CloseAsync();
         if (DemoApp.Instance.Shell.Pages.Current is ItemDetailsView item)
             item.Refresh();
     }

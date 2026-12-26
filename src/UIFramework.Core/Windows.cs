@@ -24,9 +24,10 @@ public sealed class Window<TView, TArgs>(string resource, Func<TView>? factory =
 public abstract class WindowRef
 {
     private readonly int _thread = Environment.CurrentManagedThreadId;
+    internal readonly WeakReference<ContainerNode> Owner;
     internal WindowChannel? Channel;
     internal WindowViewBase? Instance;
-    internal readonly Guid OwnerId;
+    internal WindowViewBase? Evicted;
     internal bool Closed;
     internal DialogSession? Dialog;
     internal IUIBackdrop? Backdrop;
@@ -37,9 +38,31 @@ public abstract class WindowRef
 
     internal WindowRef(WindowChannel channel, WindowViewBase view)
     {
-        OwnerId = channel.Owner.Id;
+        Owner = channel.Owner.OpeningOwner;
         Channel = channel;
         Instance = view;
+    }
+
+    public UIOperation CloseAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+    {
+        return Request(WindowAction.Close, cancellationToken, transition);
+    }
+
+    public UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+    {
+        return Request(WindowAction.Hide, cancellationToken, transition);
+    }
+
+    public UIOperation ShowAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+    {
+        return Request(WindowAction.Show, cancellationToken, transition);
+    }
+
+    private UIOperation Request(WindowAction action, CancellationToken token, IUITransition? transition)
+    {
+        VerifyAccess();
+        if (!Owner.TryGetTarget(out var owner)) throw new ObjectDisposedException(nameof(ContainerNode));
+        return owner.Target(this, action, token, transition);
     }
 
     internal void VerifyAccess()
@@ -86,6 +109,9 @@ internal sealed class WindowChannel(ContainerNode owner, Type type, NodeCacheMod
 
 public abstract partial class ContainerNode
 {
+    // Detached openings can still submit idempotent closes without retaining the view or its tree.
+    private WeakReference<ContainerNode>? _openingOwner;
+    internal WeakReference<ContainerNode> OpeningOwner => _openingOwner ??= new(this);
     private IUITransition? _defaultTransition;
     public IUITransition? DefaultTransition
     {
@@ -144,7 +170,12 @@ public abstract partial class ContainerNode
             {
                 result.Result = (WindowRef<T>)reference;
                 setArgs?.Invoke((T)reference.Instance!);
-            }, setArgs != null) { Dialog = dialog, Transition = transition };
+            }, setArgs != null)
+        {
+            Dialog = dialog,
+            Transition = transition,
+            CacheFactory = cache == NodeCacheMode.KeepAlive ? Context.CacheFactory(create) : null
+        };
         Context.Kernel.Enqueue(request, result, token);
         return result;
     }
@@ -155,33 +186,6 @@ public abstract partial class ContainerNode
         if (window == null) throw new ArgumentNullException(nameof(window));
         window.VerifyAccess();
         return Context.Kernel.Target(this, window, action, token, transition);
-    }
-
-    internal WindowViewBase? TakeWindow(WindowChannel channel)
-    {
-        if (channel.Cache == NodeCacheMode.None || !_cache.TryGetValue(channel.ViewType, out var node)) return null;
-        _cache.Remove(channel.ViewType);
-        var view = (WindowViewBase)node;
-        if (view.Callbacks != 0)
-        {
-            _ = view.Evict();
-            return null;
-        }
-        view.Cached = false;
-        view.CacheReuse = true;
-        return view;
-    }
-
-    internal ValueTask Retire(WindowRef opening)
-    {
-        var view = opening.Instance!;
-        if (opening.Channel!.Cache == NodeCacheMode.None || State != NodeState.Ready)
-            return view.DisposeAsync();
-        var type = opening.Channel.ViewType;
-        _cache.TryGetValue(type, out var previous);
-        view.Cached = true;
-        _cache[type] = view;
-        return previous is WindowViewBase old ? old.Evict() : default;
     }
 
     internal void RemoveOpening(WindowRef opening)
@@ -209,24 +213,6 @@ public partial class PanelContainerNode
         VerifyAccess();
         if (window == null) throw new ArgumentNullException(nameof(window));
         return OpenWindow(window.Resource, window.Create, view => view.SetArgs(args), window.WindowMode, window.CacheMode, cancellationToken, transition);
-    }
-
-    public UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default,
-        IUITransition? transition = null)
-    {
-        return Target(window, WindowAction.Close, cancellationToken, transition);
-    }
-
-    public UIOperation HideAsync(WindowRef window, CancellationToken cancellationToken = default,
-        IUITransition? transition = null)
-    {
-        return Target(window, WindowAction.Hide, cancellationToken, transition);
-    }
-
-    public UIOperation ShowAsync(WindowRef window, CancellationToken cancellationToken = default,
-        IUITransition? transition = null)
-    {
-        return Target(window, WindowAction.Show, cancellationToken, transition);
     }
 }
 

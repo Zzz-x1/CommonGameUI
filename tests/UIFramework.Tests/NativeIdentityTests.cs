@@ -28,6 +28,7 @@ public sealed class NativeIdentityTests
     public NodeState State => Node.State;
     public bool HasEntered => Node.HasEntered;
     public bool IsCached => Node.IsCached;
+    public bool IsNested => Node.IsNested;
     public bool IsVisible => Node.IsVisible;
     public bool IsActive => Node.IsActive;
     public bool IsInteractive => Node.IsInteractive;
@@ -99,7 +100,7 @@ public sealed class NativeIdentityTests
         var host = new TestHost(); await using var ui = new UIContext(host, loader, host);
         ui.Register<View>("native"); var windows = await Container<PanelContainerNode>(ui);
         var view = await windows.OpenAsync<View>(); Assert.Same(view, handler.Initialized);
-        await windows.CloseAsync(view); Assert.Same(view, handler.Disposed);
+        await view.CloseAsync(); Assert.Same(view, handler.Disposed);
     });
 
     [Fact] public Task ResourceOwnersPreserveSingleIdentityAndCreationConfiguration() => FrameTest.Run(async () =>
@@ -114,10 +115,10 @@ public sealed class NativeIdentityTests
         Assert.Same(view, windows.Children.Single()); Assert.Same(view, windows.GetChild(nameof(View)));
         Assert.Same(view, await windows.OpenAsync<View>());
         Assert.True(windows.TryGet<View>(out var found)); Assert.Same(view, found);
-        await windows.HideAsync(view); Assert.False(view.IsVisible);
+        await view.HideAsync(); Assert.False(view.IsVisible);
         Assert.Same(view, await windows.OpenAsync<View>());
         Assert.Equal(1, configurations);
-        await windows.CloseAsync(view); Assert.Equal(NodeState.Disposed, view.State);
+        await view.CloseAsync(); Assert.Equal(NodeState.Disposed, view.State);
         var next = await windows.OpenAsync<View>(); Assert.NotSame(view, next); Assert.Equal(2, configurations);
     });
 

@@ -4,7 +4,7 @@ namespace UIFramework;
 
 internal class PresentationSession(ContainerNode container, UINode node)
 {
-    internal readonly Guid ContainerId = container.Id;
+    internal readonly WeakReference<ContainerNode> Owner = container.OpeningOwner;
     internal readonly UINode Node = node;
     internal bool Ended => EndTask != null;
     internal bool Destroyed, Exiting;
@@ -44,14 +44,18 @@ internal class PresentationSession(ContainerNode container, UINode node)
 /// <summary>A container's serial lane. Only UIKernel advances it.</summary>
 internal sealed class ContainerOperations(ContainerNode owner)
 {
-    internal enum Intent { Other, Close, CloseTo, Back }
+    internal enum Intent { Other, Close, CloseTo, Back, Open, CloseAll }
 
     internal abstract class Request(string operation, CancellationToken token, PresentationSession? target, bool allowCached, Intent intent)
     {
         internal long Order;
         internal readonly Intent Kind = intent;
         internal readonly string Operation = operation;
-        internal readonly CancellationToken Token = token;
+        internal CancellationToken Token = token;
+        internal Request? BatchClose;
+        internal JointClose? Joint;
+        internal UIOperation? Result;
+        internal CancellationTokenSource? Linked;
         internal readonly PresentationSession? Target = target;
         internal readonly bool AllowCached = allowCached;
         internal UINode.OperationFrame? Caller = UINode.CurrentOperation;
@@ -70,6 +74,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
         internal void Release()
         {
             Registration.Dispose();
+            Linked?.Dispose();
+            Linked = null;
             for (var frame = Caller; frame != null; frame = frame.Previous)
                 frame.Request?.Dependencies.Remove(this);
             Leaving = null;
@@ -84,7 +90,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     private sealed class Request<T>(string operation, Func<CancellationToken, Task<T>> action, CancellationToken token,
         PresentationSession? target, bool allowCached, Intent intent) : Request(operation, token, target, allowCached, intent)
     {
-        private readonly TaskCompletionSource<bool> _delivered = new();
+        private TaskCompletionSource<bool>? _delivered;
         private Task<T>? _completion;
         private T _value = default!;
         internal override Task Completion => Task;
@@ -92,6 +98,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
 
         private async Task<T> WaitAsync()
         {
+            _delivered = new();
             await _delivered.Task;
             if (Failure != null) ExceptionDispatchInfo.Capture(Failure).Throw();
             return _value;
@@ -104,7 +111,9 @@ internal sealed class ContainerOperations(ContainerNode owner)
 
         internal override void Deliver()
         {
-            _delivered.TrySetResult(true);
+            Result?.Finish(Failure == null ? null : ExceptionDispatchInfo.Capture(Failure));
+            _delivered?.TrySetResult(true);
+            Result?.Resume();
         }
     }
 
@@ -123,10 +132,27 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal bool Scheduled;
     internal long Order { get; private set; }
     internal ContainerNode Owner => owner;
+    internal Request? FirstCollected => _admitted < _pending.Count ? _pending[_admitted] : null;
     internal UINode? Entering { get; private set; }
     internal bool CanEnable => _validated && _commit != null && owner.IsActive && owner.ButtonLocks == 0 &&
         owner.Presentation is not { Exiting: true } && (owner is ModalContainerNode || owner.Parent?.CanRouteInput == true);
     internal bool IsBusy => _idle != null;
+    internal bool ReplacingAll => _active?.BatchClose != null;
+    internal bool JointPending => _active?.Joint is { Joined: false, Failure: null };
+    internal bool JointCanceled => _active?.Token.IsCancellationRequested == true || _commitLifetime.IsCancellationRequested;
+    internal IReadOnlyList<PresentationSession>? Removed => _active?.Removed;
+
+    internal void MoveCachedDisplays(UIKernel kernel)
+    {
+        if (!_validated || _commit == null || _active == null) return;
+        if (_active.Removed != null)
+        {
+            foreach (var entry in _active.Removed)
+                if (!entry.Ended) kernel.MoveToCache(entry.Node);
+        }
+        else if (_active.Kind == Intent.Close) kernel.MoveToCache(_active.Leaving);
+    }
+
     internal Task CurrentTask => _members[0].Completion;
     internal Task WhenIdle => _idle?.Task ?? Task.CompletedTask;
 
@@ -202,6 +228,21 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal Task<T> Enqueue<T>(string operation, Func<CancellationToken, Task<T>> action,
         CancellationToken token, bool allowCached, PresentationSession? target = null, Intent intent = Intent.Other)
     {
+        return QueueRequest(operation, action, token, allowCached, target, intent).Task;
+    }
+
+    internal UIOperation EnqueueOperation(string operation, Func<CancellationToken, Task<bool>> action,
+        CancellationToken token, bool allowCached = false, PresentationSession? target = null, Intent intent = Intent.Other,
+        JointClose? joint = null)
+    {
+        var request = QueueRequest(operation, action, token, allowCached, target, intent);
+        request.Joint = joint;
+        return request.Result = new UIOperation();
+    }
+
+    private Request<T> QueueRequest<T>(string operation, Func<CancellationToken, Task<T>> action,
+        CancellationToken token, bool allowCached, PresentationSession? target, Intent intent)
+    {
         var ui = owner.Context;
         ui.Host.VerifyAccess();
         if (ui.Host is not IUIFrameHost)
@@ -209,10 +250,24 @@ internal sealed class ContainerOperations(ContainerNode owner)
         if (_stopping || ui.Root.State != NodeState.Ready)
             throw new ObjectDisposedException(owner.Name);
         var request = new Request<T>(operation, action, token, target, allowCached, intent) { Order = ui.Kernel.NextRegisteredOrder() };
+        // Only adjacent calls still in the same intake can share a publication.
+        if (intent == Intent.Open && _incoming.Count != 0 && _incoming[^1].Kind == Intent.CloseAll)
+        {
+            var close = _incoming[^1];
+            request.BatchClose = close;
+            request.Joint = close.Joint;
+            if (!token.CanBeCanceled) request.Token = close.Token;
+            else if (close.Token.CanBeCanceled && close.Token != token)
+            {
+                request.Linked = CancellationTokenSource.CreateLinkedTokenSource(token, close.Token);
+                request.Token = request.Linked.Token;
+            }
+            _incoming.RemoveAt(_incoming.Count - 1);
+        }
         _incoming.Add(request);
         _idle ??= new TaskCompletionSource<bool>();
         ui.Kernel.WakeRegistered(this);
-        return request.Task;
+        return request;
     }
 
     // No callbacks during collection. Anything enqueued after the swap waits for the next frame.
@@ -220,8 +275,14 @@ internal sealed class ContainerOperations(ContainerNode owner)
     {
         Scheduled = false;
         _admitted = _pending.Count;
-        foreach (var request in _incoming)
+        for (int i = 0; i < _incoming.Count; i++)
         {
+            var request = _incoming[i];
+            if (request is { Kind: Intent.CloseAll, Joint: null } && owner is PanelContainerNode)
+            {
+                var before = i + 1 < _incoming.Count ? _incoming[i + 1].Order : long.MaxValue;
+                owner.Context.Kernel.PairRegisteredClose(this, request, before);
+            }
             request.Predecessor = _pending.LastOrDefault() ?? _active;
             _pending.Add(request);
         }
@@ -278,7 +339,15 @@ internal sealed class ContainerOperations(ContainerNode owner)
             for (var i = _admitted; i < _pending.Count; i++)
             {
                 var request = _pending[i];
-                try { Admit(request); }
+                try
+                {
+                    Admit(request);
+                    if (!request.Token.IsCancellationRequested && (request.Kind == Intent.CloseAll || request.BatchClose != null))
+                    {
+                        SupersedeOpens(i);
+                        i = _pending.IndexOf(request);
+                    }
+                }
                 catch (Exception error)
                 {
                     Reject(request, error);
@@ -319,6 +388,21 @@ internal sealed class ContainerOperations(ContainerNode owner)
             RetireIfIdle();
         }
         finally { _advancing = false; }
+    }
+
+    private void SupersedeOpens(int before)
+    {
+        for (int i = before - 1; i >= 0; i--)
+        {
+            var request = _pending[i];
+            if (request.Kind != Intent.Open) continue;
+            _pending.RemoveAt(i);
+            Settle(request, new OperationCanceledException(request.Token));
+            CancelReturns(i);
+        }
+        if (_active?.Kind != Intent.Open || _validated || _published) return;
+        try { _execution?.Cancel(); }
+        catch (Exception error) { owner.Context.Report(error, "Cancel pending opening"); }
     }
 
     // A targetless return depends on its predecessor's structural outcome.
@@ -466,6 +550,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
         Entering = target;
         _commitLifetime = lifetime;
         _commit = new TaskCompletionSource<bool>();
+        if (_active?.Joint is { } joint)
+        {
+            joint.Prepared.Finish(null);
+            joint.Prepared.Resume();
+        }
         if (!_advancing) Wake();
         return _commit.Task;
     }
@@ -482,12 +571,12 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal void Validate()
     {
         if (_commit == null || _stopping) return;
-        _validated = Reconcile() && !_commitLifetime.IsCancellationRequested;
+        _validated = Reconcile() && !_commitLifetime.IsCancellationRequested && !JointPending;
     }
 
     internal void Publish(ExceptionDispatchInfo? failure = null)
     {
-        if (_commit == null) return;
+        if (_commit == null || !_stopping && JointPending && !JointCanceled && _execution?.IsCancellationRequested != true) return;
         var commit = _commit;
         _commit = null;
         Entering = null;
@@ -495,7 +584,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
         _advancing = true;
         try
         {
-            if (_validated && failure != null) commit.TrySetException(failure.SourceException);
+            if (_active?.Joint?.Failure is { } jointError) commit.TrySetException(jointError.SourceException);
+            else if (_validated && failure != null) commit.TrySetException(failure.SourceException);
             else commit.TrySetResult(true);
         }
         finally { _advancing = false; }
@@ -523,6 +613,12 @@ internal sealed class ContainerOperations(ContainerNode owner)
     private void Settle(Request request, Exception? error)
     {
         if (request.Settled) return;
+        if (error != null && request.Joint is { Joined: false, Failure: null } joint) joint.Fail(error);
+        if (request.BatchClose is { } close)
+        {
+            request.BatchClose = null;
+            Settle(close, error);
+        }
         request.Settled = true;
         request.Failure = error;
         if (!ReferenceEquals(request, _active)) request.Release();

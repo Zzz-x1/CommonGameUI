@@ -112,7 +112,7 @@ public partial class DemoApp
         var first = await panels.OpenAsync(definition, initial, transition: Enter(1));
         var catalog = first.View;
         CheckSample(1, "Shield");
-        await panels.CloseAsync(first, transition: Transitions.None);
+        await first.CloseAsync(transition: Transitions.None);
         var gate = new TaskCompletionSource<int>();
         catalog.Pending = gate.Task;
         var next = new ClientInventoryVm();
@@ -142,9 +142,11 @@ public partial class DemoApp
             Position = new Vector2(560, 260), Size = new Vector2(320, 128),
             CellSize = new Vector2(288, 128), Buffer = 0
         };
-        AddChild(list);
+        var mount = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
+        AddChild(mount);
+        mount.AddChild(list);
         await using var owner = new UINode();
-        await owner.AttachAsync(_ui.Root, "Cards", new EngineUI.UIElement(list, owned: true), initiallyVisible: true);
+        await owner.AttachAsync(_ui.Root, "Cards", new EngineUI.UIElement(mount, owned: true), initiallyVisible: true);
         var inventory = new ClientInventoryVm();
         var picks = new List<int>();
         var icon = GD.Load<Texture2D>("res://Assets/Items/hood.svg");
@@ -209,6 +211,9 @@ public partial class DemoApp
         inventory.Equipment.RemoveAt(500);
         await WaitForUIFrameAsync();
         pass(!await list.ScrollToAsync(500) && list.TryGetItemView(501, out _), "removed item is a normal miss");
+        list.Free();
+        Check(original.State == NodeState.Disposed && owner.Children.Count == 0,
+            "deleting a native list releases its rows while the owner is still live");
     }
 
     private async Task VerifyFavoriteReturnAsync(InventoryView inventory, Action<bool, string> pass)
@@ -358,7 +363,7 @@ public partial class DemoApp
         Pass(Floating.Children.Count == 2, "multi instance comparison");
         var left = (CompareView)Floating.Children[0];
         var right = (CompareView)Floating.Children[1];
-        await Floating.CloseAsync(left.Self);
+        await left.Self.CloseAsync();
         await item.CompareAsync();
         await ((ClientModalView)Modals.Current!).PickAsync(0);
         var reopened = Floating.Children.Cast<CompareView>().Single(card => card != right);
@@ -463,7 +468,7 @@ public partial class DemoApp
         Pass(Store.State.Claimed.Contains("a2"), "equipment achievement reward closes loop");
         var goalReward = (GoalReward)Modals.Current;
         goalReward.GetControl<Button>("Center/Close").EmitSignal(BaseButton.SignalName.Pressed);
-        await Modals.CloseAsync(goalReward.Self);
+        await goalReward.Self.CloseAsync();
         await ModalAsync(new ModalArgs("Settings"));
         Pass(!Shell.Pages.Current!.IsInteractive && Modals.Current!.IsInteractive, "modal input ownership");
         var settingsView = (ClientModalView)Modals.Current;
@@ -632,7 +637,7 @@ public partial class DemoApp
         var card = display.GetNode<Control>("Center/Cards/C0");
         pass(card.Scale == Vector2.One && card.PivotOffset == Vector2.Zero && display.GetNode<Control>("Center/Crest").Modulate.A == 0
             && completed.IsInteractive && SkipCinematic == null, "timeline restores transforms and input after skip");
-        await windows.CloseAsync(completed);
+        await completed.CloseAsync();
         using var cancel = new CancellationTokenSource();
         var pending = windows.OpenAsync<RewardView>(new PresentationArgs("取消动画"), cancellationToken: cancel.Token);
         while (SkipCinematic == null)
@@ -661,7 +666,7 @@ public partial class DemoApp
             SkipCinematic == null && reward.IsInteractive && reward.GetRoot().Modulate.A == 1 &&
             reward.GetControl<Control>("Center/Cards/C0").Scale == Vector2.One,
             "AnimationPlayer error stops playback, restores presentation and leaves the reward usable");
-        await windows.CloseAsync(reward, playAnimation: false);
+        await reward.CloseAsync(playAnimation: false);
         Check(mount.GetChildCount() == 0, "Failed animation left a reward behind after close");
         pending = windows.OpenAsync<RewardView>(new PresentationArgs("销毁中的动画"));
         while (SkipCinematic == null)

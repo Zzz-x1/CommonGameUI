@@ -2,7 +2,6 @@ namespace UIFramework;
 
 public abstract partial class ContainerNode : UINode
 {
-    private readonly Dictionary<Type, UINode> _cache = new();
     private protected object? FocusBeforeOperation { get; private set; }
     private ContainerOperations? _operations;
     private protected ContainerOperations Operations { get { VerifyAccess(); return _operations ??= new ContainerOperations(this); } }
@@ -37,13 +36,13 @@ public abstract partial class ContainerNode : UINode
     private protected void RestoreBackdropOrder(IUIBackdrop backdrop, object order)
     { try { backdrop.RestoreOrder(order); } catch (Exception error) { BlockOperations(error); throw; } }
 
-    protected Task CloseInstanceAsync(IUINode owner, Func<UINode, CancellationToken, Task> close, CancellationToken token)
+    protected UIOperation CloseInstanceAsync(IUINode owner, Func<UINode, CancellationToken, Task> close, CancellationToken token)
     {
         VerifyAccess();
         var session = (owner ?? throw new ArgumentNullException(nameof(owner))).Node.Presentation;
-        return Operations.Enqueue("Close", async ct =>
+        return Operations.EnqueueOperation("Close", async ct =>
         {
-            if (session == null || session.ContainerId != Id)
+            if (session == null || session.Owner != OpeningOwner)
                 throw new InvalidOperationException("The instance does not belong to this container.");
             if (session.Ended)
             {
@@ -64,16 +63,16 @@ public abstract partial class ContainerNode : UINode
         if (!ReferenceEquals(node.Presentation, session) || session.Ended) throw new InvalidOperationException("The target opening is no longer available.");
     }
 
-    private protected Task OperateOpeningAsync(string operation, IUINode owner,
+    private protected UIOperation OperateOpeningAsync(string operation, IUINode owner,
         Func<UINode, CancellationToken, Task<bool>> action, CancellationToken token,
         ContainerOperations.Intent intent = ContainerOperations.Intent.Other, bool exiting = false)
     {
         VerifyAccess();
         var session = (owner ?? throw new ArgumentNullException(nameof(owner))).Node.Presentation;
         var liveReturn = this is StackContainerNode && session is { Ended: false };
-        return Operations.Enqueue(operation, ct =>
+        return Operations.EnqueueOperation(operation, ct =>
         {
-            if (session == null || session.ContainerId != Id)
+            if (session == null || session.Owner != OpeningOwner)
                 throw new InvalidOperationException("The instance does not belong to this container.");
             if (liveReturn && session.Destroyed) throw new OperationCanceledException();
             RequireOpening(session.Node, session);
@@ -85,18 +84,21 @@ public abstract partial class ContainerNode : UINode
     protected void MarkClosed(UINode node)
     {
         node.LastFocus = null;
-        if (node.Presentation is { Ended: false } session) session.End(Operations.CurrentTask);
+        if (node.Presentation is not { Ended: false } session) return;
+        session.End(Operations.CurrentTask);
+        if (node.CacheMode == NodeCacheMode.KeepAlive && node.State == NodeState.Ready && State == NodeState.Ready)
+            node.MoveTo(Context.CacheRoot);
     }
 
     protected async Task<UINode> AcquireAsync<T>(object? args, CancellationToken token) where T : class, IUINode
     {
         token.ThrowIfCancellationRequested();
-        UINode node;
-        if (_cache.TryGetValue(typeof(T), out node!))
+        var node = Context.TakeCached(typeof(T));
+        if (node != null)
         {
-            _cache.Remove(typeof(T)); node.Cached = false; node.CacheReuse = true;
             try
             {
+                node.ReuseIn(this);
                 node.SetParameters(args);
                 if (node is IDialogResult dialog) dialog.BeginSession();
             }
@@ -120,46 +122,22 @@ public abstract partial class ContainerNode : UINode
         node.CacheReuse = false;
         if (!retain || node.CacheMode == NodeCacheMode.None || State != NodeState.Ready)
         { await node.DisposeAsync(); return; }
-        try
+        var opening = node.Presentation;
+        var previous = Context.StoreCached(node);
+        node.NotifyPresentation(dormant: true, subtree: true);
+        if (previous == null) return;
+        try { await new UIContext.CleanupTask(Context.Host, previous.DisposeAsync().AsTask()); }
+        catch (Exception error)
         {
-            if (_cache.TryGetValue(node.RegisteredType!, out var previous))
-            { _cache.Remove(node.RegisteredType!); await previous.DisposeAsync(); }
-            node.SetLocalState(false, false); node.Cached = true;
-            _cache.Add(node.RegisteredType!, node);
-            node.NotifyPresentation(dormant: true, subtree: true);
+            if (node.Presentation == opening && Context.RemoveCached(node))
+                await Context.CleanupAsync(error, () => node.DisposeAsync().AsTask());
+            throw;
         }
-        catch (Exception ex) { await Context.CleanupAsync(ex, async () => await node.DisposeAsync()); throw; }
     }
-
-    public Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode =>
-        ClearCacheOperationAsync(typeof(T), cancellationToken);
-    public Task ClearCacheAsync(CancellationToken cancellationToken = default) => ClearCacheOperationAsync(null, cancellationToken);
-    internal Task ClearContextCacheAsync(CancellationToken token) => ClearCacheOperationAsync(null, token, allowCached: true);
-    private Task ClearCacheOperationAsync(Type? type, CancellationToken token, bool allowCached = false) =>
-        OperateAsync("ClearCache", async ct =>
-        {
-            var nodes = _cache.Where(p => type == null || p.Key == type).Select(p => p.Value).ToArray();
-            ct.ThrowIfCancellationRequested();
-            Exception? first = null;
-            foreach (var node in nodes)
-            {
-                _cache.Remove(node.RegisteredType!);
-                try
-                {
-                    if (node is WindowViewBase window) await window.Evict();
-                    else await node.DisposeAsync();
-                }
-                catch (Exception ex) { Context.Report(ex, "Clear cached node"); if (first == null) first = ex; else UIFailure.AddSecondary(first, ex); }
-            }
-            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
-            return true;
-        }, token, allowCached: allowCached);
 
     protected override void OnChildRemoved(UINode child)
     {
         child.LastFocus = null;
-        if (child.RegisteredType != null && _cache.TryGetValue(child.RegisteredType, out var cached) && ReferenceEquals(cached, child))
-            _cache.Remove(child.RegisteredType);
     }
 
     protected virtual void OnOperationLockChanged(bool locked) { }
@@ -274,7 +252,7 @@ public abstract partial class ContainerNode : UINode
         try
         {
             if (focus != null) CommitState(focus);
-            Context.PublishChanges(operation, exit);
+            Context.PublishChanges(operation, exit, removed: Operations.Removed);
             if (exiting != null) exiting.NotifyExited(exit!);
             if (entering != null) entering.NotifyEntered(enter!);
         }
@@ -364,12 +342,12 @@ public partial class PanelContainerNode : ContainerNode
 
     public Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true,
         CancellationToken cancellationToken = default) where T : class, IUINode =>
-        OperateAsync("Open", async ct =>
+        OperateOpenAsync("Open", async ct =>
         {
             ct.ThrowIfCancellationRequested();
             var supplied = args != null;
             var mode = Context.GetWindowMode<T>();
-            if (mode == WindowInstanceMode.Single && _single.TryGetValue(typeof(T), out var existing))
+            if (!Operations.ReplacingAll && mode == WindowInstanceMode.Single && _single.TryGetValue(typeof(T), out var existing))
             {
                 var record = RequireWindow(existing);
                 if (supplied) throw new InvalidOperationException("Creation parameters cannot be supplied to an existing single window; update it through its business API.");
@@ -377,6 +355,11 @@ public partial class PanelContainerNode : ContainerNode
                 return (T)existing.Owner;
             }
             var node = await AcquireAsync<T>(args, ct);
+            if (Operations.ReplacingAll)
+            {
+                await ReplacePanelsAsync(node, playAnimation, ct, mode);
+                return (T)node.Owner;
+            }
             var enter = Describe(node, LifecycleReason.Open, null, node);
             try { await PrepareChangeAsync(null, enter, ct, playAnimation); }
             catch (Exception ex) { await Context.CleanupAsync(ex, async () => await node.DisposeAsync()); throw; }
@@ -408,8 +391,9 @@ public partial class PanelContainerNode : ContainerNode
         return record;
     }
 
-    public Task HideAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default) =>
-        OperateOpeningAsync("Hide", owner, async (node, ct) =>
+    internal UIOperation HideRegistered(IUINode owner, bool playAnimation, CancellationToken cancellationToken)
+    {
+        return OperateOpeningAsync("Hide", owner, async (node, ct) =>
         {
             var record = RequireWindow(node);
             if (!record.Shown) return true;
@@ -419,15 +403,18 @@ public partial class PanelContainerNode : ContainerNode
             CompleteChange(exit, node, exit, null, null);
             return true;
         }, cancellationToken, exiting: true);
+    }
 
-    public Task ShowAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default) =>
-        OperateOpeningAsync("Show", owner, async (node, ct) =>
+    internal UIOperation ShowRegistered(IUINode owner, bool playAnimation, CancellationToken cancellationToken)
+    {
+        return OperateOpeningAsync("Show", owner, async (node, ct) =>
         {
             var record = RequireWindow(node);
             if (record.Shown) return true;
             await ShowCoreAsync(node, record, playAnimation, ct);
             return true;
         }, cancellationToken);
+    }
 
     private async Task ShowCoreAsync(UINode node, WindowRecord record, bool playAnimation, CancellationToken ct)
     {
@@ -437,8 +424,9 @@ public partial class PanelContainerNode : ContainerNode
         CompleteChange(enter, null, null, node, enter);
     }
 
-    public Task CloseAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default) =>
-        CloseInstanceAsync(owner, async (node, ct) =>
+    internal UIOperation CloseRegistered(IUINode owner, bool playAnimation, CancellationToken cancellationToken)
+    {
+        return CloseInstanceAsync(owner, async (node, ct) =>
         {
             var record = RequireWindow(node);
             if (!record.Shown)
@@ -453,6 +441,7 @@ public partial class PanelContainerNode : ContainerNode
             RemoveWindow(node);
             await FinishCloseAsync(node, () => CompleteChange(exit, node, exit, null, null));
         }, cancellationToken);
+    }
 
     private void RemoveWindow(UINode node)
     {
@@ -471,10 +460,10 @@ public partial class StackContainerNode : ContainerNode
     protected override bool IsPresented(UINode child) => ReferenceEquals(CurrentNode, child);
 
     public Task<T> PushAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode =>
-        OperateAsync("Push", async ct =>
+        OperateOpenAsync("Push", async ct =>
         {
             ct.ThrowIfCancellationRequested();
-            if (Context.GetWindowMode<T>() == WindowInstanceMode.Single)
+            if (!Operations.ReplacingAll && Context.GetWindowMode<T>() == WindowInstanceMode.Single)
             {
                 var index = _history.FindIndex(entry => entry.Node.RegisteredType == typeof(T));
                 if (index >= 0)
@@ -486,6 +475,11 @@ public partial class StackContainerNode : ContainerNode
                 }
             }
             var node = await AcquireAsync<T>(args, ct);
+            if (Operations.ReplacingAll)
+            {
+                await ReplaceStackAsync(node, playAnimation, ct);
+                return (T)node.Owner;
+            }
             // A lifetime may end the old page while the new resource is loading.
             var previous = CurrentNode;
             var enter = Describe(node, LifecycleReason.Push, previous, node);
@@ -511,6 +505,15 @@ public partial class StackContainerNode : ContainerNode
         return true;
     }, cancellationToken);
 
+    internal UIOperation CloseRegistered(IUINode owner, bool playAnimation, CancellationToken cancellationToken)
+    {
+        return CloseInstanceAsync(owner, async (node, ct) =>
+        {
+            if (node != CurrentNode) throw new InvalidOperationException("Only the current page can be closed.");
+            await ReturnCoreAsync(_history.Count - 2, playAnimation, ct);
+        }, cancellationToken);
+    }
+
     public Task PopToAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default) => OperateOpeningAsync("PopTo", owner, async (target, ct) =>
     {
         var index = _history.IndexOf(target.Presentation!);
@@ -519,7 +522,7 @@ public partial class StackContainerNode : ContainerNode
         if (index == _history.Count - 1) return true;
         await ReturnCoreAsync(index, playAnimation, ct, followTarget: true);
         return true;
-    }, cancellationToken);
+    }, cancellationToken).AsTask();
 
     private async Task ReturnCoreAsync(int targetIndex, bool playAnimation, CancellationToken ct, bool followTarget = false)
     {
@@ -639,7 +642,7 @@ public class TabContainerNode : ContainerNode
             if (_items.ContainsKey(name) || ChildrenCore.Any(child => child.Name == name))
                 throw new InvalidOperationException($"Duplicate tab name '{name}'.");
             if (node.State != NodeState.Detached) throw new InvalidOperationException("Tab node is already attached.");
-            await node.AttachAsync(this, name, embeddedElement, cancellationToken);
+            await node.AttachNestedAsync(this, name, embeddedElement, cancellationToken);
             _items.Add(name, node);
         }
         catch (Exception error)
@@ -834,12 +837,12 @@ public partial class ModalContainerNode : ContainerNode
     private Task<T> OpenCoreAsync<T>(object? args, bool playAnimation, CancellationToken cancellationToken, Action<T, ModalRecord>? opened = null) where T : class, IUINode
     {
         ReturnFocus focus = default;
-        return OperateAsync("OpenModal", async ct =>
+        return OperateOpenAsync("OpenModal", async ct =>
         {
             ct.ThrowIfCancellationRequested();
             if (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this)
                 throw new InvalidOperationException("Independent modal containers cannot own input simultaneously.");
-            if (Context.GetWindowMode<T>() == WindowInstanceMode.Single)
+            if (!Operations.ReplacingAll && Context.GetWindowMode<T>() == WindowInstanceMode.Single)
             {
                 var index = _modals.FindIndex(entry => entry.Node.RegisteredType == typeof(T));
                 if (index >= 0)
@@ -858,6 +861,8 @@ public partial class ModalContainerNode : ContainerNode
             finally { _loadingFocus = default; }
             var previous = CurrentNode;
             var enter = Describe(node, LifecycleReason.Open, previous, node);
+            var removed = Operations.ReplacingAll && previous != null ? _modals.AsEnumerable().Reverse().ToArray() : null;
+            var exit = removed == null ? null : Describe(previous!, LifecycleReason.Close, previous, node);
             IUIBackdrop? backdrop = null;
             var createdBackdrop = false;
             object? priorOrder = null;
@@ -881,9 +886,9 @@ public partial class ModalContainerNode : ContainerNode
                     node.Element?.BringToFront();
                 }
                 participants.Token.ThrowIfCancellationRequested();
-                await PrepareChangeAsync(null, enter, participants.Token, playAnimation, TransitionDirection.None,
+                await PrepareChangeAsync(exit, enter, participants.Token, playAnimation, TransitionDirection.None,
                     createdBackdrop ? token => backdrop!.ShowAsync(playAnimation, token) : null,
-                    createdBackdrop ? () => RestoreBackdrop(backdrop!, true) : null);
+                    createdBackdrop ? () => RestoreBackdrop(backdrop!, true) : null, removed);
                 node.Element?.BringToFront();
                 participants.Token.ThrowIfCancellationRequested();
                 VerifyActiveForOpen();
@@ -901,18 +906,33 @@ public partial class ModalContainerNode : ContainerNode
                 throw;
             }
             var record = (ModalRecord)node.Presentation!;
+            if (removed != null)
+            {
+                focus = removed[^1].Focus;
+                _modals.Clear();
+                foreach (var old in removed)
+                {
+                    old.Focus = default;
+                    if (BackdropMode == ModalBackdropMode.PerModal) old.Backdrop?.SetVisible(false);
+                }
+            }
             record.Focus = focus;
             record.Backdrop = backdrop;
             _modals.Add(record);
-            if (_modals.Count == 1) Context.TrackModal(this, true);
+            if (_modals.Count == 1 && removed == null) Context.TrackModal(this, true);
             if (BackdropMode == ModalBackdropMode.Shared && !ReferenceEquals(_sharedBackdrop, backdrop))
             {
                 _sharedBackdrop = backdrop;
                 // A context default can be configured while an unshaded modal is open.
                 foreach (var entry in _modals) entry.Backdrop = backdrop;
             }
-            CompleteChange(enter, null, null, node, enter);
-            await WaitForNotificationAsync();
+            if (removed != null)
+                await FinishBatchAsync(removed, exit, enter);
+            else
+            {
+                CompleteChange(enter, null, null, node, enter);
+                await WaitForNotificationAsync();
+            }
             opened?.Invoke((T)node.Owner, record);
             return (T)node.Owner;
         }, cancellationToken, () =>
@@ -927,12 +947,14 @@ public partial class ModalContainerNode : ContainerNode
         });
     }
 
-    public Task CloseAsync(IUINode owner, bool playAnimation = true, CancellationToken cancellationToken = default) =>
-        CloseInstanceAsync(owner, async (node, ct) =>
+    internal UIOperation CloseRegistered(IUINode owner, bool playAnimation, CancellationToken cancellationToken)
+    {
+        return CloseInstanceAsync(owner, async (node, ct) =>
         {
             if (!ReferenceEquals(node, CurrentNode)) throw new InvalidOperationException("Only the current modal can be closed.");
             await CloseRangeAsync(_modals.Count - 1, LifecycleReason.Close, playAnimation, ct);
         }, cancellationToken);
+    }
 
     /// <summary>Close and dispose the top modal, restoring the preceding modal if present.</summary>
     public Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken = default) =>
@@ -952,7 +974,7 @@ public partial class ModalContainerNode : ContainerNode
             if (index == _modals.Count - 1) return true;
             await CloseRangeAsync(index + 1, LifecycleReason.Return, playAnimation, ct);
             return true;
-        }, cancellationToken, ContainerOperations.Intent.CloseTo);
+        }, cancellationToken, ContainerOperations.Intent.CloseTo).AsTask();
 
     internal bool Above(PresentationSession target, PresentationSession candidate)
     {
@@ -1041,12 +1063,14 @@ public partial class ModalContainerNode : ContainerNode
                 try { await ReleaseClosedAsync(entry.Node, first == null); }
                 catch (Exception ex)
                 {
-                    await Context.CleanupAsync(ex, async () => await entry.Node.DisposeAsync());
+                    if (entry.Node.Presentation == entry)
+                        await Context.CleanupAsync(ex, () => entry.Node.DisposeAsync().AsTask());
                     Context.Report(ex, "Modal return cleanup"); if (first == null) first = ex; else UIFailure.AddSecondary(first, ex); }
                 try { await ReleaseBackdropAsync(entry); }
                 catch (Exception ex)
                 {
-                    await Context.CleanupAsync(ex, async () => await entry.Node.DisposeAsync());
+                    if (entry.Node.Presentation == entry)
+                        await Context.CleanupAsync(ex, () => entry.Node.DisposeAsync().AsTask());
                     Context.Report(ex, "Modal backdrop cleanup"); if (first == null) first = ex; else UIFailure.AddSecondary(first, ex);
                 }
             }
@@ -1093,7 +1117,7 @@ public partial class ModalContainerNode : ContainerNode
                 throw;
             }
             await ReleaseBackdropAsync(record);
-        }, token);
+        }, token).AsTask();
     }
 
     public async Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default)

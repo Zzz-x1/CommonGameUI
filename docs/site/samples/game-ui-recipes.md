@@ -39,7 +39,7 @@ if (accepted)
 }
 ```
 
-确认后先保存购买结果，再打开奖励。奖励关闭按钮调用 CloseAsync(this)，恢复其下的商品详情。来源动画选择见[转场](../manual/transitions.md)。
+确认后先保存购买结果，再打开奖励。奖励关闭按钮调用 this.CloseAsync()，恢复其下的商品详情。来源动画选择见[转场](../manual/transitions.md)。
 
 ## 两张装备对比卡
 
@@ -61,3 +61,26 @@ await tabs.SwitchAsync(selected);
 项目保存 selected，展开时恢复原页；操作期间禁用挂载外的收起与关闭按钮。
 
 [Modal](../manual/modals-and-dialogs.md) · [Panel](../manual/panels.md) · [转场](../manual/transitions.md)
+
+## 比赛结束时用结算页替换菜单
+
+在独立的 HUD 上方使用名为 `overlays` 的 Modal。在同一帧连续提交两个请求。内核在结算页准备完成后一次发布替换，避免中途把输入交回 HUD。准备失败或提交前撤回其中一个请求时，保留原来已经提交的菜单。
+
+```csharp
+overlays.CloseAllAsync();
+await overlays.OpenAsync(Views.Result, result);
+```
+
+## 查看背包时匹配成功
+
+把加载弹窗和宿主放在 `screens` 之外的常驻层。`PrepareBattleAsync` 由游戏提供，按需切换场景，等待初始化，在 UI 线程返回当前战斗面板。战斗界面准备好之前，加载弹窗一直持有输入。
+
+```csharp
+var loading = await persistentModals.OpenAsync(Views.Loading);
+await screens.CloseAllAsync();
+var battlePanel = await game.PrepareBattleAsync(match);
+await battlePanel.OpenAsync(Views.Battle, match);
+await loading.CloseAsync();
+```
+
+准备失败时保留加载页，由游戏的错误处理逻辑把转圈提示换成“重试”和“返回”。等所选目标准备就绪后再关闭加载页。

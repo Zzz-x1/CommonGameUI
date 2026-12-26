@@ -108,8 +108,8 @@ namespace StarCourt.UnityDemo.Tests
             var panelMount = Rect("Windows", _canvas.transform);
             var windows = await _ui.Root.CreateContainerAsync<PanelContainerNode>("Windows", panelMount);
             var window = await windows.OpenAsync<Plain>(); var same = await windows.OpenAsync<Plain>(); Assert.That(same, Is.SameAs(window));
-            await windows.HideAsync(window); await windows.ShowAsync(window); Assert.That(window.IsInteractive, Is.True);
-            await windows.CloseAsync(window); Assert.That(panelMount.childCount, Is.EqualTo(0)); Assert.That(panelMount, Is.Not.Null);
+            await window.HideAsync(); await window.ShowAsync(); Assert.That(window.IsInteractive, Is.True);
+            await window.CloseAsync(); Assert.That(panelMount.childCount, Is.EqualTo(0)); Assert.That(panelMount, Is.Not.Null);
         }
         [UnityTest] public IEnumerator InputGatingPreservesBusinessAndParentGroups() => Await(InputGatingAsync());
         private async Task InputGatingAsync()
@@ -133,7 +133,7 @@ namespace StarCourt.UnityDemo.Tests
             Assert.That(first.IsInteractive, Is.False); Assert.That(third.IsInteractive, Is.True);
             await modals.CloseToAsync(first); Assert.That(first.IsInteractive, Is.True); Assert.That(second.State, Is.EqualTo(NodeState.Disposed));
             Assert.That(_mount.GetComponentsInChildren<RectTransform>(true).Count(r => r.name == "ModalBackdrop"), Is.EqualTo(1));
-            await modals.CloseAsync(first); Assert.That(_events.GetComponent<EventSystem>().currentSelectedGameObject, Is.SameAs(original.gameObject));
+            await first.CloseAsync(); Assert.That(_events.GetComponent<EventSystem>().currentSelectedGameObject, Is.SameAs(original.gameObject));
             Assert.That(_mount.childCount, Is.EqualTo(0));
         }
         [UnityTest] public IEnumerator HidingAndShowingPanelRestoresNestedModalInput() => Await(HideModalParentAsync());
@@ -153,7 +153,7 @@ namespace StarCourt.UnityDemo.Tests
             });
             var waiting = await modals.OpenAsync<WaitingWindow>(playAnimation: false);
             Assert.That(events.currentSelectedGameObject, Is.Null);
-            await modals.CloseAsync(waiting, playAnimation: false);
+            await waiting.CloseAsync(playAnimation: false);
             Assert.That(events.currentSelectedGameObject, Is.SameAs(opener));
         }
         private sealed class WaitingWindow : UINode { }
@@ -192,13 +192,13 @@ namespace StarCourt.UnityDemo.Tests
             Assert.That(lobbyButton.IsInteractable(), Is.False);
             Assert.That(events.currentSelectedGameObject.transform.IsChildOf(confirm.GetRoot()), Is.True);
 
-            await panels.HideAsync(shop);
+            await shop.HideAsync();
             Assert.That(confirm.GetRoot().gameObject.activeInHierarchy, Is.False);
             Assert.That(backdrop.gameObject.activeInHierarchy, Is.False);
             Assert.That(lobbyButton.IsInteractable(), Is.True);
             Assert.That(events.currentSelectedGameObject, Is.SameAs(lobbyButton.gameObject));
 
-            await panels.ShowAsync(shop);
+            await shop.ShowAsync();
             Assert.That(dialogs.Current, Is.SameAs(confirm));
             Assert.That(confirm.GetRoot().GetComponentInChildren<Button>().IsInteractable(), Is.True);
             Assert.That(backdrop.gameObject.activeInHierarchy && backdrop.blocksRaycasts, Is.True);
@@ -282,7 +282,7 @@ namespace StarCourt.UnityDemo.Tests
             var node = await firstOpening;
             Assert.That(node.GetControl<RectTransform>("Hero").anchoredPosition.x, Is.EqualTo(505).Within(.001f));
             Assert.That(node.GetControl<CanvasGroup>("Hero").alpha, Is.EqualTo(1)); Assert.That(node.IsInteractive, Is.True);
-            await windows.CloseAsync(node);
+            await node.CloseAsync();
             using var cancellation = new CancellationTokenSource();
             var opening = windows.OpenAsync<ClipNode>(cancellationToken: cancellation.Token);
             while (windows.Children.Count == 0 || windows.Children[0].TransitionState?.Stage != TransitionStage.Playing) await ((EngineUI.UIHost)_ui.Host).NextFrameAsync();
@@ -303,7 +303,7 @@ namespace StarCourt.UnityDemo.Tests
                 Assert.That(node.IsInteractive, Is.True);
                 var state = node.GetRoot().GetComponent<Animation>()["LobbyEnter"];
                 Assert.That(state.speed, Is.EqualTo(1)); Assert.That(state.time, Is.EqualTo(0));
-                await windows.CloseAsync(node);
+                await node.CloseAsync();
             }
             finally { Time.timeScale = original; }
         }

@@ -49,6 +49,9 @@ public class UINode : IUINode
     internal Type? RegisteredType;
     internal NodeCacheMode CacheMode;
     internal bool Cached, CacheReuse;
+    internal object? CacheFactory;
+    internal WindowInstanceMode CacheInstanceMode;
+    public bool IsNested { get { VerifyAccess(); return field; } private set; }
     internal PresentationSession? Presentation;
     internal object? LastFocus;
     public bool IsCached { get { VerifyAccess(); return Cached || (Parent?.IsCached ?? false); } }
@@ -166,10 +169,33 @@ public class UINode : IUINode
         if (args != null) throw new ArgumentException($"{GetType().Name} does not accept parameters.", nameof(args));
     }
 
-    internal void InitializeRoot(UIContext context)
+    internal void InitializeRoot(UIContext context, bool cache = false)
     {
-        _context = context; Name = "Root"; State = NodeState.Ready;
-        _visible = _committedVisible = _interactive = PublishedVisible = PublishedActive = true;
+        _context = context;
+        Name = cache ? "CacheRoot" : "Root";
+        State = NodeState.Ready;
+        Cached = cache;
+        _visible = _committedVisible = _interactive = PublishedVisible = PublishedActive = !cache;
+    }
+
+    internal IUIElement CacheMount(IUIElementHierarchy display)
+    {
+        return Element ??= display.CreateCacheRoot();
+    }
+
+    internal void ReuseIn(ContainerNode parent)
+    {
+        if (Element is IUIElementHierarchy display) display.Reparent(parent.Element);
+        MoveTo(parent);
+    }
+
+    internal void MoveTo(UINode parent)
+    {
+        Parent!._children.Remove(this);
+        Parent = parent;
+        parent._children.Add(this);
+        Cached = parent == Context.CacheRoot;
+        CacheReuse = !Cached;
     }
 
     /// <summary>Bind an existing display or attach a logical node. Does not load or clone a resource.</summary>
@@ -177,7 +203,13 @@ public class UINode : IUINode
         AttachCoreAsync(owner, name, element, cancellationToken, configure, initiallyVisible, false);
     internal Task AttachRetainedAsync(IUINode owner, string name, IUIElement element, CancellationToken token, bool initiallyVisible) =>
         AttachCoreAsync(owner, name, element, token, null, initiallyVisible, true);
-    private async Task AttachCoreAsync(IUINode owner, string name, IUIElement? element, CancellationToken cancellationToken, Action? configure, bool? initiallyVisible, bool allowCached)
+    internal Task AttachNestedAsync(IUINode owner, string name, IUIElement? element, CancellationToken token, bool? initiallyVisible = null)
+    {
+        return AttachCoreAsync(owner, name, element, token, null, initiallyVisible, false, nested: true);
+    }
+
+    private async Task AttachCoreAsync(IUINode owner, string name, IUIElement? element, CancellationToken cancellationToken, Action? configure,
+        bool? initiallyVisible, bool allowCached, bool nested = false)
     {
         if (owner == null) throw new ArgumentNullException(nameof(owner));
         var parent = owner.Node;
@@ -204,6 +236,8 @@ public class UINode : IUINode
             if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A node name is required.", nameof(name));
             for (var p = parent; p != null; p = p.Parent)
                 if (ReferenceEquals(p, this)) throw new InvalidOperationException("Cyclic hierarchy.");
+            IsNested = nested || RegisteredType == null && element is IUIElementHierarchy display &&
+                parent.Element != null && display.IsNestedIn(parent.Element);
             Parent = parent; Name = name; Element = element;
             parent._children.Add(this);
             State = NodeState.Initializing;
@@ -236,7 +270,7 @@ public class UINode : IUINode
         {
             ReportFailure(ex, $"Attach {GetType().Name}/{name} ({Id})");
             // Only clean an attachment established by this call, never an existing node on an invalid reattach.
-            if (Parent == parent && State != NodeState.Disposed) await Context.CleanupAsync(ex, async () => await DisposeAsync());
+            if (Parent == parent && State != NodeState.Disposed) await Context.CleanupAsync(ex, () => DisposeOwnedAsync().AsTask());
             throw;
         }
     }
@@ -398,7 +432,21 @@ public class UINode : IUINode
         }
     }
 
+    internal void VerifyIndependentLifetime()
+    {
+        if (!IsNested && _context?.CacheRoot != this) return;
+        var error = new InvalidOperationException("Only the owner can dispose this node.");
+        ReportFailure(error, $"Dispose {Name}");
+        throw error;
+    }
+
     public ValueTask DisposeAsync()
+    {
+        VerifyIndependentLifetime();
+        return DisposeOwnedAsync();
+    }
+
+    internal ValueTask DisposeOwnedAsync()
     {
         if (_context == null)
         {
@@ -418,6 +466,7 @@ public class UINode : IUINode
         if (_disposeTask != null) return new ValueTask(_disposeTask);
         if (State == NodeState.Detached) throw new InvalidOperationException("Detached node has no lifetime owner.");
         State = NodeState.Disposing;
+        if (Parent == Context.CacheRoot) Context.RemoveCached(this);
         Context.InvalidateNode(this);
         // Publish the shared task before cancellation can synchronously call back into disposal.
         var completion = new TaskCompletionSource<Task>();
@@ -463,13 +512,14 @@ public class UINode : IUINode
                 return Task.CompletedTask;
             });
             foreach (var child in Enumerable.Reverse(_children.ToArray()))
-                await Attempt(() => child.DisposeAsync().AsTask());
+                await Attempt(() => child.DisposeOwnedAsync().AsTask());
+            if (this == Context.Root) await Attempt(() => Context.CacheRoot.DisposeOwnedAsync().AsTask());
             foreach (var extension in _initializedExtensions.AsEnumerable().Reverse())
                 await Attempt(() => extension.DisposeAsync(this).AsTask());
             await Attempt(OnDisposeAsync);
             foreach (var handler in _initializedHandlers.AsEnumerable().Reverse())
                 await Attempt(() => handler.DisposeAsync(Owner));
-            if (Element != null) await Attempt(() => Element.DisposeAsync().AsTask());
+            if (!IsNested && Element != null) await Attempt(() => Element.DisposeAsync().AsTask());
             await Attempt(() => { ResourceLease?.Dispose(); ResourceLease = null; return Task.CompletedTask; });
             var formerParent = Parent;
             await Attempt(() =>

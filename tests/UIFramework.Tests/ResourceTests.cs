@@ -47,9 +47,50 @@ public class ResourceTests
         Assert.Equal(1, factories);
         Assert.Single(host.Loaded);
         Assert.Equal(0, prepared.Disposals);
-        await panels.CloseAsync(window, playAnimation: false);
+        await window.CloseAsync(playAnimation: false);
         Assert.Equal(1, prepared.Disposals);
     });
+
+    [Fact]
+    public Task CrossContainerKeepAliveReuseLeavesPrewarmedInstanceForTheNextCreation()
+    {
+        return FrameTest.Run(async () =>
+        {
+            var host = new TestHost();
+            await using var ui = new UIContext(host, host, host);
+            ui.Register(() => new CounterView(), "window", cacheMode: NodeCacheMode.KeepAlive);
+            using var lease = await ui.PreloadAsync<CounterView>();
+            var panels = await Panels(ui);
+            var first = await panels.OpenAsync<CounterView>();
+            var original = Assert.Single(host.Loaded);
+            await first.CloseAsync();
+            await panels.DestroyAsync();
+
+            lease.PrewarmInstance();
+            Assert.Equal(2, host.Loaded.Count);
+            var prepared = host.Loaded[1];
+            var stack = new StackContainerNode();
+            await stack.AttachAsync(ui.Root, "Stack");
+            var reused = await stack.PushAsync<CounterView>();
+            Assert.Same(first, reused);
+            Assert.Same(original, reused.Element);
+            Assert.False(prepared.Visible);
+            await reused.CloseAsync();
+            await ui.ClearCacheAsync<CounterView>();
+            Assert.Equal(1, original.Disposals);
+            Assert.Equal(0, prepared.Disposals);
+
+            var next = await stack.PushAsync<CounterView>();
+            Assert.Same(prepared, next.Element);
+            lease.Dispose();
+            await next.CloseAsync();
+            Assert.Equal(0, prepared.Disposals);
+            await ui.DisposeAsync();
+            Assert.Equal(2, host.Loaded.Count);
+            Assert.All(host.Loaded, element => Assert.Equal(1, element.Disposals));
+            Assert.Equal(1, Assert.Single(host.Resources).Disposals);
+        });
+    }
 
     [Fact]
     public async Task UnusedPrewarmIsReleasedOnceAndCannotBeResurrected()
@@ -100,8 +141,8 @@ public class ResourceTests
         var resource = Assert.Single(host.Resources); Assert.Equal(2, host.Loaded.Count);
         a.Dispose(); a.Dispose(); b.Dispose();
         Assert.Equal(0, resource.Disposals); Assert.True(first.IsVisible);
-        await panels.CloseAsync(first); Assert.Equal(0, resource.Disposals);
-        await panels.CloseAsync(second); Assert.Equal(1, resource.Disposals);
+        await first.CloseAsync(); Assert.Equal(0, resource.Disposals);
+        await second.CloseAsync(); Assert.Equal(1, resource.Disposals);
         using var next = await ui.PreloadAsync<CounterView>(); Assert.Equal(2, host.Resources.Count);
     });
 
@@ -174,7 +215,7 @@ public class ResourceTests
         var node = await panels.OpenAsync<CounterView>();
         var first = new IOException("element cleanup"); var second = new IOException("resource cleanup");
         host.Loaded[0].DisposeFailure = first; host.Resources[0].DisposeFailure = second;
-        Assert.Same(first, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(node)));
+        Assert.Same(first, await Assert.ThrowsAsync<IOException>(async () => await node.CloseAsync()));
         Assert.Contains(second, UIFailure.GetSecondaryExceptions(first)); Assert.Contains(second, host.Errors);
         Assert.Equal(NodeState.Disposed, node.State); Assert.Equal(1, host.Resources[0].Disposals);
     });

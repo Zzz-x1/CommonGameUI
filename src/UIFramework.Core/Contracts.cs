@@ -10,6 +10,14 @@ public interface IUIElement : IAsyncDisposable
     void RestoreOrder(object order);
 }
 
+/// <summary>Native displays with a physical hierarchy. Cache moves affect only the window root.</summary>
+public interface IUIElementHierarchy : IUIElement
+{
+    bool IsNestedIn(IUIElement parent);
+    IUIElement CreateCacheRoot();
+    void Reparent(IUIElement? mount);
+}
+
 public interface IUIResourceLoader
 {
     Task<IUIResource> LoadAsync(string resource, CancellationToken cancellationToken);

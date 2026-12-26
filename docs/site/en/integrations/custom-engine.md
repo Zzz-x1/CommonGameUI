@@ -9,6 +9,8 @@ Implement these contracts to connect Core to another C# engine or resource backe
 - IUIResourceLoader/IUIResource: load, instantiate and release resources.
 - IUILog: log original errors.
 
+For native hierarchies, implement `IUIElementHierarchy`. Place the hidden cache mount outside the screen being replaced. Move only the window root and preserve its children, bindings and lifetime.
+
 ```csharp
 public interface IUIElement : IAsyncDisposable
 {
@@ -17,6 +19,12 @@ public interface IUIElement : IAsyncDisposable
     void BringToFront();
     object CaptureOrder();
     void RestoreOrder(object order);
+}
+public interface IUIElementHierarchy : IUIElement
+{
+    bool IsNestedIn(IUIElement parent);
+    IUIElement CreateCacheRoot();
+    void Reparent(IUIElement? mount);
 }
 public interface IUIResourceLoader
 {

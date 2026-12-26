@@ -20,7 +20,7 @@ public sealed class TypedPopToTests
 
         internal UIOperation Close()
         {
-            return CloseSelfAsync();
+            return Self.CloseAsync();
         }
     }
 

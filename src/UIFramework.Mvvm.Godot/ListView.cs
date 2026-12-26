@@ -62,8 +62,11 @@ public partial class ListView : ScrollContainer, IListViewport
         Resized += State.Invalidate;
     }
 
-    public override void _ExitTree()
+    public override void _Notification(int what)
     {
+        // Reparenting a cached window exits and re-enters the tree without a second _Ready.
+        // The viewport, its native subscriptions and its bound rows have one shared lifetime.
+        if (what != NotificationPredelete || _bar == null) return;
         Resized -= State.Invalidate;
         if (GodotObject.IsInstanceValid(_bar)) _bar.ValueChanged -= Scrolled;
         State.Dispose();

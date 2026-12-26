@@ -249,12 +249,12 @@ public sealed class TypedInputTests : IUIResourceLoader
         var view = window.View;
         view.GetBinder().TwoWay(picker, view.ArgsSource().Player.Gold, Picker.Apply, Picker.Subscribe);
         var stale = picker.Edit!;
-        var hide = panel.HideAsync(window);
+        var hide = window.HideAsync();
         host.Tick();
         hide.GetResult();
         stale(42);
         Assert.Equal(3, old.Gold);
-        var close = panel.CloseAsync(window);
+        var close = window.CloseAsync();
         host.Tick();
         close.GetResult();
         Assert.Null(picker.Edit);

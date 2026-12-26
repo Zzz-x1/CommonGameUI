@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace UIFramework.Godot;
 
 /// <summary>Owned scene root or borrowed embedded Control. All access belongs to the scene thread.</summary>
-public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider, ITransitionLayout
+public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider, ITransitionLayout, IUIElementHierarchy
 {
     private sealed class WindowButton(BaseButton button) : IWindowButtonGate
     {
@@ -57,6 +57,35 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
             Defaults.GetValue(child, c => new ControlState(c, c.MouseFilter, c.FocusMode));
     }
 
+
+    bool IUIElementHierarchy.IsNestedIn(IUIElement parent)
+    {
+        VerifyAlive();
+        return !_owned && parent is UIElement mount && mount.Control.IsAncestorOf(Control);
+    }
+
+    IUIElement IUIElementHierarchy.CreateCacheRoot()
+    {
+        VerifyAlive();
+        var root = new Control
+        {
+            Name = "CacheRoot",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            ProcessMode = global::Godot.Node.ProcessModeEnum.Disabled
+        };
+        Control.GetTree().Root.AddChild(root, false, global::Godot.Node.InternalMode.Back);
+        return new UIElement(root, owned: true);
+    }
+
+    void IUIElementHierarchy.Reparent(IUIElement? mount)
+    {
+        VerifyAlive();
+        if (mount is not UIElement target)
+            throw new InvalidOperationException("Expected a Godot Control mount.");
+        target.VerifyAlive();
+        Control.Reparent(target.Control, keepGlobalTransform: false);
+    }
 
     public void PrepareLayout()
     {

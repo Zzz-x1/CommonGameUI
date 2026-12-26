@@ -35,7 +35,7 @@ public sealed class SettingsView : ClientView
             var vm = this.CreateViewModel<ClientSettingsVm>("Settings"); vm.Initialize(App.Store);
             this.GetBinder().TwoWay(this.GetControl<Toggle>("Panel/Pages/演出/Motion"), vm.AsSource().FullMotion);
             await Tabs.SwitchAsync("画面", false, token);
-            DismissRequested = _ => App.Modals.CloseAsync(this);
+            DismissRequested = _ => this.CloseAsync().AsTask();
         }
         protected override void Refresh()
         {

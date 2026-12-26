@@ -376,11 +376,11 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         Assert.False(first.IsCompleted);
         finish.Complete();
         var invalid = k.SwitchAsync(a.Tabs, "Materials", prepare: _ => { });
-        await a.Target.DisposeAsync();
+        await a.Tabs.DisposeAsync();
         k.Advance();
         await first;
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await invalid);
-        Assert.True(a.A.Input);
+        Assert.False(a.A.Input);
     }
 
     [Fact]
@@ -603,14 +603,15 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         using var source = new CancellationTokenSource();
         var first = ui.Kernel.SwitchAsync(a.Tabs, "Materials", source.Token);
         var second = ui.Kernel.SwitchAsync(b.Tabs, "Graphics");
-        await b.Target.DisposeAsync();
+        await b.Tabs.DisposeAsync();
         // Reporting the invalid second candidate occurs after collection and before cutoff.
         adapter.Reported = source.Cancel;
         ui.Kernel.Advance();
         adapter.Reported = null;
         Assert.Throws<OperationCanceledException>(first.GetResult);
         Assert.Throws<ObjectDisposedException>(second.GetResult);
-        Assert.True(a.A.Input && b.A.Input);
+        Assert.True(a.A.Input);
+        Assert.False(b.A.Input);
         Assert.Equal(0, a.B.Calls);
     }
 

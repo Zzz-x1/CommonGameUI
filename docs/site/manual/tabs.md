@@ -2,6 +2,8 @@
 
 用于设置里的音量／画面、背包里的装备／材料分类。所有页预先放在同一资源中，运行时切换已存在的节点。Tab 不记录切换历史；返回上一个历史页面使用 [Stack](stacks.md)。
 
+已绑定的内嵌 Tab 满足 `IsNested == true`，只能随所属页面一起释放。所属页面进入缓存时，保留 Tab 和当前选择。
+
 ## 自动发现强类型窗口中的分类
 
 在预制体或场景的 Body 下直接放置 Equipment、Materials。EquipmentButton、MaterialsButton 和 Back 放在 Body 外，Sort 放在 Materials 内。适配器沿用原生控件，需要自定义逻辑时按子节点名指定 View。
@@ -15,7 +17,7 @@ public sealed class InventoryView : WindowView
         tabs.BindView<MaterialsView>("Materials");
         BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
         BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
-        BindClick("Back", CloseSelfAsync);
+        BindClick("Back", () => Self.CloseAsync());
     }
 }
 

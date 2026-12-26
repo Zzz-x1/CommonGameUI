@@ -57,7 +57,7 @@ namespace UIFramework.Tests.Unity
         {
             protected override void OnCreate()
             {
-                BindClick("Close", CloseSelfAsync);
+                BindClick("Close", () => Self.CloseAsync());
             }
 
             protected override void OnSetArgs(int item)
@@ -167,6 +167,8 @@ namespace UIFramework.Tests.Unity
             var root = bag.View.GetRoot();
             var equipment = (EquipmentView)bag.View.Tabs.GetChild("Equipment");
             Assert.AreSame(root.Find("Body/Equipment"), equipment.GetRoot());
+            Assert.IsFalse(bag.View.IsNested);
+            Assert.IsTrue(bag.View.Tabs.IsNested && equipment.IsNested);
             var materials = root.Find("Body/Materials").gameObject;
             await Task.Yield();
             Assert.AreEqual(1, bag.View.Tabs.Children.Count);
@@ -193,27 +195,63 @@ namespace UIFramework.Tests.Unity
             var right = await b;
             Assert.Less(left.View.GetRoot().GetSiblingIndex(), right.View.GetRoot().GetSiblingIndex());
             Assert.AreEqual("1002", right.View.GetControl<Text>("Label").text);
-            await _windows.HideAsync(left);
+            await left.HideAsync();
             Assert.IsFalse(left.View.GetRoot().gameObject.activeInHierarchy);
             Assert.IsTrue(right.View.IsInteractive);
-            await _windows.ShowAsync(left);
+            await left.ShowAsync();
             right.View.GetControl<Button>("Close").onClick.Invoke();
             Assert.IsTrue(right.View.IsInteractive);
-            var closeRight = _windows.CloseAsync(right);
+            var closeRight = right.CloseAsync();
             Assert.IsFalse(closeRight.IsCompleted);
             Assert.IsTrue(right.View.IsInteractive);
-            await _windows.CloseAsync(left);
+            await left.CloseAsync();
             await closeRight;
             await pages.PopAsync();
             Assert.AreEqual(1, equipment.Closes);
+            Assert.IsEmpty(pages.Children);
+            Assert.AreEqual("CacheRoot", root.parent.name);
+            Assert.IsFalse(root.gameObject.activeInHierarchy || equipment.IsInteractive);
+            var previous = pages.GetRoot();
+            await pages.DestroyAsync();
+            UnityEngine.Object.Destroy(previous.gameObject);
+            await Task.Yield();
+            pages = await CreateStack();
             var again = await pages.PushAsync(inventory);
+            Assert.AreNotSame(bag, again);
+            Assert.AreSame(pages, again.View.Parent);
+            Assert.AreSame(pages.GetRoot(), root.parent);
             Assert.AreSame(root, again.View.GetRoot());
             Assert.AreEqual(2, equipment.Opens);
             Assert.AreSame(selected, again.View.Tabs.GetChild("Materials"));
             Assert.IsFalse(materials.activeSelf);
             await pages.PopAsync();
-            await pages.ClearCacheAsync<InventoryView>();
+            await _ui.ClearCacheAsync<InventoryView>();
             Assert.AreEqual(4, _loader.Releases);
+            Assert.AreEqual(NodeState.Disposed, equipment.State);
+        }
+
+        [UnityTest, Timeout(20000)]
+        public IEnumerator BorrowedPrefabKeepsItsAuthoredChild()
+        {
+            yield return Await(ReleaseBorrowedPrefab());
+        }
+
+        private async Task ReleaseBorrowedPrefab()
+        {
+            var prefab = Resources.Load<GameObject>("Tests/Inventory");
+            var instance = UnityEngine.Object.Instantiate(prefab, _canvas.transform, false);
+            var root = (RectTransform)instance.transform;
+            var original = (RectTransform)root.Find("Body/Equipment");
+            var owner = new UIFramework.UINode();
+            var card = new UIFramework.UINode();
+            await owner.AttachToAsync(_ui.Root, "Room", root);
+            await card.AttachToAsync(owner, "Equipment", original);
+            Assert.IsTrue(card.IsNested);
+            await owner.DestroyAsync();
+            await Task.Yield();
+            Assert.AreEqual(NodeState.Disposed, card.State);
+            Assert.IsTrue(original);
+            Assert.AreSame(original, root.Find("Body/Equipment"));
         }
     }
 }

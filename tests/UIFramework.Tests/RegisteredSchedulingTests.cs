@@ -62,7 +62,7 @@ public sealed class RegisteredSchedulingTests
                 _shown = null;
                 Action notify = () => CompleteChange(exit, node, exit, null, null);
                 await FinishCloseAsync(node, notify);
-            }, default);
+            }, default).AsTask();
         }
     }
 
@@ -247,7 +247,7 @@ public sealed class RegisteredSchedulingTests
         await panels.AttachAsync(ui.Root, "Panels");
         Task? next = null;
         var page = new Page();
-        page.Entered = () => next = panels.CloseAsync(page);
+        page.Entered = () => next = page.CloseAsync().AsTask();
         ui.Register(() => page, "Page");
         resources.LoadGate = new();
         var opened = panels.OpenAsync<Page>();
@@ -265,10 +265,10 @@ public sealed class RegisteredSchedulingTests
         host.Tick();
         Assert.True(next.IsCompletedSuccessfully);
         Assert.Equal(1, page.Closed);
-        var expired = panels.CloseAsync(page);
+        var expired = page.CloseAsync();
         Assert.False(expired.IsCompleted);
         host.Tick();
-        Assert.True(expired.IsCompletedSuccessfully);
+        expired.GetResult();
     }
 
     [Theory]
@@ -317,12 +317,12 @@ public sealed class RegisteredSchedulingTests
         var page = await opening;
         var animation = new Animation();
         page.Transition = animation;
-        var canceled = panels.CloseAsync(page, playAnimation: true, new CancellationToken(true));
-        var close = panels.CloseAsync(page, playAnimation: false);
+        var canceled = page.CloseAsync(playAnimation: true, new CancellationToken(true));
+        var close = page.CloseAsync(playAnimation: false);
         Assert.True(page.IsInteractive);
         host.Tick();
-        Assert.True(canceled.IsCanceled);
-        Assert.True(close.IsCompletedSuccessfully);
+        Assert.Throws<OperationCanceledException>(canceled.GetResult);
+        close.GetResult();
         Assert.Equal(0, animation.Starts);
         Assert.Equal(1, page.Closed);
     }
@@ -360,8 +360,8 @@ public sealed class RegisteredSchedulingTests
         using var closeC = new CancellationTokenSource();
         var returning = modals.CloseToAsync(a, cancellationToken: back.Token);
         host.Tick();
-        var bRequest = modals.CloseAsync(b, cancellationToken: closeB.Token);
-        var cRequest = modals.CloseAsync(c, cancellationToken: closeC.Token);
+        var bRequest = b.CloseAsync(cancellationToken: closeB.Token);
+        var cRequest = c.CloseAsync(cancellationToken: closeC.Token);
         Assert.Equal(1, animation.Starts);
         if ((canceled & 1) != 0) back.Cancel();
         host.Tick();
@@ -388,7 +388,7 @@ public sealed class RegisteredSchedulingTests
         Assert.Equal(expected == a ? NodeState.Disposed : NodeState.Ready, b.State);
         Assert.Equal(canceled == 3 ? 2 : 1, animation.Starts);
         Assert.Equal(animation.Starts, animation.Restores);
-        var requests = new[] { returning, bRequest, cRequest };
+        var requests = new[] { returning, bRequest.AsTask(), cRequest.AsTask() };
         for (int i = 0; i < requests.Length; i++)
         {
             var request = requests[i];

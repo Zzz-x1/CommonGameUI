@@ -10,7 +10,7 @@ Esc 先处理顶层弹窗，再关对比窗，再返回页面，最后确认退�
 
 ## 强类型窗口按钮
 
-在 `OnCreate` 中绑定一次。同步动作使用 `BindClick("Sort", Sort)`。直接返回 `UIOperation` 的关闭使用 `BindClick("Close", CloseSelfAsync)`。返回 `Task` 的方法可先等待业务，再等待自己关闭。关闭不会反过来等待按钮回调。
+在 `OnCreate` 中绑定一次。同步动作使用 `BindClick("Sort", Sort)`。直接返回 `UIOperation` 的关闭使用 `BindClick("Close", () => Self.CloseAsync())`。返回 `Task` 的方法可先等待业务，再等待自己关闭。关闭不会反过来等待按钮回调。
 
 异步动作默认只防止当前按钮重复触发。使用 `BindClick("Equip", EquipAsync, protect: this)` 保护当前页，其他卡片仍可操作。回调完成只解除自己的保护。UI 操作及其等待都在宿主 UI 线程上执行。后台数据交回宿主后再访问 View。
 
@@ -33,7 +33,7 @@ private async Task TryCloseAsync()
     var lifetime = OpenLifetime;
     if (_dirty && !await _modals.ShowDialogAsync(Views.Confirm, "Discard changes?", lifetime))
         return;
-    if (!lifetime.IsCancellationRequested) await CloseSelfAsync();
+    if (!lifetime.IsCancellationRequested) await Self.CloseAsync();
 }
 ```
 
@@ -51,11 +51,11 @@ async Task BackAsync()
     if (modals.Current is ConfirmView confirm) confirm.Complete(false);
     else if (modals.Current is SettingsFlowWindow flow && flow.Pages.History.Count > 1)
         await flow.Pages.PopAsync(playAnimation: true);
-    else if (modals.Current is { } modal) await modals.CloseAsync(modal);
+    else if (modals.Current is { } modal) await modal.CloseAsync();
     else if (compareWindows.Count > 0)
     {
         var window = compareWindows[^1];
-        await windows.CloseAsync(window);
+        await window.CloseAsync();
         compareWindows.Remove(window);
     }
     else if (pages.History.Count > 1) await pages.PopAsync(playAnimation: true);

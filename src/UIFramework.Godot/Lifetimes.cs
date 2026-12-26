@@ -62,6 +62,7 @@ public static class LifetimeExtensions
             ArgumentNullException.ThrowIfNull(owner);
             if (node.Context.Host is not UIHost) throw new InvalidOperationException("Expected a Godot UI context.");
             node.Context.Host.VerifyAccess();
+            if (node.IsNested) throw new InvalidOperationException("Bind the lifetime of the owning view.");
             if (node.State is not (NodeState.Ready or NodeState.Initializing)) throw new InvalidOperationException("Bind an attached, live node.");
             if (!GodotObject.IsInstanceValid(owner) || owner.IsQueuedForDeletion()) throw new ObjectDisposedException(nameof(owner));
             if (!owner.IsInsideTree()) throw new InvalidOperationException("The owner must be inside the scene tree.");

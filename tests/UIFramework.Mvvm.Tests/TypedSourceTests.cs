@@ -264,7 +264,7 @@ public sealed class TypedSourceTests
             model.OtherAction = _ => WaitForClose();
             async Task WaitForClose()
             {
-                close ??= panel.CloseAsync(window);
+                close ??= window.CloseAsync();
                 await close;
                 done++;
                 await release.Task;
@@ -299,19 +299,19 @@ public sealed class TypedSourceTests
         host.Tick();
         var window = open.GetResult();
         var view = window.View;
-        var hide = panel.HideAsync(window);
+        var hide = window.HideAsync();
         host.Tick();
         hide.GetResult();
         old.Gold = 6;
         old.Gold = 7;
         runtime.FlushBindings();
         Assert.Equal((-1, 5, 1), Assert.Single(view.Quotes));
-        var show = panel.ShowAsync(window);
+        var show = window.ShowAsync();
         host.Tick();
         show.GetResult();
         Assert.Equal((-1, 7, 1), view.Quotes.Last());
         Assert.Single(view.Ids);
-        var close = panel.CloseAsync(window);
+        var close = window.CloseAsync();
         host.Tick();
         close.GetResult();
         old.Gold = 8;

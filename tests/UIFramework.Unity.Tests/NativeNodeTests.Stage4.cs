@@ -92,7 +92,7 @@ namespace UIFramework.Tests.Unity
             ExecuteEvents.Execute(mask, pointer, ExecuteEvents.pointerDownHandler);
             ExecuteEvents.Execute(mask, pointer, ExecuteEvents.pointerClickHandler);
             Assert.AreEqual(2, draft.Requests);
-            await modal.CloseAsync(page);
+            await page.CloseAsync();
             while (modal.Current == null && !invitation.IsCompleted) await Task.Yield();
             if (invitation.IsCompleted) invitation.GetResult();
             var question = (Confirmation)modal.Current;

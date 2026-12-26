@@ -245,10 +245,10 @@ public sealed partial class ListViewTests
         var view = shop.View;
         var old = view.Get(0);
         int writes = old.Writes;
-        await Advance(ui, panel.HideAsync(shop));
+        await Advance(ui, shop.HideAsync().AsTask());
         shop.Catalog.Items[0].Count = 42;
         shop.Catalog.Items.RemoveAt(0);
-        await Advance(ui, panel.ShowAsync(shop));
+        await Advance(ui, shop.ShowAsync().AsTask());
         Assert.NotEqual(42, old.Count);
         ui.GetMvvm().FlushBindings();
         Assert.Equal(writes + 1, old.Writes);

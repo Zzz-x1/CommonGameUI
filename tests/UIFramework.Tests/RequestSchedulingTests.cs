@@ -79,9 +79,9 @@ public sealed class RequestSchedulingTests
         host.Tick();
         var window = open.GetResult();
         var modal = window.View;
-        var first = modals.CloseAsync(window);
-        var second = modals.CloseAsync(window);
-        var cancelled = modals.CloseAsync(window, new CancellationToken(true));
+        var first = window.CloseAsync();
+        var second = window.CloseAsync();
+        var cancelled = window.CloseAsync(new CancellationToken(true));
         Assert.NotSame(first, second);
         Assert.False(cancelled.IsCompleted);
         Assert.True(modal.IsInteractive);
@@ -90,7 +90,7 @@ public sealed class RequestSchedulingTests
         first.GetResult();
         second.GetResult();
         Assert.Throws<OperationCanceledException>(cancelled.GetResult);
-        var stale = modals.CloseAsync(window);
+        var stale = window.CloseAsync();
         Assert.False(stale.IsCompleted);
         host.Tick();
         stale.GetResult();
@@ -110,12 +110,12 @@ public sealed class RequestSchedulingTests
         using var b = new CancellationTokenSource();
         var writer = new TaskCompletionSource<bool>();
         CancellationToken playback = default;
-        var left = panels.CloseAsync(window, a.Token, Transitions.Async(context =>
+        var left = window.CloseAsync(a.Token, Transitions.Async(context =>
         {
             playback = context.CancellationToken;
             return writer.Task;
         }));
-        var right = panels.CloseAsync(window, b.Token);
+        var right = window.CloseAsync(b.Token);
         host.Tick();
         a.Cancel();
         host.Tick();
@@ -132,7 +132,7 @@ public sealed class RequestSchedulingTests
         Assert.True(window.View.IsInteractive);
         Assert.Same(window, window.View.Self);
         Assert.Equal(0, window.View.Closes);
-        var retry = panels.CloseAsync(window);
+        var retry = window.CloseAsync();
         host.Tick();
         retry.GetResult();
         Assert.Empty(host.Errors);
@@ -168,8 +168,8 @@ public sealed class RequestSchedulingTests
             return writer.Task;
         }, _ => cleanups++));
         host.Tick();
-        var closeB = modals.CloseAsync(b, left.Token);
-        var closeC = modals.CloseAsync(c, right.Token);
+        var closeB = b.CloseAsync(left.Token);
+        var closeC = c.CloseAsync(right.Token);
         if (withdrawReturn)
         {
             back.Cancel();
@@ -215,8 +215,8 @@ public sealed class RequestSchedulingTests
         host.Tick();
         var window = open.GetResult();
         using var cancel = new CancellationTokenSource();
-        var call = panels.CloseAsync(window, cancel.Token);
-        var joined = panels.CloseAsync(window, cancel.Token);
+        var call = window.CloseAsync(cancel.Token);
+        var joined = window.CloseAsync(cancel.Token);
         display.Hide = cancel.Cancel;
         host.Tick();
         Assert.True(cancel.IsCancellationRequested);
@@ -233,7 +233,7 @@ public sealed class RequestSchedulingTests
         var view = original.View;
         var pop = modals.CloseCurrentAsync();
         var open = modals.OpenAsync(screen);
-        var close = modals.CloseAsync(original);
+        var close = original.CloseAsync();
         host.Tick();
         pop.GetResult();
         host.Tick();
@@ -270,8 +270,8 @@ public sealed class RequestSchedulingTests
     {
         await using var ui = await Create();
         var modal = OpenModal();
-        var stale = modals.CloseAsync(modal, new CancellationToken(true));
-        var active = modals.CloseAsync(modal);
+        var stale = modal.CloseAsync(new CancellationToken(true));
+        var active = modal.CloseAsync();
         bool delivered = false;
         var open = panels.OpenAsync(new Window<Screen>("Inspect", () =>
         {
@@ -294,7 +294,7 @@ public sealed class RequestSchedulingTests
         var owner = open.GetResult();
         var nested = new ModalContainerNode();
         await nested.AttachAsync(owner.View, "Questions");
-        var hide = panels.HideAsync(owner);
+        var hide = owner.HideAsync();
         host.Tick();
         hide.GetResult();
         Assert.False(nested.IsActive);
@@ -317,7 +317,7 @@ public sealed class RequestSchedulingTests
         var nested = new ModalContainerNode();
         await nested.AttachAsync(owner.View, "Questions");
         var request = nested.OpenAsync(screen);
-        var hide = panels.HideAsync(owner);
+        var hide = owner.HideAsync();
         host.Tick();
         hide.GetResult();
         Assert.Throws<InvalidOperationException>(() => request.GetResult());

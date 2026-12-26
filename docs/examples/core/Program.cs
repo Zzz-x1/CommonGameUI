@@ -43,20 +43,20 @@ var opening = windows.OpenAsync<InventoryView>();
 Check(!opening.IsCompleted);
 var inventory = await OnFrame(opening);
 prepared.Dispose();
-await OnFrame(windows.HideAsync(inventory));
+await OnFrame(inventory.HideAsync().AsTask());
 Check(!inventory.IsVisible && inventory.State == NodeState.Ready);
 Check(await OnFrame(windows.OpenAsync<InventoryView>()) == inventory);
-await OnFrame(windows.HideAsync(inventory));
-await OnFrame(windows.ShowAsync(inventory));
+await OnFrame(inventory.HideAsync().AsTask());
+await OnFrame(inventory.ShowAsync().AsTask());
 Check(windows.TryGet<InventoryView>(out var existing) && existing == inventory);
-await OnFrame(windows.CloseAsync(inventory));
+await OnFrame(inventory.CloseAsync().AsTask());
 Check(inventory.State == NodeState.Disposed);
 
 var left = await OnFrame(windows.OpenAsync<CompareView>(new ItemArgs("sword")));
 var right = await OnFrame(windows.OpenAsync<CompareView>(new ItemArgs("shield")));
 Check(left != right && left.Parameters.ItemId == "sword");
-await OnFrame(windows.CloseAsync(left));
-await OnFrame(windows.CloseAsync(right));
+await OnFrame(left.CloseAsync().AsTask());
+await OnFrame(right.CloseAsync().AsTask());
 
 var lobby = await OnFrame(pages.PushAsync<LobbyView>());
 var backpack = await OnFrame(pages.PushAsync<InventoryView>());
@@ -80,7 +80,7 @@ Check(tabs.Current == audio);
 
 var settings = await OnFrame(modals.OpenAsync<InventoryView>());
 var graphics = await OnFrame(modals.OpenAsync<ItemDetailsView>(new ItemArgs("quality")));
-await OnFrame(modals.CloseAsync(graphics));
+await OnFrame(graphics.CloseAsync().AsTask());
 Check(modals.Current == settings && settings.IsInteractive);
 
 var answer = modals.ShowDialogAsync<ConfirmView, bool>();

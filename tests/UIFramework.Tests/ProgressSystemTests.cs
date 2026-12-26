@@ -228,7 +228,7 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         })) : selector;
         var open = Open(new Card(), effect);
         host.Tick();
-        var close = panel.CloseAsync(open.GetResult());
+        var close = open.GetResult().CloseAsync();
         host.Tick();
         close.GetResult();
         Assert.Same(failure, Assert.Single(host.Errors));
@@ -268,7 +268,7 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         host.Tick();
         var window = open.GetResult();
         using var cancel = new CancellationTokenSource();
-        var close = panel.CloseAsync(window, cancel.Token, slide.WithArgs(new Timing(1)));
+        var close = window.CloseAsync(cancel.Token, slide.WithArgs(new Timing(1)));
         host.Tick();
         cancel.Cancel();
         host.Tick(0.5f);
@@ -508,7 +508,7 @@ public sealed class ProgressSystemTests(ITestOutputHelper output)
         });
         var open = panel.OpenAsync(new Window<Card>("Card"), transition: effect);
         host.Tick();
-        var close = panel.CloseAsync(open.GetResult());
+        var close = open.GetResult().CloseAsync();
         host.Tick();
         close.GetResult();
         Assert.Equal(1, selections);

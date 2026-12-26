@@ -74,7 +74,7 @@ public class LifecycleTests
         var b = new RecordingLifecycle(); var a = new CounterView(); a.AddLifecycle(b);
         var count = 0; ui.Register(() => count++ == 0 ? a : new CounterView(), windowMode: WindowInstanceMode.Multiple);
         await panels.OpenAsync<CounterView>(); b.Events.Clear(); var second = await panels.OpenAsync<CounterView>();
-        await panels.CloseAsync(second); Assert.Empty(b.Events); Assert.True(a.IsActive);
+        await second.CloseAsync(); Assert.Empty(b.Events); Assert.True(a.IsActive);
     });
     [Fact] public Task ModalCoverOnlyChangesActivationAndRestoresAfterFocus() => FrameTest.Run(async () =>
     {
@@ -84,7 +84,7 @@ public class LifecycleTests
         await panels.OpenAsync<CounterView>(); b.Events.Clear(); var focus = new object(); host.Focus = focus;
         var modal = await modals.OpenAsync<BoolDialog>(); Assert.Equal(new[] { "inactive" }, b.Events); Assert.True(page.IsVisible);
         b.OnActive = _ => { Assert.Null(ui.InputOwner); Assert.Same(focus, host.Focus); };
-        await modals.CloseAsync(modal); Assert.Equal(new[] { "inactive", "active" }, b.Events);
+        await modal.CloseAsync(); Assert.Equal(new[] { "inactive", "active" }, b.Events);
     });
     [Fact] public Task AncestorHidingReachesSelectedChildWithoutEnteringItAgain() => FrameTest.Run(async () =>
     {
@@ -99,7 +99,7 @@ public class LifecycleTests
     [Fact] public Task RemovedHandlerStillReceivesOwnedCleanupOnce() => FrameTest.Run(async () =>
     {
         var ui = Create(); var tabs = await Attach<TabContainerNode>(ui); var b = new RecordingLifecycle(); var n = new UINode(); n.AddLifecycle(b);
-        await tabs.BindAsync("A", n); n.RemoveLifecycle(b); await tabs.SwitchAsync("A"); await ui.DisposeAsync(); await n.DisposeAsync();
+        await tabs.BindAsync("A", n); n.RemoveLifecycle(b); await tabs.SwitchAsync("A"); await ui.DisposeAsync(); Assert.Equal(NodeState.Disposed, n.State);
         Assert.Equal(new[] { "initialize", "dispose" }, b.Events);
     });
     [Fact] public Task PartialHandlerInitializationCleansStartedHandlersAndPreservesBothFailures() => FrameTest.Run(async () =>
@@ -124,7 +124,7 @@ public class LifecycleTests
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui);
         var b = new RecordingLifecycle(); var n = new CounterView(); n.AddLifecycle(b); ui.Register(() => n);
         await panels.OpenAsync<CounterView>(); var error = new IOException("exited"); b.OnExited = _ => throw error;
-        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(n)));
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(async () => await n.CloseAsync()));
         Assert.Equal(NodeState.Disposed, n.State); Assert.Empty(panels.Children); Assert.Contains("dispose", b.Events);
     });
     [Fact] public Task FailedPushDoesNotPublishTransientHidingOfRetainedPage() => FrameTest.Run(async () =>
@@ -251,7 +251,7 @@ public class LifecycleTests
         Assert.True(dialog.IsInteractive);
         // The rejected notification must not publish a result; an external event can still answer.
         dialog.Complete(false);
-        await modals.CloseAsync(dialog);
+        await dialog.CloseAsync();
     });
 
     [Theory]

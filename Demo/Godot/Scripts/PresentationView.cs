@@ -23,7 +23,7 @@ public abstract partial class PresentationView : EngineUI.UINode<PresentationArg
         }
 
         this.GetControl<Button>("Center/Close").Pressed += Close;
-        DismissRequested = _ => DemoApp.Instance.Modals.CloseAsync(this);
+        DismissRequested = _ => this.CloseAsync().AsTask();
         return Task.CompletedTask;
     }
 
@@ -42,6 +42,9 @@ public abstract partial class PresentationView : EngineUI.UINode<PresentationArg
         }
     }
 
-    private void Close() => DemoApp.Instance.Track(DemoApp.Instance.Modals.CloseAsync(this));
+    private void Close()
+    {
+        DemoApp.Instance.Track(this.CloseAsync().AsTask());
+    }
 }
 }

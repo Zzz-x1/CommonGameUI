@@ -171,7 +171,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 **先跑通普通 View。** 使用已确认的[显式强类型窗口定义](design-decisions.md#4711-core-的公开-api)。在最小 Panel 中分别调用 `windows.OpenAsync(Views.Settings)` 和 `windows.OpenAsync(Views.Item, 1001)`。用返回的打开引用关闭相应窗口。再验证异步加载与初次显示。项目直接传入容器引用，基础样例不依赖层级查找或生成器。
 
-**页面自行关闭。** 在 `OnCreate` 中调用 `BindClick(closeButton, CloseSelfAsync)`。验证点击和外部 `windows.CloseAsync(window)` 指向同一次打开。两者同时请求时只关闭和清理一次，按钮回调等待关闭不会阻塞关闭本身。让旧业务回调保存 `Self` 后挂起，关闭并重开窗口，再用旧引用请求关闭，验证新窗口不受影响。新窗口自己的按钮仍可关闭它。
+**页面自行关闭。** 在 `OnCreate` 中调用 `BindClick(closeButton, () => Self.CloseAsync())`。验证点击和外部 `window.CloseAsync()` 指向同一次打开。两者同时请求时只关闭和清理一次，按钮回调等待关闭不会阻塞关闭本身。让旧业务回调保存 `Self` 后挂起，关闭并重开窗口，再用旧引用请求关闭，验证新窗口不受影响。新窗口自己的按钮仍可关闭它。
 
 **参数交付时序。** 按[调用顺序](design-decisions.md#panel-原位更新单实例窗口参数)首次打开物品 1001。验证 `OnSetArgs(1001)` 和 `OnOpen()` 依次读取到 `Parameters == 1001`、同一个 `Self` 和有效的 `OpenLifetime`。分别用即时和延迟加载验证 `OnOpen()` 能读到同步赋值，准备结果在它返回后才应用。无参设置页跳过 `OnSetArgs`。阶段 2 不播放动画，按[已确认的生命周期](design-decisions.md#打开与转场的调用顺序)验证准备完成后再提交，成功进入后再交付。准备失败时即使已调用 `OnOpen()` 也不发进入完成和关闭通知。
 
@@ -195,7 +195,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 ### 阶段 2 两端基础适配验证
 
-基础包在第一次使用内核时为上下文订阅一次帧事件，根节点销毁时解绑。Unity 在 `LifetimeRunner` 处理销毁之后由 `FramePump.Update` 转交信号并推进。Godot 由 `SceneTree.ProcessFrame` 的寿命检查入口推进，异步完成通过 `CallDeferred` 交回场景线程。两端都对普通 C# View 的显示根登记寿命，并支持在 `OnCreate` 调用 `BindClick("Close", CloseSelfAsync)`。无须安装框架生成器、MVVM 或织入工具。
+基础包在第一次使用内核时为上下文订阅一次帧事件，根节点销毁时解绑。Unity 在 `LifetimeRunner` 处理销毁之后由 `FramePump.Update` 转交信号并推进。Godot 由 `SceneTree.ProcessFrame` 的寿命检查入口推进，异步完成通过 `CallDeferred` 交回场景线程。两端都对普通 C# View 的显示根登记寿命，并支持在 `OnCreate` 调用 `BindClick("Close", () => Self.CloseAsync())`。无须安装框架生成器、MVVM 或织入工具。
 
 - 全部 Core 测试在 Release 通过 299 项。重新编译并同步 Debug Core DLL 和便携 PDB，逐文件核对 SHA-256。
 - [Godot 4.7.2 .NET 样例](../tests/UIFramework.Godot.CoreTests/Main.cs)编译无警告，headless 运行通过。验证延迟加载时根控件隐藏，应用 1001 后才可见，更新到 1002 保留引用并恢复交互。点击后、外部调用加入前输入已保护。准备时销毁根控件会结束等待，迟到数据不再应用，资源只释放一次。上下文销毁无需再推进普通帧。
@@ -554,6 +554,18 @@ Unity 和 Godot 的装备对比用例分别核对两张卡的内容与位置。U
 **最终复验。** 加入无目标返回依赖、A 至 F 和自定义容器通知时序后，Release 通过 Core 463、MVVM 334、MVVM 生成器 19 项，另有 22 个独立调度用例通过。Core 示例 18 项、Godot 教程 13 项通过。两端按 10.7 同样的无头配置复跑，Unity 12 + 47 项、Godot 原生场景及 19 + 192 项通过。包内 Core、MVVM DLL 和 PDB 与对应 Release 产物一致。静态检查覆盖 100 份 Markdown 和 32 对双语页面。
 
 **集成顺序。** 本分支以 `bec0515` 为基线。#9（`57b6bf4`）源码合并演练通过 463 + 336 + 23 项 .NET 测试。实际合入时应从合并后的源码重建 MVVM DLL 和 PDB。#6、#7、#10 属于同一组叠加改动，需统一处理转场、Tab 和移除前子操作检查。#8 需保留输入路由及未激活容器保护。上述分支仍由仓库所有者审核，尚未在同一版本完成联合验收。
+
+### 10.9 窗口操作与缓存归属
+
+[设计与场景](design-decisions.md#49-窗口操作与生命周期归属)已确认。按以下场景验收。
+
+| 操作 | 验收 |
+| --- | --- |
+| `room.HideAsync()`、`room.ShowAsync()`、`room.CloseAsync()`、`Self.CloseAsync()` | 请求先入队。隐藏保留身份，关闭后旧引用不能控制新窗口。同步迁移示例和两端调用。 |
+| `CloseAllAsync()` | Panel、Stack、Modal 覆盖空容器、多个目标、加载中、取消和失败。结算替换不恢复中间输入，后发的结果窗口与其他容器保留。 |
+| 匹配成功 | 独立加载层持有输入。测试原场景初始化和切换场景，成功后交给战斗页面，失败时允许业务重试或返回。 |
+| `UIContext` 缓存 | 两端逻辑和原生层级一同移至隐藏的 `CacheRoot`。销毁原容器后在同一上下文重新挂载，清理时每个实例只释放一次。 |
+| `node.DestroyAsync()` 与 `IsNested` | 拒绝单独释放父资源内嵌的节点。验证随父缓存和释放，保留外部资源内的原生子对象。 |
 
 ## 旧版基线与验证重点
 

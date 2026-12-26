@@ -13,12 +13,12 @@ var bag = await pages.PushAsync(inventory);
 await pages.PushAsync(detail, 1001);
 await pages.PopToAsync(bag);
 await pages.PopAsync();
-await pages.ClearCacheAsync<InventoryView>();
+await ui.ClearCacheAsync<InventoryView>();
 ```
 
 Opening details covers the inventory. Returning restores the selected category, reference and lifetime without another `OnOpen`. Pushing the same parameterless single-instance inventory also returns to it. A Stack rejects replacement arguments on a live single instance. `PopToAsync(bag)` keeps the target and removes the entries above it. The final `PopAsync()` closes the inventory and makes it eligible for caching.
 
-Bind `CloseSelfAsync` for a detail button that can close only that opening at the top. Use `PopAsync()` for global Back. If an earlier queued push fails before publication, consecutive Back requests depending on it are canceled. A later explicit target remains independent.
+Bind `() => Self.CloseAsync()` for a detail button that can close only that opening at the top. Use `PopAsync()` for global Back. If an earlier queued push fails before publication, consecutive Back requests depending on it are canceled. A later explicit target remains independent.
 
 The following registered-node examples select the animated overload explicitly with `playAnimation: true`. Keep one navigation style per Stack.
 

@@ -51,7 +51,7 @@ internal sealed partial class WindowRequest
                 var view = page.Create?.Invoke() ?? new TabView();
                 view.RootWindow = page.Group.ParentView.Window;
                 page.View = view;
-                Observe(view.AttachAsync(page.Group, page.Name, page.Display, LoadToken, initiallyVisible: false));
+                Observe(view.AttachNestedAsync(page.Group, page.Name, page.Display, LoadToken, initiallyVisible: false));
                 Check(token);
             }
             if (page.View.State == NodeState.Initializing) return false;
@@ -84,6 +84,7 @@ internal sealed partial class WindowRequest
 
     internal bool IsExiting(PageView page)
     {
+        if (ClosingAll && _removed?.Contains(page.Window.Self) == true) return true;
         if (_exiting == page || page.Window.Self.Dialog?.Expired == true) return true;
         // Covered modals remain visible during a multi-level return.
         return Owner is ModalContainerNode && Action == WindowAction.PopTo &&
@@ -98,6 +99,19 @@ internal sealed partial class WindowRequest
 
     internal UIOperation? RevokeChildren()
     {
+        if (ClosingAll)
+        {
+            if (_removed == null && Owner.Top != null)
+            {
+                _removed = new(Owner.Openings);
+                _removed.Reverse();
+            }
+            UIOperation? wait = null;
+            if (_removed != null)
+                foreach (var entry in _removed)
+                    wait = Context.Kernel.CancelPages(entry.Instance!) ?? wait;
+            return wait;
+        }
         if (Owner is EmbeddedTabs tabs)
             return tabs.Selected != _page && tabs.Selected?.View is { } current ? Revoke(current) : null;
         if (Action is WindowAction.Show or WindowAction.Restore) return null;

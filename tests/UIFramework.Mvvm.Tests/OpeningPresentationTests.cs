@@ -151,7 +151,7 @@ public sealed class OpeningPresentationTests
             host.Tick();
             stale = card.Buy.Click;
             staleEdit = card.Edit;
-            var close = panel.CloseAsync(first.GetResult());
+            var close = first.GetResult().CloseAsync();
             host.Tick();
             close.GetResult();
             card.Trace.Clear();

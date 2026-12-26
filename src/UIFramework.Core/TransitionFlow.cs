@@ -172,7 +172,7 @@ internal static class TransitionFlow
             if (!playAnimation)
             {
                 enter?.Node.Node.StageVisibility(true);
-                exit?.Node.Node.StageVisibility(false);
+                if (container.Queue?.JointPending != true) exit?.Node.Node.StageVisibility(false);
                 if (accompanyingAnimation != null)
                 {
                     await accompanyingAnimation(token);
@@ -206,7 +206,7 @@ internal static class TransitionFlow
             await Task.WhenAll(leaving, arriving, AccompanyAsync());
             await container.ResumeOnFrame();
             token.ThrowIfCancellationRequested();
-            outgoing?.Node.StageVisibility(false);
+            if (container.Queue?.JointPending != true) outgoing?.Node.StageVisibility(false);
             Restore(null);
             token.ThrowIfCancellationRequested();
         }

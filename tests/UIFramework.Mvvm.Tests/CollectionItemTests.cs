@@ -71,7 +71,7 @@ public sealed partial class CollectionItemTests
             var view = new Window { Initialize = node =>
             { node.SetViewModel("Player", vm); target = new Target(node); node.BindCollection("Player.Items", target); } };
             ui.Register(() => view, cacheMode: NodeCacheMode.KeepAlive);
-            await windows.OpenAsync<Window>(); var first = target.Ordered[0]; await windows.CloseAsync(view);
+            await windows.OpenAsync<Window>(); var first = target.Ordered[0]; await view.CloseAsync();
             vm.Items.Add(new ParameterVm()); await ui.WhenMvvmIdleAsync();
             Assert.Same(first, Assert.Single(target.Ordered));
             Assert.All(target.Ordered, item => { Assert.True(item.IsCached); Assert.False(item.IsVisible); });
@@ -79,7 +79,7 @@ public sealed partial class CollectionItemTests
             await ui.WhenMvvmIdleAsync();
             Assert.Equal(2, target.Ordered.Count);
             Assert.All(target.Ordered, item => Assert.True(item.IsVisible));
-            await windows.CloseAsync(view); await windows.ClearCacheAsync();
+            await view.CloseAsync(); await ui.ClearCacheAsync();
             Assert.All(target.Contexts, context => Assert.Equal(1, context.Display.Releases));
         });
     }

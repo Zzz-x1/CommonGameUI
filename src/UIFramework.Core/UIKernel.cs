@@ -46,6 +46,7 @@ internal sealed partial class UIKernel(UIContext ui)
         internal long Order;
         internal object Key = null!;
         internal WindowRequest? Window, Retarget;
+        internal NodeCommand? Node;
         internal TabContainerNode Tabs => (TabContainerNode)Key;
         internal UINode? Current => Window == null ? Tabs.Current?.Node : Window.Current;
         internal UINode Target = null!;
@@ -68,6 +69,7 @@ internal sealed partial class UIKernel(UIContext ui)
             Protected = null;
             Key = null!;
             Window = Retarget = null;
+            Node = null;
             Target = null!;
             Result = null!;
             Previous = Next = null;
@@ -118,6 +120,7 @@ internal sealed partial class UIKernel(UIContext ui)
     private readonly List<TransitionSystem> _systems = new();
     private readonly List<Change> _changes = new();
     private readonly List<Write> _writes = new();
+    private readonly List<(IUIElementHierarchy Display, IUIElement? Parent, object Order)> _cacheMoves = new();
     private readonly List<WindowRef> _laterPanels = new();
     private readonly List<Slot> _finished = new();
     private readonly List<UIOperation> _delivery = new();
@@ -218,9 +221,12 @@ internal sealed partial class UIKernel(UIContext ui)
                 {
                     if (request.Owner is EmbeddedTabs tabs && (!tabs.IsVisible || IsExiting(tabs.ParentView)))
                         throw new InvalidOperationException("Only an open, visible page can switch tabs.");
-                    if (request.Opening is { } target && target.OwnerId != request.Owner.Id)
+                    if (request.Opening is { } target && target.Owner != request.Owner.OpeningOwner)
                         throw new InvalidOperationException("Expected a live opening in this container.");
+                    if (request.Action is WindowAction.Hide or WindowAction.Show && request.Owner is StackContainerNode or ModalContainerNode)
+                        throw new InvalidOperationException("Only panel windows can be shown or hidden independently.");
                     request.ResolveChannel();
+                    if (request.ClosingAll) SupersedeOpens(request.Owner);
                 }
                 catch (Exception error)
                 {
@@ -247,6 +253,7 @@ internal sealed partial class UIKernel(UIContext ui)
 
     private void Start(Slot slot)
     {
+        if (slot.Node != null) return;
         if (slot.Started || slot.Failure != null || slot.Token.IsCancellationRequested) return;
         slot.Started = true;
         try
@@ -266,7 +273,12 @@ internal sealed partial class UIKernel(UIContext ui)
             }
             else if (slot.Current is not { } current || !Available(slot.Tabs, current, slot.Target))
                 throw new ObjectDisposedException(slot.Target.Name);
-            if (slot.Current is { } old) ProtectInput(slot, old);
+            if (slot.Window is { ClosingAll: true, Owner: PanelContainerNode, Removed: { } panels })
+            {
+                foreach (var panel in panels)
+                    if (panel.Instance!.LocallyVisible) ProtectInput(slot, panel.Instance);
+            }
+            else if (slot.Current is { } old) ProtectInput(slot, old);
             if (slot.Prepare != null)
             {
                 BeginWait(slot, Wait.Preparation, slot.Prepare);
@@ -296,7 +308,8 @@ internal sealed partial class UIKernel(UIContext ui)
         if (source.Owner is ModalContainerNode modal && modal.WaitingForIdle(result)) return true;
         foreach (var pending in _pending)
         {
-            if (pending.Result != result && pending.Window?.Dialog?.Result != result) continue;
+            if (pending.Result != result && pending.Window?.Dialog?.Result != result &&
+                (pending.Result as CloseAllOperation)?.Replacement != result) continue;
             if (pending.Window?.SameChannel(source) == true) return true;
             if (pending.Window != null)
             {
@@ -311,7 +324,8 @@ internal sealed partial class UIKernel(UIContext ui)
         {
             for (var slot = queue.Head; slot != null; slot = slot.Next)
             {
-                if (slot.Result != result && slot.Window?.Dialog?.Result != result && !ContainsClose(slot, result)) continue;
+                if (slot.Result != result && slot.Window?.Dialog?.Result != result && !ContainsClose(slot, result) &&
+                    (slot.Result as CloseAllOperation)?.Replacement != result) continue;
                 if (queue.Head.Window == source) return true;
                 if (queue.Head.Window?.Dependencies is { } waits)
                 {
@@ -355,6 +369,11 @@ internal sealed partial class UIKernel(UIContext ui)
     private void Schedule(Slot slot)
     {
         if (slot.Runnable || _queues[slot.Key].Head != slot) return;
+        if (slot.Window?.Owner is PanelContainerNode panel && !slot.Token.IsCancellationRequested && BlockedByPanelOrder(slot, panel))
+        {
+            WatchCancellation(slot);
+            return;
+        }
         if (slot.Waiting == Wait.Preparation && !slot.Token.IsCancellationRequested && !Stopped &&
             (slot.Window != null || slot.Target.State == NodeState.Ready && slot.Tabs.Current != null)) return;
         slot.Runnable = true;
@@ -368,6 +387,8 @@ internal sealed partial class UIKernel(UIContext ui)
             if (_queues.TryGetValue(tabs, out var queue) && queue.Head.Window?.IsExiting(page) == true) return true;
             page = tabs.ParentView;
         }
+        if (page.Parent is PanelContainerNode panel && _queues.TryGetValue(panel, out var batch) &&
+            batch.Head.Window!.IsExiting(page)) return true;
         object key = page.Parent is StackContainerNode or ModalContainerNode ? page.Parent : page.Window.Self.Channel!;
         return _queues.TryGetValue(key, out var window) && window.Head.Window?.IsExiting(page) == true;
     }
@@ -484,8 +505,12 @@ internal sealed partial class UIKernel(UIContext ui)
             CollectRegistered();
             (_requests, _pending) = (_pending, _requests);
             (_incoming, _collected) = (_collected, _incoming);
-            foreach (var slot in _requests)
+            for (int i = 0; i < _requests.Count; i++)
+            {
+                var slot = _requests[i];
+                if (slot.Window?.Action == WindowAction.CloseAll && PairReplacement(i, slot)) continue;
                 Admit(slot);
+            }
             // A cancelled predecessor also cancels the consecutive returns behind it.
             // Link the entire snapshot before taking cancelled queue entries out.
             foreach (var slot in _requests)
@@ -687,6 +712,11 @@ internal sealed partial class UIKernel(UIContext ui)
             PrepareRegistered(slot.Order);
             if (_shutdown != null) break;
             slot.Runnable = false;
+            if (slot.Node is { } command)
+            {
+                RunNode(slot, command);
+                continue;
+            }
             if (slot.Window is { Action: WindowAction.Close, Opening.Closed: true } &&
                 slot.Failure == null && !slot.Token.IsCancellationRequested)
             {
@@ -846,7 +876,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 if (slot.Key == ui.PendingModal || slot.Key == _previousOwner?.Parent) _inputChange = slot;
             }
             else if (ui.HasModals && slot.Window is { Owner: PanelContainerNode } panel &&
-                slot.Current is { ChildrenCore.Count: > 0 } current && current.LocallyVisible != (panel.Next != null))
+                (panel.ClosingAll || slot.Current is { ChildrenCore.Count: > 0 } current && current.LocallyVisible != (panel.Next != null)))
                 _inputChange ??= slot;
         }
         if (_inputChange != null)
@@ -857,9 +887,9 @@ internal sealed partial class UIKernel(UIContext ui)
             if (slot.Window is { } request)
             {
                 slot.Target = request.Next!;
-                if (request.Owner is ModalContainerNode)
+                if (request.Owner is ModalContainerNode || request.ClosingAll)
                 {
-                    StageModal(slot, request);
+                    StageBatch(slot, request);
                     continue;
                 }
                 var old = slot.Current;
@@ -962,6 +992,15 @@ internal sealed partial class UIKernel(UIContext ui)
         return failure;
     }
 
+    internal void MoveToCache(UINode? view)
+    {
+        if (view is not { State: NodeState.Ready, CacheMode: NodeCacheMode.KeepAlive,
+            Element: IUIElementHierarchy display }) return;
+        var mount = ui.CacheRoot.CacheMount(display);
+        _cacheMoves.Add((display, view.Parent!.Element, display.CaptureOrder()));
+        display.Reparent(mount);
+    }
+
     private ExceptionDispatchInfo? Commit()
     {
         // Cancellation is closed for the entire validated batch.
@@ -999,9 +1038,26 @@ internal sealed partial class UIKernel(UIContext ui)
                     foreach (var child in target.ChildrenCore)
                         StageInput(child, change.Active, enabled, enabled);
             }
+            // Keep the original hierarchy through all input and visibility writes. A failed
+            // move restores the mounts first, so earlier order snapshots remain valid.
+            foreach (var slot in _batch)
+                if (slot.Failure == null) slot.Window?.MoveCachedDisplays(this);
+            foreach (var queue in _registeredBatch)
+                queue.MoveCachedDisplays(this);
         }
         catch (Exception error)
         {
+            for (int i = _cacheMoves.Count - 1; i >= 0; i--)
+            {
+                var move = _cacheMoves[i];
+                try
+                {
+                    move.Display.Reparent(move.Parent);
+                    move.Display.RestoreOrder(move.Order);
+                }
+                catch (Exception secondary) { Stop(ExceptionDispatchInfo.Capture(error), secondary); }
+            }
+            _cacheMoves.Clear();
             var failure = RollbackWrites(error);
             foreach (var change in _changes)
                 change.Slot.Failure = failure;
@@ -1009,6 +1065,7 @@ internal sealed partial class UIKernel(UIContext ui)
             _writes.Clear();
             return failure;
         }
+        _cacheMoves.Clear();
         _writes.Clear();
 
         foreach (var change in _changes)
@@ -1050,14 +1107,16 @@ internal sealed partial class UIKernel(UIContext ui)
     private void Dequeue(Slot slot)
     {
         if (slot.Next == null)
-        {
             _queues.Remove(slot.Key);
-            return;
+        else
+        {
+            slot.Next.Previous = null;
+            _queues[slot.Key] = (slot.Next, _queues[slot.Key].Tail);
+            Schedule(slot.Next);
+            slot.Next = null;
         }
-        slot.Next.Previous = null;
-        _queues[slot.Key] = (slot.Next, _queues[slot.Key].Tail);
-        Schedule(slot.Next);
-        slot.Next = null;
+        if (slot.Window?.Owner is PanelContainerNode panel)
+            WakePanel(panel, slot.Window.ClosingAll);
     }
 
     private void ReleaseHeads()
@@ -1071,25 +1130,41 @@ internal sealed partial class UIKernel(UIContext ui)
             slot.Registration.Dispose();
             var key = slot.Key;
             if (slot.Failure != null && slot.Next?.Window is { Returning: true }) CancelQueued(slot.Next);
+            // A superseded first modal can already be blocking the HUD. Keep
+            // that protection through the replacement's preparation.
+            var replacing = slot.Window?.Revoked == true && slot.Next?.Window is { ClosingAll: true, Action: WindowAction.Open };
+            if (replacing) slot.Next!.Protected = slot.Protected;
             Dequeue(slot);
+            if (replacing) continue;
             if (key == ui.PendingModal)
             {
                 ui.PendingModal = null;
                 try { ui.Root.ApplyInput(); }
                 catch (Exception error) { Stop(slot.Failure!, error); }
             }
-            if (!slot.Published && slot.Protected is { State: NodeState.Ready } old)
+            if (!slot.Published && slot.Protected != null)
             {
-                old.ProtectInput(false);
-                try { old.ApplyInput(); }
-                catch (Exception error)
+                if (slot.Window is { ClosingAll: true, Owner: PanelContainerNode, Removed: { } panels })
                 {
-                    if (slot.Failure == null) Fail(slot, error);
-                    Stop(slot.Failure!, error);
+                    foreach (var panel in panels)
+                        if (panel.Instance?.LocallyVisible == true) RestoreInput(slot, panel.Instance);
                 }
+                else RestoreInput(slot, slot.Protected);
             }
         }
         if (_stop != null) DrainQueues(_stop);
+    }
+
+    private void RestoreInput(Slot slot, UINode node)
+    {
+        if (node.State != NodeState.Ready) return;
+        node.ProtectInput(false);
+        try { node.ApplyInput(); }
+        catch (Exception error)
+        {
+            if (slot.Failure == null) Fail(slot, error);
+            Stop(slot.Failure!, error);
+        }
     }
 
     private void DrainQueues(ExceptionDispatchInfo failure)
@@ -1220,6 +1295,15 @@ internal sealed partial class UIKernel(UIContext ui)
                     _releasing.Remove(entry);
             }
             FinishClosures(slot);
+            if (slot.Result is CloseAllOperation batch) batch.Joint = null;
+            if (slot.Result is CloseAllOperation { Replacement: { } opening } close)
+            {
+                close.Linked?.Dispose();
+                close.Linked = null;
+                close.Replacement = null;
+                opening.Finish(slot.Failure);
+                _delivery.Add(opening);
+            }
             if (!slot.Result.IsCompleted)
             {
                 slot.Result.Finish(slot.Failure);

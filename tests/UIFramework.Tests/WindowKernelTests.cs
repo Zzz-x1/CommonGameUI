@@ -51,7 +51,7 @@ public sealed class WindowKernelTests
         protected override void OnCreate()
         {
             Creates++;
-            BindClick(Close, CloseSelfAsync);
+            BindClick(Close, () => Self.CloseAsync());
         }
 
         protected override void OnOpen()
@@ -200,7 +200,7 @@ public sealed class WindowKernelTests
         Assert.Equal(new[] { "args 1002 1002", "apply 1002" }, view.Trace.Skip(8));
         Assert.Equal(token, view.OpenLifetime);
         Assert.False(token.IsCancellationRequested);
-        var close = windows.CloseAsync(opening);
+        var close = opening.CloseAsync();
         Assert.True(view.IsInteractive);
         Assert.False(token.IsCancellationRequested);
         host.Tick();
@@ -215,7 +215,7 @@ public sealed class WindowKernelTests
         var reopened = await retry;
         Assert.NotSame(opening, reopened);
         Assert.Same(opening, await first);
-        var stale = windows.CloseAsync(opening);
+        var stale = opening.CloseAsync();
         host.Tick();
         stale.GetResult();
         Assert.True(reopened.View.IsInteractive);
@@ -323,11 +323,11 @@ public sealed class WindowKernelTests
         Assert.Equal(1, view.Opens);
         using var a = new CancellationTokenSource();
         using var b = new CancellationTokenSource();
-        var left = windows.CloseAsync(reference, a.Token);
-        var right = windows.CloseAsync(reference, b.Token);
+        var left = reference.CloseAsync(a.Token);
+        var right = reference.CloseAsync(b.Token);
         a.Cancel();
         if (all) b.Cancel();
-        var joined = windows.CloseAsync(reference);
+        var joined = reference.CloseAsync();
         host.Tick();
         Assert.Throws<OperationCanceledException>(left.GetResult);
         if (all) Assert.Throws<OperationCanceledException>(right.GetResult);
@@ -349,7 +349,7 @@ public sealed class WindowKernelTests
         Assert.True(view.IsInteractive);
         view.Close.Click();
         Assert.True(view.IsInteractive);
-        var joined = windows.CloseAsync(reference);
+        var joined = reference.CloseAsync();
         host.Tick();
         Assert.True(joined.IsCompleted);
         Assert.Equal(1, view.Closes);
@@ -416,13 +416,13 @@ public sealed class WindowKernelTests
         var error = new Exception();
         resource.Element.DisposeFailure = error;
         using var cancel = new CancellationTokenSource();
-        var wait = windows.CloseAsync(reference, cancel.Token);
+        var wait = reference.CloseAsync(cancel.Token);
         cancel.Cancel();
         host.Tick();
         Assert.Throws<OperationCanceledException>(wait.GetResult);
         Assert.True(view.IsInteractive);
         Assert.Equal(0, view.Closes);
-        var next = windows.CloseAsync(reference);
+        var next = reference.CloseAsync();
         host.Tick();
         Assert.Same(error, Assert.Throws<Exception>(next.GetResult));
         Assert.Equal(1, view.Closes);
@@ -488,7 +488,7 @@ public sealed class WindowKernelTests
         Assert.Equal(1, animation.Starts);
 
         animation.End = new();
-        var close = windows.CloseAsync(opening);
+        var close = opening.CloseAsync();
         host.Tick();
         Assert.False(close.IsCompleted || view.Token.IsCancellationRequested || native.Interactive);
         Assert.True(native.Visible);
@@ -540,7 +540,7 @@ public sealed class WindowKernelTests
         var open = windows.OpenAsync(definition, transition: Transitions.Pair(Transitions.None, once));
         host.Tick();
         var original = open.GetResult();
-        var close = windows.CloseAsync(original);
+        var close = original.CloseAsync();
         host.Tick();
         var error = new Exception("failed exit");
         once.End.SetException(error);
@@ -594,12 +594,12 @@ public sealed class WindowKernelTests
         var open = windows.OpenAsync(settings);
         host.Tick();
         var original = open.GetResult();
-        var hide = windows.HideAsync(original);
+        var hide = original.HideAsync();
         host.Tick();
         hide.GetResult();
         Assert.False(original.View.IsVisible);
         var animation = new Animation();
-        var show = windows.ShowAsync(original, transition: animation);
+        var show = original.ShowAsync(transition: animation);
         host.Tick();
         Assert.Equal(1, animation.Starts);
         Assert.False(show.IsCompleted || original.View.IsInteractive);
@@ -607,7 +607,7 @@ public sealed class WindowKernelTests
         host.Tick();
         show.GetResult();
         Assert.True(original.View.IsInteractive);
-        var again = windows.ShowAsync(original, transition: animation);
+        var again = original.ShowAsync(transition: animation);
         host.Tick();
         again.GetResult();
         Assert.Equal(1, animation.Starts);

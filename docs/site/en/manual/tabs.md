@@ -2,6 +2,8 @@
 
 Use it for audio/graphics in Settings or equipment/materials in Inventory. All pages are authored in one resource; runtime switching selects existing nodes. Tab does not record switching history. Use [Stack](stacks.md) to return to a previous history page.
 
+Bound tab pages have `IsNested == true`. Release their owner to clean them up. A cached owner keeps the pages and their current selection.
+
 ## Discover pages in a typed window
 
 Put Equipment and Materials directly under Body in the prefab or scene. Keep EquipmentButton, MaterialsButton and Back outside Body. Put Sort under Materials. The adapter borrows the existing controls. Bind an optional custom View using the exact child name.
@@ -15,7 +17,7 @@ public sealed class InventoryView : WindowView
         tabs.BindView<MaterialsView>("Materials");
         BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
         BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
-        BindClick("Back", CloseSelfAsync);
+        BindClick("Back", () => Self.CloseAsync());
     }
 }
 

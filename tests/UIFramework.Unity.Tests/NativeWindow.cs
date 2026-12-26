@@ -17,7 +17,7 @@ namespace UIFramework.Tests.Unity
         {
             if (AwakeCount != 1 || !Configured) throw new System.InvalidOperationException("Native preparation and configuration must precede UI initialization.");
             Initialized++;
-            closeButton.onClick.AddListener(() => Observe(((PanelContainerNode)Parent).CloseAsync(this)));
+            closeButton.onClick.AddListener(() => Observe(this.CloseAsync().AsTask()));
             return Task.CompletedTask;
         }
         protected override Task OnDisposeAsync() { Disposals++; return Task.CompletedTask; }

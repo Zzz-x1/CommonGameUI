@@ -82,7 +82,7 @@ public sealed partial class BindingPauseTests
         Assert.Single(shop.Tabs.Children);
         if (reopen)
         {
-            var close = panel.CloseAsync(window);
+            var close = window.CloseAsync();
             host.Tick();
             close.GetResult();
             var again = panel.OpenAsync(definition);

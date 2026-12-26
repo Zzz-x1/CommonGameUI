@@ -97,7 +97,7 @@ public partial class Main
         Pointer(true);
         Pointer(false);
         Check(draft.Requests == 2, $"Backdrop not received {mask.Size}, {mask.MouseFilter}, requests {draft.Requests}, interactive {draft.IsInteractive}");
-        await modal.CloseAsync(page);
+        await page.CloseAsync();
         while (modal.Current == null && !invitation.IsCompleted)
             await host.NextFrameAsync();
         if (invitation.IsCompleted) invitation.GetResult();
