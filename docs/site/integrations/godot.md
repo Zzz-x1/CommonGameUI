@@ -18,7 +18,7 @@ var inventory = await windows.OpenAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
 
-使用 `BindClick("Save", SaveAsync, protect: this)` 锁定整个 View 时，Godot 适配器会同时禁用 `ScrollContainer`（含 `ListView`）内部横向和纵向滚动条的鼠标输入与焦点。该 View 解除保护后，各滚动条恢复原有的 `MouseFilter` 和 `FocusMode`。
+使用 `BindClick("Save", SaveAsync, protect: this)` 锁定整个 View 时，Godot 适配器会同时禁用 `ScrollContainer`（含 `ListView`）内部横向和纵向滚动条的鼠标输入与焦点。每次解除保护时，各滚动条恢复本次锁定前的 `MouseFilter` 和 `FocusMode`。例如，第一次保存后禁用的滚动条在第二次保存结束后仍保持禁用。
 
 ## 原生按钮事件
 

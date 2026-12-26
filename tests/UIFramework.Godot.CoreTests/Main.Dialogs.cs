@@ -7,7 +7,7 @@ public partial class Main
 {
     private sealed class BusyPage : WindowView
     {
-        internal readonly TaskCompletionSource<bool> Save = new();
+        internal TaskCompletionSource<bool> Save = new();
 
         protected override void OnCreate()
         {
@@ -148,6 +148,22 @@ public partial class Main
         Check(horizontal.MouseFilter == MouseFilterEnum.Pass && vertical.MouseFilter == MouseFilterEnum.Stop
             && horizontal.FocusMode == FocusModeEnum.All && vertical.FocusMode == FocusModeEnum.Click,
             "Child unlock must restore scrollbar settings");
+
+        // The project changes navigation while the page is unlocked.
+        horizontal.MouseFilter = MouseFilterEnum.Ignore;
+        horizontal.FocusMode = FocusModeEnum.None;
+        vertical.MouseFilter = MouseFilterEnum.Pass;
+        vertical.FocusMode = FocusModeEnum.All;
+        child.Save = new();
+        childButton.EmitSignal(BaseButton.SignalName.Pressed);
+        CheckChildLock("A second save must lock the child");
+        child.Save.SetResult(true);
+        while (!child.IsInteractive)
+            await host.NextFrameAsync();
+        Check(horizontal.MouseFilter == MouseFilterEnum.Ignore && horizontal.FocusMode == FocusModeEnum.None,
+            "A second save must leave the horizontal scrollbar disabled by the project");
+        Check(vertical.MouseFilter == MouseFilterEnum.Pass && vertical.FocusMode == FocusModeEnum.All,
+            "A second save must restore the current vertical scrollbar settings");
         Check(_errors.Count == 0, "Nested page input");
     }
 }

@@ -18,7 +18,7 @@ var inventory = await windows.OpenAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
 
-When `BindClick("Save", SaveAsync, protect: this)` locks the View, the Godot adapter also blocks mouse input and focus on both internal scrollbars of each `ScrollContainer`, including `ListView`. It restores each bar’s saved `MouseFilter` and `FocusMode` when that View unlocks.
+When `BindClick("Save", SaveAsync, protect: this)` locks the View, the Godot adapter also blocks mouse input and focus on both internal scrollbars of each `ScrollContainer`, including `ListView`. When the View unlocks, each bar regains the `MouseFilter` and `FocusMode` it had just before that lock. For example, a scrollbar disabled after the first save stays disabled after the second save.
 
 ## Native button events
 
