@@ -15,6 +15,12 @@ public interface IListViewport
     void SetReady(IUINode row, bool ready);
 }
 
+/// <summary>Supplies the binding slots of each physical row once, when first assigned.</summary>
+public interface ISerializedListViewport : IListViewport
+{
+    IViewBindingSlots GetRowBindings(IUINode row);
+}
+
 internal interface IListBinding
 {
     BindingScope.TypedConnection Connection { get; set; }
@@ -37,6 +43,7 @@ public sealed class ListViewState : IDisposable
 {
     internal IListBinding? Binding;
     internal long Version;
+    public bool IsPreview { get; internal set; }
 
     public void Invalidate()
     {
@@ -59,6 +66,8 @@ public static class ListViewExtensions
     public static bool TryGetItemView<TKey>(this IListViewport list, TKey key, out IUINode row, out long version)
     {
         if (list.State.Binding is IListRows<TKey> rows) return rows.Find(key, out row, out version);
+        if (list.State.Binding is IListRows<object> serialized && key != null)
+            return serialized.Find(key, out row, out version);
         row = null!;
         version = 0;
         return false;
@@ -72,8 +81,9 @@ public static class ListViewExtensions
 
     public static Task<bool> ScrollToAsync<TKey>(this IListViewport list, TKey key, CancellationToken cancellationToken = default)
     {
-        return list.State.Binding is IListRows<TKey> rows
-            ? rows.ScrollToAsync(key, cancellationToken) : Task.FromResult(false);
+        if (list.State.Binding is IListRows<TKey> rows) return rows.ScrollToAsync(key, cancellationToken);
+        return list.State.Binding is IListRows<object> serialized && key != null
+            ? serialized.ScrollToAsync(key, cancellationToken) : Task.FromResult(false);
     }
 
     public static void ScrollToTop(this IListViewport list)

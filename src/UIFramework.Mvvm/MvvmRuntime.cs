@@ -446,8 +446,6 @@ public sealed class MvvmNodeExtension : IUINodeExtension, INodePresentationExten
         var scope = new BindingScope(node, _runtime, _assets); MvvmExtensions.Scopes.Add(node, scope);
         scope.InitializePresentation();
         if (configuration != null) scope.Configure(configuration);
-        if (MvvmExtensions.Initializers.TryGetValue(node, out var initialize))
-        { MvvmExtensions.Initializers.Remove(node); initialize(node.Owner); }
     }
     void INodePresentationExtension.PresentationChanged(UINode node, bool dormant, bool subtree)
     {
@@ -473,7 +471,6 @@ public sealed class MvvmNodeExtension : IUINodeExtension, INodePresentationExten
 public static partial class MvvmExtensions
 {
     internal static readonly ConditionalWeakTable<UINode, BindingScope> Scopes = new();
-    internal static readonly ConditionalWeakTable<UINode, Action<IUINode>> Initializers = new();
     internal static BindingScope Scope(UINode node) => Scopes.TryGetValue(node, out var scope) ? scope : throw new InvalidOperationException("MVVM was not installed when this node was created.");
     public static MvvmRuntime GetMvvm(this UIContext ui) => MvvmModule.Contexts.GetValue(ui, _ => throw new InvalidOperationException("MVVM module must be installed before creating the context.")).Runtime;
     public static void ConfigureMvvm(this UIContext ui, MvvmRuntime? runtime = null,
@@ -493,5 +490,4 @@ public static partial class MvvmExtensions
     public static void ResumeBinding(this IUINode node, string propertyName) => Scope(node.Node).ResumeBinding(propertyName);
     public static IDisposable BindCommand(this IUINode node, string path, ICommandTarget target, object? parameter = null) => Scope(node.Node).Command(path, target, parameter);
     public static IDisposable BindCommand(this IUINode node, string path, ICommandTarget target, CommandBindingOptions options) => Scope(node.Node).Command(path, target, options);
-    public static IDisposable BindCollection(this IUINode node, string path, ICollectionTarget target, bool oneTime = false) => Scope(node.Node).Collection(path, target, oneTime);
 }

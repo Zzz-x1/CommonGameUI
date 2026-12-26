@@ -1,4 +1,5 @@
 using Button = UnityEngine.UI.Button;
+using ListView = UIFramework.Mvvm.Unity.ListView;
 using System;
 using System.IO;
 using System.Linq;
@@ -68,36 +69,78 @@ namespace NativeMvvm.Tests
             Check(window.rootVisualElement.Query<DropdownField>().ToList().Single(f => f.label == "目标属性").choices.Contains("Delay"), "custom target is absent from GUI");
             MvvmEditorWindow.Inspect(view, buy.GetComponent<Button>());
             Check(window.rootVisualElement.Query<TextField>().ToList().Single(f => f.label == "参数常量").value == "2", "command parameter GUI");
-            var items = new GameObject("Items", typeof(RectTransform)); items.transform.SetParent(root.transform, false);
-            var item = new GameObject("ItemTemplate", typeof(RectTransform), typeof(Text), typeof(MvvmBindings)); item.SetActive(false);
-            item.GetComponent<MvvmBindings>().Bindings.Add(new ViewBindingData { Target = item.GetComponent<Text>(), Source = "Player.Gold", Converter = "FormatNumber" });
+            var items = new GameObject("Items", typeof(RectTransform), typeof(ScrollRect), typeof(ListView));
+            items.transform.SetParent(root.transform, false);
+            ((RectTransform)items.transform).sizeDelta = new Vector2(320, 960);
+            var content = new GameObject("Content", typeof(RectTransform)).GetComponent<RectTransform>();
+            content.SetParent(items.transform, false);
+            var originalSize = content.sizeDelta;
+            var scroll = items.GetComponent<ScrollRect>();
+            scroll.content = content;
+            var list = items.GetComponent<ListView>();
+            list.CellSize = new Vector2(320, 32);
+
+            var item = new GameObject("ItemTemplate", typeof(RectTransform), typeof(Text), typeof(MvvmBindings), typeof(TargetPresentation));
+            item.SetActive(false);
+            var row = item.GetComponent<MvvmBindings>();
+            row.Bindings.Add(new ViewBindingData { Target = item.GetComponent<Text>(), Source = "Item.Gold", Converter = "FormatNumber" });
+            row.Bindings.Add(new ViewBindingData { Target = item.GetComponent<TargetPresentation>(), Member = "Delay", Source = "Player.Gold", Converter = "IntToFloat" });
+            list.RowPrefab = PrefabUtility.SaveAsPrefabAsset(item, "Assets/ConverterChecks/Row.prefab").GetComponent<RectTransform>();
             vm.Items.Add(vm);
-            view.Bindings.Add(new ViewBindingData { Kind = ViewBindingKind.Collection, Target = items.GetComponent<RectTransform>(), Source = "Player.Items", ItemPrefab = item, OneTimeCollection = true, ItemSources = new System.Collections.Generic.List<CollectionSourceMapping> { new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" } } });
+            view.Bindings.Add(new ViewBindingData { Kind = ViewBindingKind.Collection, Target = list, Source = "Player.Items" });
+            MvvmEditorWindow.Inspect(view, list);
+            var key = window.rootVisualElement.Query<TextField>().ToList().Single(f => f.label == "条目键");
+            Check(key.value == "Id", "default item key");
+            key.value = "ProductId";
+            Check(view.Bindings.Last().ItemKey == "ProductId", "configured item key");
             using (var preview = new BindingPreview(view))
-            { Check(presentation.Delay == 10, "custom target preview"); Check(items.transform.childCount == 1 && items.transform.GetChild(0).GetComponent<Text>().text == "10", "mapped item preview"); buy.GetComponent<Button>().onClick.Invoke(); Check(vm.Gold == 10, "preview executed parameter command"); }
-            Check(presentation.Delay == 7 && items.transform.childCount == 0, "custom target / item preview restore");
-            // Reopen a shop with 30 instances of the same authored row and record this editor run.
-            while (vm.Items.Count < 30) vm.Items.Add(vm);
+            {
+                Check(presentation.Delay == 10, "custom target preview");
+                Check(content.childCount == 1 && content.GetChild(0).GetComponent<Text>().text == "10", "list item preview");
+                buy.GetComponent<Button>().onClick.Invoke();
+                Check(vm.Gold == 10, "preview executed parameter command");
+            }
+            Check(presentation.Delay == 7 && content.childCount == 0 && content.sizeDelta == originalSize && scroll.horizontal,
+                "custom target / list preview restore");
+
+            // Reopen the list with distinct item identities and the same physical row template.
+            while (vm.Items.Count < 30)
+            {
+                var product = ScriptableObject.CreateInstance<ConverterVm>();
+                product.ProductId = vm.Items.Count;
+                product.Gold = 10 + product.ProductId;
+                vm.Items.Add(product);
+            }
             var clock = System.Diagnostics.Stopwatch.StartNew();
             using (var preview = new BindingPreview(view))
             {
                 clock.Stop();
-                Check(items.transform.childCount == 30, "30 preview rows created");
-                foreach (Transform product in items.transform)
-                    Check(product.GetComponent<Text>().text == "10", "each row resolves its own target");
+                Check(content.childCount == 30, "30 preview rows created");
+                for (int i = 0; i < vm.Items.Count; i++)
+                {
+                    Check(list.TryGetItemView(i, out var product), "row lookup by authored item key");
+                    var rect = ((UIFramework.Unity.UIElement)product.Element).Rect;
+                    Check(rect.GetComponent<Text>().text == (10 + i).ToString(), "each row resolves its own item");
+                    Check(rect.GetComponent<TargetPresentation>().Delay == 10, "each row inherits the parent source");
+                }
             }
-            Check(items.transform.childCount == 0, "30 preview rows released");
+            Check(content.childCount == 0 && !list.TryGetItemView(1, out _), "30 preview rows released");
             var invalid = view.Bindings.Single(b => b.Kind == ViewBindingKind.Command);
             invalid.ParameterConstant = "bad";
             try { using (new BindingPreview(view)) { } throw new InvalidOperationException("invalid preview command accepted"); }
             catch (FormatException) { }
-            Check(presentation.Delay == 7 && items.transform.childCount == 0, "invalid command preview did not restore the view");
+            Check(presentation.Delay == 7 && content.childCount == 0, "invalid command preview did not restore the view");
             invalid.ParameterConstant = "2";
             PrefabUtility.SaveAsPrefabAsset(root, "Assets/ConverterChecks/Extended.prefab");
             var extended = PrefabUtility.LoadPrefabContents("Assets/ConverterChecks/Extended.prefab");
-            Check(extended.GetComponent<MvvmBindings>().Bindings.Last().ItemSources.Single().ItemSource == "Player", "mapped sources Prefab reload");
+            var reloaded = extended.GetComponent<MvvmBindings>().Bindings.Last();
+            Check(reloaded.ItemKey == "ProductId" && reloaded.Target == extended.GetComponentInChildren<ListView>()
+                && ((ListView)reloaded.Target).RowPrefab == list.RowPrefab, "ListView reference, prefab and item key reload");
             Check(extended.GetComponent<MvvmBindings>().Bindings.Single(b => b.Kind == ViewBindingKind.Command).ParameterConstant == "2", "command constant Prefab reload");
-            PrefabUtility.UnloadPrefabContents(extended); vm.Items.Clear(); UnityEngine.Object.DestroyImmediate(item);
+            PrefabUtility.UnloadPrefabContents(extended);
+            foreach (var product in vm.Items.Skip(1)) UnityEngine.Object.DestroyImmediate(product);
+            vm.Items.Clear();
+            UnityEngine.Object.DestroyImmediate(item);
             AssetDatabase.DeleteAsset(catalogPath); window.Close(); UnityEngine.Object.DestroyImmediate(root);
             File.WriteAllText("converter-checks.txt", $"30 preview rows created/released, first open {clock.Elapsed.TotalMilliseconds:F2} ms. Passed: GUI constant configuration, preview, restoration, source asset, Prefab reload, target reference, Undo");
         }

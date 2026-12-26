@@ -46,7 +46,7 @@ namespace UIFramework.Mvvm.EditorUnity
             _sources.makeItem = () => new Label(); _sources.bindItem = (row, i) => ((Label)row).text = _sourceRows[i].name;
             _sources.selectionChanged += _ => SourceDetails();
             _bindings.makeItem = () => { var row = new VisualElement(); row.AddToClassList("row"); row.Add(new Label()); row.Add(new Label()); row.Add(new Label()); return row; };
-            _bindings.bindItem = (row, i) => { var b = _visible[i]; ((Label)row[0]).text = (b.Target ? b.Target.name : "选择控件") + " · " + b.Member; ((Label)row[1]).text = b.Source; ((Label)row[2]).text = b.Kind == ViewBindingKind.Property ? b.Mode.ToString() : b.Kind.ToString(); };
+            _bindings.bindItem = (row, i) => { var b = _visible[i]; ((Label)row[0]).text = (b.Target ? b.Target.name : "选择控件") + " · " + (b.Kind == ViewBindingKind.Property ? b.Member : b.Kind.ToString()); ((Label)row[1]).text = b.Source; ((Label)row[2]).text = b.Kind == ViewBindingKind.Property ? b.Mode.ToString() : b.Kind.ToString(); };
             _bindings.selectionChanged += _ => BindingDetails();
             _bindings.itemIndexChanged += (a, b) => { if (_search.value.Length != 0) throw new InvalidOperationException("Clear search before reordering bindings."); Reorder("Bindings", a, b); };
             _search.RegisterValueChangedCallback(_ => Refresh());
@@ -82,12 +82,14 @@ namespace UIFramework.Mvvm.EditorUnity
                 row.FindPropertyRelative("Enabled").boolValue = true;
                 row.FindPropertyRelative("Target").objectReferenceValue = target;
                 row.FindPropertyRelative("Source").stringValue = source; row.FindPropertyRelative("Member").stringValue = "text";
-                row.FindPropertyRelative("Mode").intValue = (int)BindingMode.OneWay; row.FindPropertyRelative("Kind").intValue = 0;
+                row.FindPropertyRelative("Mode").intValue = (int)BindingMode.OneWay;
+                row.FindPropertyRelative("Kind").intValue = (int)(target is EngineMvvm.ListView
+                    ? ViewBindingKind.Collection : ViewBindingKind.Property);
                 row.FindPropertyRelative("UpdateTiming").intValue = (int)BindingUpdateTiming.EndOfFrame;
                 row.FindPropertyRelative("Converter").stringValue = ""; row.FindPropertyRelative("ConvertBack").stringValue = "";
                 row.FindPropertyRelative("ConverterInput").intValue = 0; row.FindPropertyRelative("ConverterConstant").stringValue = "";
                 row.FindPropertyRelative("HasNullValue").boolValue = false; row.FindPropertyRelative("NullValue").stringValue = "";
-                row.FindPropertyRelative("ItemPrefab").objectReferenceValue = null; row.FindPropertyRelative("OneTimeCollection").boolValue = false;
+                row.FindPropertyRelative("ItemKey").stringValue = "Id";
             });
         }
         private void Refresh()
@@ -100,7 +102,8 @@ namespace UIFramework.Mvvm.EditorUnity
             var missing = _view ? _view.Sources.Select(s => s.Name)
                 .Where(name => name == "Item" || !_sourceRows.Any(asset => asset.name == name)).ToArray() : Array.Empty<string>();
             rootVisualElement.Q<Button>("preview").SetEnabled(_view && missing.Length == 0);
-            if (missing.Length != 0) _status.text = "缺少预览来源：" + string.Join(", ", missing);
+            if (missing.Contains("Item")) _status.text = "请从包含 ListView 的界面预览行绑定。";
+            else if (missing.Length != 0) _status.text = "缺少预览来源：" + string.Join(", ", missing);
         }
         private void SourceDetails()
         {
@@ -118,13 +121,21 @@ namespace UIFramework.Mvvm.EditorUnity
         private void BindingDetails()
         {
             _details.Clear(); if (!_view || _bindings.selectedIndex < 0) return; var b = _visible[_bindings.selectedIndex];
-            var assets = _sourceRows; var picker = new DropdownField("Provider 来源", assets.Select(asset => asset.name).ToList(), -1);
+            var names = _sourceRows.Select(asset => asset.name).ToList();
+            if (!names.Contains("Item")) names.Add("Item");
+            var picker = new DropdownField("来源", names, -1);
             picker.SetValueWithoutNotify(b.Source.Split('.')[0]);
             picker.RegisterValueChangedCallback(e => { Binding(b, "Source", property => property.stringValue = e.newValue + "." + string.Join(".", b.Source.Split('.').Skip(1))); Refresh(); BindingDetails(); });
             _details.Add(picker);
-            Object("目标控件", typeof(Component), b.Target, true, v => { Binding(b, "Target", property => property.objectReferenceValue = v); Binding(b, "Member", property => property.stringValue = TargetMembers((Component)v).FirstOrDefault() ?? ""); BindingDetails(); });
-            var members = TargetMembers(b.Target); var member = new DropdownField("目标属性", members, -1); member.SetValueWithoutNotify(b.Member);
-            member.RegisterValueChangedCallback(e => { Binding(b, "Member", property => property.stringValue = e.newValue); BindingDetails(); }); _details.Add(member);
+            Object("目标控件", b.Kind == ViewBindingKind.Collection ? typeof(EngineMvvm.ListView) : typeof(Component), b.Target, true, v => { Binding(b, "Target", property => property.objectReferenceValue = v); Binding(b, "Member", property => property.stringValue = TargetMembers((Component)v).FirstOrDefault() ?? ""); BindingDetails(); });
+            var members = TargetMembers(b.Target);
+            if (b.Kind == ViewBindingKind.Property)
+            {
+                var member = new DropdownField("目标属性", members, -1);
+                member.SetValueWithoutNotify(b.Member);
+                member.RegisterValueChangedCallback(e => { Binding(b, "Member", property => property.stringValue = e.newValue); BindingDetails(); });
+                _details.Add(member);
+            }
             if (b.Kind != ViewBindingKind.Property || b.ConverterInput == ConverterInput.ViewModel)
                 Text("来源路径", b.Source, v => Binding(b, "Source", property => property.stringValue = v));
             Choice("绑定类型", b.Kind, v => { Binding(b, "Kind", property => property.intValue = (int)v); BindingDetails(); });
@@ -139,19 +150,22 @@ namespace UIFramework.Mvvm.EditorUnity
                     _details.Add(new HelpBox("此命令没有业务参数，请清除旧参数配置。", HelpBoxMessageType.Error));
                     _details.Add(new UnityEngine.UIElements.Button(() => { Binding(b, "ParameterMode", p => p.intValue = (int)CommandParameterMode.None); BindingDetails(); }) { text = "清除参数配置" });
                 }
-                if (parameter != null)
+                if (parameter != null || vmType == null)
                 {
-                    _details.Add(new Label("命令参数：" + parameter.ParameterType.Name));
+                    if (parameter != null) _details.Add(new Label("命令参数：" + parameter.ParameterType.Name));
                     Choice("参数方式", b.ParameterMode, v => { Binding(b, "ParameterMode", p => p.intValue = (int)v); BindingDetails(); });
                     if (b.ParameterMode == CommandParameterMode.Constant) { Toggle("传入 null", b.ParameterIsNull, v => { Binding(b, "ParameterIsNull", p => p.boolValue = v); BindingDetails(); }); if (!b.ParameterIsNull) Text("参数常量", b.ParameterConstant, v => Binding(b, "ParameterConstant", p => p.stringValue = v)); }
                     if (b.ParameterMode == CommandParameterMode.SourcePath) Text("参数来源", b.ParameterPath, v => Binding(b, "ParameterPath", p => p.stringValue = v));
-                    try
+                    if (parameter != null && !(b.ParameterMode == CommandParameterMode.SourcePath && b.ParameterPath.StartsWith("Item.", StringComparison.Ordinal)))
                     {
-                        if (b.ParameterMode == CommandParameterMode.Constant) CommandParameters.Validate(parameter.ParameterType, b.ParameterIsNull ? null : CommandParameters.ParseConstant(b.ParameterConstant, parameter.ParameterType));
-                        else if (b.ParameterMode == CommandParameterMode.None) throw new ArgumentException("命令需要业务参数");
-                        else { var path = b.ParameterPath.Split('.'); var pt = SourceType(path[0]) ?? throw new InvalidOperationException("缺少参数来源类型"); foreach (var part in path.Skip(1)) pt = pt.GetProperty(part)?.PropertyType ?? throw new MissingMemberException(pt.FullName, part); if (!parameter.ParameterType.IsAssignableFrom(pt)) throw new InvalidCastException("参数来源类型不匹配"); }
+                        try
+                        {
+                            if (b.ParameterMode == CommandParameterMode.Constant) CommandParameters.Validate(parameter.ParameterType, b.ParameterIsNull ? null : CommandParameters.ParseConstant(b.ParameterConstant, parameter.ParameterType));
+                            else if (b.ParameterMode == CommandParameterMode.None) throw new ArgumentException("命令需要业务参数");
+                            else { var path = b.ParameterPath.Split('.'); var pt = SourceType(path[0]) ?? throw new InvalidOperationException("缺少参数来源类型"); foreach (var part in path.Skip(1)) pt = pt.GetProperty(part)?.PropertyType ?? throw new MissingMemberException(pt.FullName, part); if (!parameter.ParameterType.IsAssignableFrom(pt)) throw new InvalidCastException("参数来源类型不匹配"); }
+                        }
+                        catch (Exception error) { _details.Add(new HelpBox(error.Message, HelpBoxMessageType.Error)); }
                     }
-                    catch (Exception error) { _details.Add(new HelpBox(error.Message, HelpBoxMessageType.Error)); }
                 }
             }
             if (b.Kind == ViewBindingKind.Property)
@@ -182,12 +196,13 @@ namespace UIFramework.Mvvm.EditorUnity
             }
             if (b.Kind == ViewBindingKind.Collection)
             {
-                Object("条目 Prefab", typeof(GameObject), b.ItemPrefab, false, v => Binding(b, "ItemPrefab", property => property.objectReferenceValue = v));
-                Object("条目工厂", typeof(Component), b.ItemFactory, true, v => Binding(b, "ItemFactory", property => property.objectReferenceValue = v));
-                if (b.ItemFactory && !(b.ItemFactory is ICollectionItemFactory)) _details.Add(new HelpBox("工厂组件必须实现 ICollectionItemFactory", HelpBoxMessageType.Error));
-                var serialized = new SerializedObject(_view); var row = serialized.FindProperty("Bindings").GetArrayElementAtIndex(_view.Bindings.IndexOf(b));
-                var sources = new PropertyField(row.FindPropertyRelative("ItemSources"), "父来源 → 条目来源"); sources.Bind(serialized); _details.Add(sources);
-                Toggle("一次性展示", b.OneTimeCollection, v => Binding(b, "OneTimeCollection", property => property.boolValue = v));
+                Text("条目键", b.ItemKey, v => Binding(b, "ItemKey", property => property.stringValue = v));
+                if (!(b.Target is EngineMvvm.ListView list))
+                    _details.Add(new HelpBox("目标控件须为 ListView。", HelpBoxMessageType.Error));
+                else if (!list.RowPrefab)
+                    _details.Add(new HelpBox("请在 ListView 上设置 RowPrefab。", HelpBoxMessageType.Warning));
+                else
+                    _details.Add(new HelpBox("行绑定使用 Item.成员，父来源沿用原名。", HelpBoxMessageType.Info));
             }
             Toggle("启用", b.Enabled, v => Binding(b, "Enabled", property => property.boolValue = v));
             _details.Add(new HelpBox("来源格式：数据源.成员，支持嵌套路径。双向绑定初始以 VM 为准。", HelpBoxMessageType.Info));
@@ -199,7 +214,12 @@ namespace UIFramework.Mvvm.EditorUnity
             foreach (var part in parts.Skip(1)) sourceType = sourceType?.GetProperty(part)?.PropertyType;
             if (binding.Target && binding.Kind == ViewBindingKind.Property && TargetMembers(binding.Target).Contains(binding.Member)) { targetType = BindingTargetRegistry.Find(binding.Target.GetType(), binding.Member).ValueType; }
             var input = reverse ? targetType : sourceType; var output = reverse ? sourceType : targetType;
-            var choices = new List<string> { "" }; choices.AddRange(Converters.Discover().Where(c => (input != null || (!reverse && binding.ConverterInput == ConverterInput.Constant)) && output != null && (!reverse && binding.ConverterInput == ConverterInput.Constant ? Converters.SupportsConstant(c.Input) : c.Input.IsAssignableFrom(input)) && output.IsAssignableFrom(c.Output)).Select(c => c.Name));
+            // A row can be authored separately from its list. Filter by the known side of a conversion.
+            bool constant = !reverse && binding.ConverterInput == ConverterInput.Constant;
+            var choices = new List<string> { "" };
+            choices.AddRange(Converters.Discover().Where(c =>
+                (constant ? Converters.SupportsConstant(c.Input) : input == null || c.Input.IsAssignableFrom(input))
+                && (output == null || output.IsAssignableFrom(c.Output))).Select(c => c.Name));
             var field = new DropdownField(label, choices, -1); field.SetValueWithoutNotify(current); field.RegisterValueChangedCallback(e => { set(e.newValue); BindingDetails(); }); _details.Add(field);
         }
         private Type SourceType(string name) => _sourceRows.SingleOrDefault(asset => asset.name == name)?.GetType();
@@ -235,7 +255,11 @@ namespace UIFramework.Mvvm.EditorUnity
         private static void Install()
         {
             var control = Selection.activeObject as Component;
-            if (!control && Selection.activeGameObject) control = Selection.activeGameObject.GetComponent<UnityEngine.UI.Selectable>() ?? (Component)Selection.activeGameObject.GetComponent<UnityEngine.UI.Graphic>();
+            if (!control && Selection.activeGameObject)
+            {
+                control = Selection.activeGameObject.GetComponent<EngineMvvm.ListView>();
+                if (!control) control = Selection.activeGameObject.GetComponent<UnityEngine.UI.Selectable>() ?? (Component)Selection.activeGameObject.GetComponent<UnityEngine.UI.Graphic>();
+            }
             if (!control) return;
             var view = control.GetComponentInParent<MvvmBindings>();
             var node = control.GetComponentInParent<global::UIFramework.Unity.UINode>();

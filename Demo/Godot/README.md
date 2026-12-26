@@ -54,7 +54,7 @@ Godot 4.7.2 .NET / .NET 10 的纯 UI 客户端，包含本地业务与存档。
 
 设置／确认等模态窗口与新遮罩同时入场；关闭最后一层时窗口与遮罩同时退出，两者结束后才恢复输入。嵌套窗口复用的 Shared 遮罩不重复播放。
 
-背包的「装备」和「材料」使用原生 `ScrollContainer` 上的 `ListView`。在 `Scenes/Client/Inventory.tscn` 里选择 `Pages/装备`，可调整行场景 `RowTemplate`、格子尺寸、间距、内边距和列数。打开 `Horizontal` 后，`Lanes` 表示行数。缓冲量 `Buffer` 按视口两侧各自多准备的行或列计算，`Budget` 限制每帧新建的格子数。
+背包的「装备」「材料」与商店的「装备」「材料」「礼包」均使用原生 `ScrollContainer` 上的 `ListView`。在 `Scenes/Client/Inventory.tscn` 里选择 `Pages/装备`，可调整行场景 `RowTemplate`、格子尺寸、间距、内边距和列数。打开 `Horizontal` 后，`Lanes` 表示行数。缓冲量 `Buffer` 按视口两侧各自多准备的行或列计算，`Budget` 限制每帧新建的格子数。
 
 打开装备详情并收藏，返回背包后选择「仅收藏」。再次进入详情取消收藏，返回后这张卡片会移出列表。清除筛选，再滚动或更换排序。点击移动过的卡片，详情应对应卡片当前的物品。
 
@@ -94,7 +94,7 @@ SelfTest 使用隔离档案，VerifySave 在独立进程检查重启状态。Cap
 
 创建 UIContext 即自动启用 MVVM，关闭 Context 时自动清理；Demo 不创建或释放 Runtime。
 
-大厅金币使用 Shared Asset 克隆；设置和装备详情使用节点独立实例；背包使用 ObservableCollection 与条目场景，筛选／排序由项目 VM 维护。购买确认由单个命令提交业务、等待关闭自身确认窗口，再展示奖励；VM 在命令完成后释放。背包用 `InventoryCard.tscn` 和 `Bind.Items` 声明绑定。编辑器底部 View Bindings 仍可编辑序列化示例 `InventoryRow.tscn`，原始玩家模板位于 Assets/Mvvm。
+大厅金币使用 Shared Asset 克隆；设置和装备详情使用节点独立实例；背包使用 ObservableCollection 与条目场景，筛选／排序由项目 VM 维护。购买确认由单个命令提交业务、等待关闭自身确认窗口，再展示奖励；VM 在命令完成后释放。背包和商店共用 `InventoryCard.tscn`，用 `Binder.Items` 绑定各页的数据。编辑器底部 View Bindings 仍可编辑序列化示例 `InventoryRow.tscn`，原始玩家模板位于 Assets/Mvvm。
 
 在设置窗口拖动音量滑杆时，`this.GetBinder().TwoWay(volumeSlider, vm.AsSource().Volume)` 将输入写回 `Settings.Volume`。若改用 View Bindings，先移除代码绑定，再选择滑杆的 `Value` 和 `TwoWay`。代码补全依照控件的声明类型显示成员，例如 `HSlider` 可选 `Value`，`Label` 可选 `Text`，按钮命令使用 `button.Bindable().Click`。
 
@@ -102,7 +102,7 @@ SelfTest 使用隔离档案，VerifySave 在独立进程检查重启状态。Cap
 
 角色培养：进入角色详情并点击培养，先保存等级和属性，再暂停 Hero.Power 绑定播放战力／攻击数值增长，动画完成后显式 ResumeBinding 同步最新值。简化演出使用较短计数动画。
 
-商店条目由异步资源工厂创建，借用共享金币与商店来源，点击时读取商品 ID 作为命令参数。金币不足时卡片变暗，仍可进入详情查看。列表移动／删除保持或释放对应实例。
+商店为每个商品指定打开购买详情的动作。卡片复用时，标题、图标和点击动作随当前商品切换。卡片颜色同时绑定商品 ID 和玩家金币。余额不足时卡片变暗，仍可点击查看详情。入场动画对整个 Pages 区域淡入，滚动复用不依赖固定的卡片节点名。
 
 打开商店并选择商品，在数量框调整数量。`this.GetBinder().TwoWay` 监听数量框的浮点事件，提交时转为整数，写入当前订单的 `Quantity`。报价默认使用 `EndOfFrame`，同一帧的数量和余额变化只计算一次。数量框默认立即回显，确认按钮显式使用 `Immediate`，金币不足时立刻禁用确认。余额足够时点击「确认订单」，下一层使用刚刚提交的数量。
 

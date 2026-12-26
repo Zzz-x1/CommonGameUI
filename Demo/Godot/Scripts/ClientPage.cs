@@ -1,7 +1,5 @@
 using Transitions = global::UIFramework.Transitions;
 using UINode = global::UIFramework.UINode;
-using EngineMvvm = global::UIFramework.Mvvm.Godot;
-using EngineUI = global::UIFramework.Godot;
 using Godot;
 using UIFramework;
 using UIFramework.Godot;
@@ -19,7 +17,6 @@ public abstract partial class ClientPage : ClientView
     private bool _favorites;
     private int _sort;
     private ClientInventoryVm? _inventoryVm;
-    private ClientShopVm? _shopVm;
     private (string Tab, ClientInventoryItemVm Item, int Index, long Version, float Offset, Rect2 Bounds)? _partnerOrigin;
 
     protected override async Task OnInitializeAsync(CancellationToken token)
@@ -48,16 +45,15 @@ public abstract partial class ClientPage : ClientView
         }
         if (Module == "Shop")
         {
-            _shopVm = this.CreateViewModel<ClientShopVm>("Shop"); _shopVm.Open = id => App.ModalAsync(new ModalArgs("Shop", id, Text: Tabs.CurrentName == "礼包" ? "礼包包含当前装备 × 1，以及经验手记 × 3。" : ""));
-            this.SetViewModel("Player", App.PlayerVm);
-            foreach (var name in new[] { "装备", "材料", "礼包" })
-            {
-                var mount = Get<Control>("Pages/" + name); foreach (var child in mount.GetChildren()) child.Free();
-                var target = new EngineMvvm.CollectionTarget(this, mount, null, factory: new ShopItemFactory(), sources: new[] {
-                    new CollectionSourceMapping { ParentSource = "Shop", ItemSource = "Shop" }, new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" } });
-                target.Changed += () => ArrangeShop(mount);
-                this.BindCollection("Shop." + (name == "装备" ? "Equipment" : name == "材料" ? "Materials" : "Bundles"), target);
-            }
+            var shop = this.CreateViewModel<ClientShopVm>("Shop");
+            AddProducts("装备", shop.Equipment);
+            AddProducts("材料", shop.Materials);
+            AddProducts("礼包", shop.Bundles);
+            var sources = shop.AsSource();
+            var bind = this.GetBinder();
+            bind.Items(Get<ListView>("Pages/装备"), sources.Equipment, static item => item.Id, SetupProduct);
+            bind.Items(Get<ListView>("Pages/材料"), sources.Materials, static item => item.Id, SetupProduct);
+            bind.Items(Get<ListView>("Pages/礼包"), sources.Bundles, static item => item.Id, SetupProduct);
         }
         if (Module is "Inventory" or "Friends")
         {
@@ -119,14 +115,7 @@ public abstract partial class ClientPage : ClientView
             UpdateInventory("装备", _inventoryVm!.Equipment); UpdateInventory("材料", _inventoryVm.Materials); return;
         }
         if (Module == "Shop")
-        {
-            foreach (var name in new[] { "装备", "材料", "礼包" })
-            {
-                var items = name == "装备" ? _shopVm!.Equipment : name == "材料" ? _shopVm!.Materials : _shopVm!.Bundles;
-                if (items.Count == 0) foreach (var id in Entries(name)) { var (title, info, icon) = Describe(name, id); items.Add(new ClientInventoryItemVm { Id = id, Title = title, Info = info, Icon = icon }); }
-            }
             return;
-        }
         foreach (var page in Get<Control>("Pages").GetChildren().Cast<Control>())
         {
             var name = page.Name.ToString();
@@ -152,16 +141,28 @@ public abstract partial class ClientPage : ClientView
             Get<Button>("ClaimAll").Disabled = !Enumerable.Range(0, 8).Any(i => !Data.DeletedMail.Contains(i) && !Data.Claimed.Contains($"m{i}"));
     }
 
-    private static void ArrangeShop(Control mount)
+    private void AddProducts(string tab, ICollection<ClientInventoryItemVm> items)
     {
-        var rows = mount.GetChildren().OfType<Control>().ToArray();
-        for (int i = 0; i < rows.Length; i++) { var row = rows[i]; row.Name = "C" + i; row.AnchorLeft = .006f + .25f * (i % 4); row.AnchorRight = row.AnchorLeft + .238f; row.AnchorTop = .012f + i / 4 / 3f; row.AnchorBottom = row.AnchorTop + .3093333f; row.OffsetLeft = row.OffsetRight = row.OffsetTop = row.OffsetBottom = 0; }
+        var offer = tab == "礼包" ? "礼包包含当前装备 × 1，以及经验手记 × 3。" : "";
+        foreach (var id in Entries(tab))
+        {
+            var (title, info, icon) = Describe(tab, id);
+            items.Add(new ClientInventoryItemVm
+            {
+                Id = id, Title = title, Info = info, Icon = icon,
+                Open = () => App.ModalAsync(new ModalArgs("Shop", id, Text: offer))
+            });
+        }
     }
-    private sealed class ShopItemFactory : ICollectionItemFactory
+
+    private void SetupProduct(IUINode row, BindingSource<ClientInventoryItemVm> source)
     {
-        public Task<IUINode> CreateAsync(global::UIFramework.Mvvm.CollectionItemContext context, CancellationToken cancellationToken) =>
-            context.LoadAsync("res://Scenes/Client/ShopRow.tscn", node => node.Bind("Player.Gold", ((EngineUI.UIElement)node.Element!).Control.Bindable().SelfModulate, new BindingOptions { Convert = value => (int)value! >= Catalog.Items[((ClientInventoryItemVm)context.Item).Id].Price ? Colors.White : new Color(.7f, .7f, .7f) }), cancellationToken);
+        SetupCard(row, source);
+        row.GetBinder().Apply(row.GetRoot(), source.AsSource().Id, App.PlayerVm.AsSource().Gold,
+            static (card, id, gold) => card.SelfModulate = gold >= Catalog.Items[id].Price
+                ? Colors.White : new Color(.7f, .7f, .7f));
     }
+
     private void UpdateInventory(string tab, System.Collections.ObjectModel.ObservableCollection<ClientInventoryItemVm> items)
     {
         void RefreshRow(ClientInventoryItemVm row, int id)
@@ -299,12 +300,6 @@ public abstract partial class ClientPage : ClientView
         if (Module == "Characters")
         {
             await App.RunAsync(() => App.Shell.Pages.PushAsync<HeroDetailsView>(id));
-            return;
-        }
-
-        if (Module == "Shop")
-        {
-            await App.ModalAsync(new ModalArgs("Shop", id, Text: Tabs.CurrentName == "礼包" ? "礼包包含当前装备 × 1，以及经验手记 × 3。" : ""));
             return;
         }
 

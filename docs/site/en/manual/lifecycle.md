@@ -86,7 +86,7 @@ var godotLifetime = gameUI.BindLifetime(sceneRoot);
 - Initialize runs once; enter/exit may repeat. Hide retains; disposal ends the subtree.
 - Native scripts expose UIName / IsUIVisible to avoid engine name collisions. IsActive describes stable activity. [IsInteractive](input-and-focus.md) indicates whether the node’s own controls can accept a new action.
 - Synchronous notifications are read-only toward the framework. Lifecycle cannot dispose its node/ancestors.
-- Register AddLifecycle before attach, or during initialization before handlers start (a collection item factory's configure callback runs in that window). Idle removal stops notifications; initialized behavior still needs disposal.
+- Register AddLifecycle before attach, or during initialization before handlers start. Idle removal stops notifications; initialized behavior still needs disposal.
 
 When a window adds rows, an ordinary attachment checks only the new subtree. Visibility and activation changes are committed before callbacks run. Exit notifications reach children first, and entry notifications reach parents first.
 

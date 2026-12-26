@@ -97,7 +97,7 @@ Captures the current Panel/Stack/Modal opening and waits for closure including c
 
 Ordinary nodes start hidden. To show one on attachment, pass `initiallyVisible: true` to `AttachAsync`. Framework input bindings check activity, input locks and modal ownership. Check the owning View yourself in native handlers. See [IsInteractive](../manual/input-and-focus.md).
 
-Context is unavailable before attach. Framework controls state properties; null Transition inherits. AddLifecycle registers before attach or during initialization before handlers start; a collection item factory's configure callback is the latter. Registering after handlers start fails. RemoveLifecycle can unsubscribe while idle and Ready, but initialized behaviors still receive disposal. Attach does not reparent.
+Context is unavailable before attach. Framework controls state properties; null Transition inherits. AddLifecycle registers before attach or during initialization before handlers start. Registering after handlers start fails. RemoveLifecycle can unsubscribe while idle and Ready, but initialized behaviors still receive disposal. Attach does not reparent.
 
 ```csharp
 Guid Id { get; }
@@ -309,7 +309,7 @@ Task DisposeAsync(IUINode node)
 
 ### Optional node modules
 
-Modules prepare sources synchronously. After business initialization, binding preparation is awaited before setting the node to Ready. Asynchronous module work, such as initial collection creation, can delay display through this phase.
+Modules prepare sources synchronously. After business initialization, binding preparation is awaited before setting the node to Ready. Asynchronous module work, such as preparing the first visible rows, can delay display through this phase.
 
 ```csharp
 void UIContext.AddNodeExtension(IUINodeExtension extension)

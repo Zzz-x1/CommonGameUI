@@ -12,7 +12,7 @@ public class ClientInventoryVm
 [ViewModel]
 public class ClientInventoryItemVm
 {
-    public int Id { get; set; }
+    [FieldNotify] public int Id { get; set; }
     [FieldNotify] public string Title { get; set; } = "";
     [FieldNotify] public string Info { get; set; } = "";
     [FieldNotify] public Texture2D Icon { get; set; } = null!;

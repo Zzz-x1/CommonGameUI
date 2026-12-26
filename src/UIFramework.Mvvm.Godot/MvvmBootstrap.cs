@@ -11,7 +11,7 @@ internal static class MvvmBootstrap
     internal static void Initialize()
     {
         MvvmModule.RegisterAdapter(typeof(EngineUI.UIHost), new ViewModelAssets(),
-            node => node.Element is EngineUI.UIElement display ? display.Control.GetChildren().OfType<MvvmBindings>().SingleOrDefault() : null,
+            node => !(node is ListView.Row) && node.Element is EngineUI.UIElement display ? display.Control.GetChildren().OfType<MvvmBindings>().SingleOrDefault() : null,
             runtime => MvvmObserver.Attach((SceneTree)Engine.GetMainLoop(), runtime));
     }
 #pragma warning restore CA2255

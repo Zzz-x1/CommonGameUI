@@ -1,5 +1,3 @@
-using System.Collections;
-using System.Collections.Specialized;
 using System.Runtime.ExceptionServices;
 
 namespace UIFramework.Mvvm;
@@ -73,7 +71,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
                         break;
                     case ViewBindingKind.Collection:
                         captureCollection?.Invoke(native);
-                        Collection(rule.Source, slots.CreateCollectionTarget(Node, slot, preview), rule.OneTimeCollection);
+                        BindList(rule, native, preview);
                         break;
                     default: throw new ArgumentOutOfRangeException(nameof(rule.Kind));
                 }
@@ -213,7 +211,6 @@ internal sealed partial class BindingScope : IAsyncDisposable
     }
     public IDisposable Command(string path, ICommandTarget target, object? parameter) => Own(new CommandBinding(this, path, target, parameter));
     public IDisposable Command(string path, ICommandTarget target, CommandBindingOptions options) => Own(new CommandBinding(this, path, target, options));
-    public IDisposable Collection(string path, ICollectionTarget target, bool oneTime) => Own(new CollectionBinding(this, path, target, oneTime));
     private T Own<T>(T binding) where T : IDisposable
     {
         if (Node is PageView page) page.OpeningBindings = this;
@@ -285,6 +282,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
     internal sealed class Path : IDisposable
     {
         private readonly BindingScope _scope;
+        private readonly BindingScope _source;
         private readonly string[] _parts;
         private readonly List<(IMvvmObject Model, int Edge, int Guard)> _subscriptions = new();
         private readonly bool _observe;
@@ -298,12 +296,16 @@ internal sealed partial class BindingScope : IAsyncDisposable
             _parts = scope._runtime.Plans.Path(path);
             _observe = observe;
             _command = command;
-            if (observe) scope.SourceChanged += OnSourceChanged;
+            _source = scope;
+            if (_parts[0] != "Item")
+                while (_source.ListRow is { IsSerialized: true } row && !_source._sources.ContainsKey(_parts[0]))
+                    _source = row.ParentScope;
+            if (observe) _source.SourceChanged += OnSourceChanged;
         }
 
         internal (IMvvmObject? Owner, string Member) Resolve(bool reconnect = false)
         {
-            object? value = _scope.Get(_parts[0]);
+            object? value = _source.Get(_parts[0]);
             for (int i = 1; i < _parts.Length && value != null && !_disposed; i++)
             {
                 var model = (IMvvmObject)value;
@@ -381,7 +383,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
         public void Dispose()
         {
             _disposed = true;
-            _scope.SourceChanged -= OnSourceChanged;
+            _source.SourceChanged -= OnSourceChanged;
             UnsubscribeFrom(1);
         }
     }
@@ -394,6 +396,7 @@ internal sealed partial class BindingScope : IAsyncDisposable
         private Type? _validatedOwner;
         private bool _initialized;
         protected override bool RefreshOnWake => !_initialized ||
+            Scope.ListRow is { IsSerialized: true, Assigning: true } && _options.Mode == BindingMode.OneTime ||
             _options.Mode is BindingMode.OneWay or BindingMode.TwoWay && !_options.HasConstantValue;
         private bool _input;
         private Action? _listener;
@@ -658,68 +661,5 @@ internal sealed partial class BindingScope : IAsyncDisposable
             try { _target?.Dispose(); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
             if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
         }
-    }
-    private sealed class CollectionBinding : IDisposable, ILifetimeBinding
-    {
-        private readonly BindingScope _scope; private readonly Path _path; private readonly ICollectionTarget _target; private readonly bool _oneTime;
-        private IEnumerable? _items;
-        private bool _disposed;
-        internal CollectionBinding(BindingScope scope, string path, ICollectionTarget target, bool oneTime)
-        { _scope = scope; _target = target; _oneTime = oneTime; try { _path = new Path(scope, path, !oneTime); _path.Changed += Reload; Reload(); } catch (Exception error) { try { Dispose(); } catch (Exception cleanup) { Exception? first = error; MvvmRuntime.Failure(ref first, cleanup); } throw; } }
-        private void Reload()
-        {
-            if (_disposed || _scope.Hidden) { _dirty = true; return; }
-            var items = _path.Read(true) as IEnumerable ?? throw new InvalidOperationException("Collection source is null or not enumerable.");
-            if (ReferenceEquals(items, _items)) return;
-            if (!_oneTime && items is not INotifyCollectionChanged) throw new InvalidOperationException("Dynamic collections require INotifyCollectionChanged.");
-            if (!_oneTime && _items is INotifyCollectionChanged old) old.CollectionChanged -= Changed;
-            _items = items;
-            Rebuild(items);
-            if (!_oneTime) ((INotifyCollectionChanged)items).CollectionChanged += Changed;
-        }
-        private void Rebuild(IEnumerable items)
-        {
-            _target.Clear();
-            foreach (var item in items) _target.Insert(int.MaxValue, item);
-        }
-        private void Changed(object? sender, NotifyCollectionChangedEventArgs e)
-        {
-            if (_disposed || !ReferenceEquals(sender, _items)) return;
-            if (_scope.Hidden) { _dirty = true; return; }
-            switch (e.Action)
-            {
-                case NotifyCollectionChangedAction.Add: for (int i = 0; i < e.NewItems!.Count; i++) _target.Insert(e.NewStartingIndex + i, e.NewItems[i]!); break;
-                case NotifyCollectionChangedAction.Remove: for (int i = 0; i < e.OldItems!.Count; i++) _target.Remove(e.OldStartingIndex); break;
-                case NotifyCollectionChangedAction.Move:
-                    for (int i = 0; i < e.OldItems!.Count; i++)
-                        _target.Move(e.OldStartingIndex < e.NewStartingIndex ? e.OldStartingIndex : e.OldStartingIndex + i,
-                            e.OldStartingIndex < e.NewStartingIndex ? e.NewStartingIndex + e.OldItems.Count - 1 : e.NewStartingIndex + i);
-                    break;
-                case NotifyCollectionChangedAction.Replace: for (int i = 0; i < e.OldItems!.Count; i++) _target.Remove(e.OldStartingIndex); for (int i = 0; i < e.NewItems!.Count; i++) _target.Insert(e.NewStartingIndex + i, e.NewItems[i]!); break;
-                case NotifyCollectionChangedAction.Reset: Rebuild(_items!); break;
-            }
-        }
-        private bool _dirty;
-        public void Sleep()
-        {
-            if (_disposed || _oneTime) return;
-            _path.UnsubscribeFrom(1);
-            if (_items is INotifyCollectionChanged old) old.CollectionChanged -= Changed;
-            _items = null;
-            _dirty = true;
-        }
-        public void Wake()
-        {
-            Show();
-        }
-        public void Show()
-        {
-            if (_disposed || !_dirty || _scope.Hidden) return;
-            _dirty = false;
-            var previous = _items;
-            Reload();
-            if (_items != null && ReferenceEquals(previous, _items)) Rebuild(_items);
-        }
-        public void Dispose() { if (_disposed) return; _disposed = true; if (_path != null) { _path.Changed -= Reload; _path.Dispose(); } if (!_oneTime && _items is INotifyCollectionChanged collection) collection.CollectionChanged -= Changed; _items = null; if (_target is IAsyncDisposable asyncTarget) _scope.Observe(asyncTarget.DisposeAsync().AsTask()); else _target.Dispose(); }
     }
 }

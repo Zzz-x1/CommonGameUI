@@ -73,8 +73,12 @@ public partial class MvvmEditorPlugin : EditorPlugin
         while (_view == null && current != null) { _view = current.GetChildren().OfType<MvvmBindings>().SingleOrDefault(); current = current.GetParent() as Control; }
         if (_view == null) throw new InvalidOperationException("先在界面根节点添加 MvvmBindings。");
         var view = _view;
-        var binding = new ViewBindingResource { Member = member.Length == 0 ? DefaultMember(control) : member };
-        Change("Add View Binding", () => view.AddBinding(control, binding), () => { var index = view.Bindings.IndexOf(binding); view.ItemFactories.RemoveAt(index); view.Targets.RemoveAt(index); view.Bindings.RemoveAt(index); });
+        var binding = new ViewBindingResource
+        {
+            Kind = control is ListView && member.Length == 0 ? ViewBindingKind.Collection : ViewBindingKind.Property,
+            Member = member.Length == 0 ? DefaultMember(control) : member
+        };
+        Change("Add View Binding", () => view.AddBinding(control, binding), () => { var index = view.Bindings.IndexOf(binding); view.Targets.RemoveAt(index); view.Bindings.RemoveAt(index); });
         _editorDock.MakeVisible();
     }
     private static string DefaultMember(Control control) => control is BaseButton ? "ButtonPressed" : control is global::Godot.Range ? "Value" : "Text";
@@ -84,7 +88,7 @@ public partial class MvvmEditorPlugin : EditorPlugin
         Change("Add Viewmodel", () => view.ViewModels.Add(source), () => view.ViewModels.Remove(source));
     }
     private void AddBinding(string path = "")
-    { RequireView(); var view = _view!; var b = new ViewBindingResource { Source = path }; Change("Add View Binding", () => view.AddBinding(null!, b), () => { var index = view.Bindings.IndexOf(b); view.ItemFactories.RemoveAt(index); view.Targets.RemoveAt(index); view.Bindings.RemoveAt(index); }); }
+    { RequireView(); var view = _view!; var b = new ViewBindingResource { Source = path }; Change("Add View Binding", () => view.AddBinding(null!, b), () => { var index = view.Bindings.IndexOf(b); view.Targets.RemoveAt(index); view.Bindings.RemoveAt(index); }); }
     private void RequireView() { if (_view == null) throw new InvalidOperationException("选择界面上的 MvvmBindings。"); }
     private void Change(string label, Action perform, Action reverse)
     {
@@ -101,7 +105,7 @@ public partial class MvvmEditorPlugin : EditorPlugin
         if (_view == null) return;
         var sourceRoot = _sources.CreateItem(); foreach (var source in _view.ViewModels) { var row = _sources.CreateItem(sourceRoot); row.SetText(0, source.Name + " · " + source.Creation); row.SetMetadata(0, source); if (source == selectedSource) row.Select(0); }
         var root = _bindings.CreateItem(); foreach (var b in _view.Bindings.Where(b => (TargetName(b) + " " + b.Source + " " + b.Member).Contains(_search.Text, StringComparison.OrdinalIgnoreCase)))
-        { var row = _bindings.CreateItem(root); row.SetText(0, TargetName(b) + " · " + b.Member); row.SetText(1, b.Source); row.SetText(2, b.Kind == ViewBindingKind.Property ? b.Mode.ToString() : b.Kind.ToString()); row.SetMetadata(0, b); if (b == selectedBinding) row.Select(0); }
+        { var row = _bindings.CreateItem(root); row.SetText(0, TargetName(b) + " · " + (b.Kind == ViewBindingKind.Property ? b.Member : b.Kind.ToString())); row.SetText(1, b.Source); row.SetText(2, b.Kind == ViewBindingKind.Property ? b.Mode.ToString() : b.Kind.ToString()); row.SetMetadata(0, b); if (b == selectedBinding) row.Select(0); }
         _status.Text = _view.Bindings.Count + " 条绑定 · 双向绑定初始以 VM 为准";
         if (_bindings.GetSelected() != null) BindingDetails();
         else if (_sources.GetSelected() != null) SourceDetails();
@@ -110,7 +114,7 @@ public partial class MvvmEditorPlugin : EditorPlugin
     {
         var view = _view!;
         if (_bindings.GetSelected()?.GetMetadata(0).AsGodotObject() is ViewBindingResource binding)
-        { view.EnsureFactories(); var index = view.Bindings.IndexOf(binding); var factory = view.ItemFactories[index]; var target = view.Targets[index]; Change("Delete Binding", () => { view.ItemFactories.RemoveAt(index); view.Targets.RemoveAt(index); view.Bindings.RemoveAt(index); }, () => { view.ItemFactories.Insert(index, factory); view.Targets.Insert(index, target); view.Bindings.Insert(index, binding); }); }
+        { var index = view.Bindings.IndexOf(binding); var target = view.Targets[index]; Change("Delete Binding", () => { view.Targets.RemoveAt(index); view.Bindings.RemoveAt(index); }, () => { view.Targets.Insert(index, target); view.Bindings.Insert(index, binding); }); }
         else if (_sources.GetSelected()?.GetMetadata(0).AsGodotObject() is ViewModelSourceResource source)
         { var index = view.ViewModels.IndexOf(source); Change("Delete Viewmodel", () => view.ViewModels.Remove(source), () => view.ViewModels.Insert(index, source)); }
     }
@@ -118,7 +122,7 @@ public partial class MvvmEditorPlugin : EditorPlugin
     {
         var view = _view!;
         if (_bindings.GetSelected()?.GetMetadata(0).AsGodotObject() is ViewBindingResource binding)
-        { view.EnsureFactories(); var index = view.Bindings.IndexOf(binding); var factory = view.ItemFactories[index]; var target = view.Targets[index]; var next = index + offset; if (next < 0 || next >= view.Bindings.Count) return; Change("Reorder Binding", () => { view.Targets.RemoveAt(index); view.Targets.Insert(next, target); view.ItemFactories.RemoveAt(index); view.ItemFactories.Insert(next, factory); view.Bindings.RemoveAt(index); view.Bindings.Insert(next, binding); }, () => { view.Targets.RemoveAt(next); view.ItemFactories.RemoveAt(next); view.ItemFactories.Insert(index, factory); view.Targets.Insert(index, target); view.Bindings.RemoveAt(next); view.Bindings.Insert(index, binding); }); }
+        { var index = view.Bindings.IndexOf(binding); var target = view.Targets[index]; var next = index + offset; if (next < 0 || next >= view.Bindings.Count) return; Change("Reorder Binding", () => { view.Targets.RemoveAt(index); view.Targets.Insert(next, target); view.Bindings.RemoveAt(index); view.Bindings.Insert(next, binding); }, () => { view.Targets.RemoveAt(next); view.Targets.Insert(index, target); view.Bindings.RemoveAt(next); view.Bindings.Insert(index, binding); }); }
     }
     private void ClearDetails() { foreach (var n in _details.GetChildren()) { _details.RemoveChild(n); n.QueueFree(); } }
     private void SourceDetails()
@@ -166,11 +170,14 @@ public partial class MvvmEditorPlugin : EditorPlugin
         }
         if (b.Kind != ViewBindingKind.Property || b.ConverterInput == ConverterInput.ViewModel) Text("来源路径", b.Source, v => Edit(b.Source, v, value => b.Source = value));
         Choice("绑定类型", b.Kind, v => Edit(b.Kind, v, value => b.Kind = value));
-        Choice("方向", b.Mode, v =>
+        if (b.Kind == ViewBindingKind.Property)
         {
-            var oldMode = b.Mode; var oldInput = b.ConverterInput;
-            Change("Change Binding Direction", () => { b.Mode = v; if (v is BindingMode.TwoWay or BindingMode.OneWayToViewModel) b.ConverterInput = ConverterInput.ViewModel; }, () => { b.Mode = oldMode; b.ConverterInput = oldInput; });
-        }, mode => targetProperty == null || targetProperty.Supports(mode));
+            Choice("方向", b.Mode, v =>
+            {
+                var oldMode = b.Mode; var oldInput = b.ConverterInput;
+                Change("Change Binding Direction", () => { b.Mode = v; if (v is BindingMode.TwoWay or BindingMode.OneWayToViewModel) b.ConverterInput = ConverterInput.ViewModel; }, () => { b.Mode = oldMode; b.ConverterInput = oldInput; });
+            }, mode => targetProperty == null || targetProperty.Supports(mode));
+        }
         var sourceType = SourceType(b.Source); var targetType = targetProperty?.ValueType;
         if (b.Kind != ViewBindingKind.Property)
         {
@@ -182,32 +189,24 @@ public partial class MvvmEditorPlugin : EditorPlugin
                 var parameter = command?.GetParameters().SingleOrDefault(p => p.ParameterType != typeof(CancellationToken));
                 if (command != null && parameter == null && b.ParameterMode != CommandParameterMode.None)
                 { _details.AddChild(new Label { Text = "此命令没有业务参数，请清除旧参数配置。" }); Button(_details, "清除参数配置", () => Edit(b.ParameterMode, CommandParameterMode.None, value => b.ParameterMode = value)); }
-                if (parameter != null)
+                if (parameter != null || vmType == null)
                 {
-                    _details.AddChild(new Label { Text = "命令参数：" + parameter.ParameterType.Name });
+                    if (parameter != null) _details.AddChild(new Label { Text = "命令参数：" + parameter.ParameterType.Name });
                     Choice("参数方式", b.ParameterMode, v => Edit(b.ParameterMode, v, value => b.ParameterMode = value));
                     if (b.ParameterMode == CommandParameterMode.Constant) { var isNull = new CheckButton { Text = "传入 null", ButtonPressed = b.ParameterIsNull }; isNull.Toggled += v => Edit(b.ParameterIsNull, v, value => b.ParameterIsNull = value); _details.AddChild(isNull); if (!b.ParameterIsNull) Text("参数常量", b.ParameterConstant, v => Edit(b.ParameterConstant, v, value => b.ParameterConstant = value)); }
                     if (b.ParameterMode == CommandParameterMode.SourcePath) Text("参数来源", b.ParameterPath, v => Edit(b.ParameterPath, v, value => b.ParameterPath = value));
+                    if (parameter == null || b.ParameterMode == CommandParameterMode.SourcePath && b.ParameterPath.StartsWith("Item.", StringComparison.Ordinal)) return;
                     try { if (b.ParameterMode == CommandParameterMode.Constant) CommandParameters.Validate(parameter.ParameterType, b.ParameterIsNull ? null : CommandParameters.ParseConstant(b.ParameterConstant, parameter.ParameterType)); else if (b.ParameterMode == CommandParameterMode.None) throw new ArgumentException("命令需要业务参数"); else if (!parameter.ParameterType.IsAssignableFrom(SourceType(b.ParameterPath) ?? throw new MissingMemberException(b.ParameterPath))) throw new InvalidCastException("参数来源类型不匹配"); }
                     catch (Exception error) { _details.AddChild(new Label { Text = error.Message }); }
                 }
             }
             if (b.Kind == ViewBindingKind.Collection)
             {
-                Asset("条目场景", b.ItemScene, "PackedScene", v => Edit(b.ItemScene, (PackedScene?)v, value => b.ItemScene = value));
-                var factories = SceneNodes(EditorInterface.Singleton.GetEditedSceneRoot()).Where(n => n is ICollectionItemFactory).ToArray();
-                var factoryPicker = new OptionButton(); factoryPicker.AddItem("无自定义工厂"); foreach (var factory in factories) factoryPicker.AddItem(factory.Name);
-                var original = _view.GetFactory(b); factoryPicker.Selected = Array.IndexOf(factories, original) + 1;
-                factoryPicker.ItemSelected += index => Edit(original, index == 0 ? null : factories[index - 1], value => { _view.EnsureFactories(); _view.ItemFactories[_view.Bindings.IndexOf(b)] = value!; });
-                _details.AddChild(new Label { Text = "条目工厂节点" }); _details.AddChild(factoryPicker);
-                foreach (var mapping in b.ItemSources.ToArray())
-                {
-                    Text("父来源", mapping.ParentSource, v => Edit(mapping.ParentSource, v, value => mapping.ParentSource = value));
-                    Text("条目来源", mapping.ItemSource, v => Edit(mapping.ItemSource, v, value => mapping.ItemSource = value));
-                    Button(_details, "移除来源映射", () => { var index = b.ItemSources.IndexOf(mapping); Change("Remove Item Source", () => b.ItemSources.RemoveAt(index), () => b.ItemSources.Insert(index, mapping)); });
-                }
-                Button(_details, "添加来源映射", () => { var mapping = new CollectionSourceMappingResource(); Change("Add Item Source", () => b.ItemSources.Add(mapping), () => b.ItemSources.Remove(mapping)); });
-                var once = new CheckButton { Text = "一次性展示", ButtonPressed = b.OneTimeCollection }; once.Toggled += v => Edit(b.OneTimeCollection, v, value => b.OneTimeCollection = value); _details.AddChild(once);
+                Text("条目键", b.ItemKey, v => Edit(b.ItemKey, v, value => b.ItemKey = value));
+                var hint = selectedTarget is not ListView list ? "目标控件须为 ListView。"
+                    : list.RowTemplate == null ? "请在 ListView 上设置 RowTemplate。"
+                    : "行绑定使用 Item.成员，父来源沿用原名。";
+                _details.AddChild(new Label { Text = hint });
             }
             return;
         }
@@ -224,21 +223,19 @@ public partial class MvvmEditorPlugin : EditorPlugin
         }
         if (b.Mode == BindingMode.TwoWay) Converter("反向转换", b.ConvertBack, targetType, sourceType, false, v => Edit(b.ConvertBack, v, value => b.ConvertBack = value));
         var nullable = new CheckButton { Text = "显式空值显示", ButtonPressed = b.HasNullValue }; nullable.Toggled += v => Edit(b.HasNullValue, v, value => b.HasNullValue = value); _details.AddChild(nullable);
-        Text("空值内容", b.NullValue, v => Edit(b.NullValue, v, value => b.NullValue = value)); Asset("条目场景", b.ItemScene, "PackedScene", v => Edit(b.ItemScene, (PackedScene?)v, value => b.ItemScene = value));
+        Text("空值内容", b.NullValue, v => Edit(b.NullValue, v, value => b.NullValue = value));
     }
     private string TargetName(ViewBindingResource binding)
     { var target = _view!.Targets[_view.Bindings.IndexOf(binding)]; return GodotObject.IsInstanceValid(target) ? target.Name.ToString() : "选择控件"; }
     private void Target(ViewBindingResource binding)
     {
         var view = _view!; var index = view.Bindings.IndexOf(binding); var original = view.Targets[index];
-        var controls = Controls(view.GetParent()).ToArray(); var picker = new OptionButton(); picker.AddItem("选择控件");
+        var controls = Controls(view.GetParent()).Where(c => binding.Kind != ViewBindingKind.Collection || c is ListView).ToArray(); var picker = new OptionButton(); picker.AddItem("选择控件");
         foreach (var control in controls) picker.AddItem(control.Name.ToString() + " · " + control.GetType().Name);
         picker.Selected = Array.IndexOf(controls, original) + 1;
         picker.ItemSelected += selected => { if (selected > 0) Edit(original, controls[selected - 1], value => view.Targets[index] = value); };
         _details.AddChild(new Label { Text = "目标控件引用" }); _details.AddChild(picker);
     }
-    private static IEnumerable<global::Godot.Node> SceneNodes(global::Godot.Node node)
-    { yield return node; foreach (var child in node.GetChildren()) foreach (var nested in SceneNodes(child)) yield return nested; }
     private static IEnumerable<Control> Controls(global::Godot.Node node)
     { if (node is Control control) yield return control; foreach (var child in node.GetChildren()) foreach (var nested in Controls(child)) yield return nested; }
     private static IEnumerable<Resource> ViewModelAssetsInProject()
@@ -259,7 +256,18 @@ public partial class MvvmEditorPlugin : EditorPlugin
     private Type? SourceType(string path)
     { var parts = path.Split('.'); var source = _view!.ViewModels.FirstOrDefault(s => s.Name == parts[0]); var type = source?.Template?.GetType(); foreach (var part in parts.Skip(1)) type = type?.GetProperty(part)?.PropertyType; return type; }
     private void Converter(string label, string current, Type? input, Type? output, bool constant, Action<string> set)
-    { var choices = new[] { "" }.Concat(Converters.Discover().Where(c => (input != null || constant) && output != null && (constant ? Converters.SupportsConstant(c.Input) : c.Input.IsAssignableFrom(input)) && output.IsAssignableFrom(c.Output)).Select(c => c.Name)).ToArray(); var field = new OptionButton(); foreach (var name in choices) field.AddItem(name.Length == 0 ? "无" : name); field.Selected = Array.IndexOf(choices, current); field.ItemSelected += index => set(choices[index]); _details.AddChild(new Label { Text = label }); _details.AddChild(field); }
+    {
+        // A row scene may not have the parent or item type until the list supplies it.
+        var choices = new[] { "" }.Concat(Converters.Discover().Where(c =>
+            (constant ? Converters.SupportsConstant(c.Input) : input == null || c.Input.IsAssignableFrom(input))
+            && (output == null || output.IsAssignableFrom(c.Output))).Select(c => c.Name)).ToArray();
+        var field = new OptionButton();
+        foreach (var name in choices) field.AddItem(name.Length == 0 ? "无" : name);
+        field.Selected = Array.IndexOf(choices, current);
+        field.ItemSelected += index => set(choices[index]);
+        _details.AddChild(new Label { Text = label });
+        _details.AddChild(field);
+    }
     private void Edit<T>(T old, T value, Action<T> set) => Change("Edit View Binding", () => set(value), () => set(old));
     private void Text(string label, string value, Action<string> set)
     {
@@ -277,6 +285,6 @@ public partial class MvvmEditorPlugin : EditorPlugin
         field.ItemSelected += index => set(values[index]);
         _details.AddChild(field);
     }
-    private void Asset(string label, Resource? resource, string type, Action<Resource?> set) { _details.AddChild(new Label { Text = label }); var field = new EditorResourcePicker { BaseType = type, EditedResource = resource }; field.ResourceChanged += v => set(v); _details.AddChild(field); }
+
     private static void Button(Control parent, string label, Action action) { var b = new global::Godot.Button { Text = label }; b.Pressed += action; parent.AddChild(b); }
 }

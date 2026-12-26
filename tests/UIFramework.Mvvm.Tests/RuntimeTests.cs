@@ -141,14 +141,6 @@ public class RuntimeTests
     }
     private sealed class Click : ICommandTarget
     { public bool Enabled; public event Action? Invoked; public void SetEnabled(bool value) => Enabled = value; public void Press() => Invoked!(); public void Dispose() { } }
-    private sealed class ListTarget : ICollectionTarget
-    {
-        public readonly List<object> Items = new(); public int Moves; public int Disposals;
-        public void Insert(int index, object value) => Items.Insert(index == int.MaxValue ? Items.Count : index, value);
-        public void Remove(int index) => Items.RemoveAt(index);
-        public void Move(int oldIndex, int newIndex) { var value = Items[oldIndex]; Items.RemoveAt(oldIndex); Items.Insert(newIndex, value); Moves++; }
-        public void Clear() => Items.Clear(); public void Dispose() => Disposals++;
-    }
     [Fact]
     public async Task NativeInitializationRunsAfterRemapAndOnlyOncePerInstance()
     {
@@ -229,20 +221,26 @@ public class RuntimeTests
         { Model = this.GetViewModel<OwnedVm>("Player"); return Task.CompletedTask; }
     }
     [Fact]
-    public async Task AutomaticSourceResolvesDuringInitializationAndCodeBinding()
+    public Task AutomaticSourceResolvesDuringInitializationAndCodeBinding()
     {
-        var assets = new Assets(); var runtime = new MvvmRuntime();
-        runtime.RegisterGlobalViewModelProvider(new Provider(assets, new OwnedVm { Gold = 42 }));
-        var ui = Context(runtime); var node = new AutomaticSourceNode(); await node.AttachAsync(ui.Root, "Shop");
-        Assert.Same(runtime.GetGlobalViewModel<OwnedVm>("Player"), node.Model);
-        var displayed = 0;
-        node.Bind("Player.Gold", new BindingValueTarget<int>(() => displayed, value => displayed = value, _ => { }, () => { }));
-        Assert.Equal(42, displayed); node.Model.Gold = 60;
-        runtime.FlushBindings(); Assert.Equal(60, displayed);
-        var items = new ListTarget(); node.BindCollection("Player.Items", items);
-        node.Model.Items.Add(new OwnedVm()); Assert.Single(items.Items);
-        await node.DisposeAsync(); Assert.Equal(0, node.Model.Disposals);
-        await ui.DisposeAsync(); Assert.Equal(1, node.Model.Disposals);
+        return FrameTest.Run(async () =>
+        {
+            var assets = new Assets(); var runtime = new MvvmRuntime();
+            runtime.RegisterGlobalViewModelProvider(new Provider(assets, new OwnedVm { Gold = 42 }));
+            var ui = Context(runtime); var node = new AutomaticSourceNode(); await node.AttachAsync(ui.Root, "Shop");
+            Assert.Same(runtime.GetGlobalViewModel<OwnedVm>("Player"), node.Model);
+            var displayed = 0;
+            node.Bind("Player.Gold", new BindingValueTarget<int>(() => displayed, value => displayed = value, _ => { }, () => { }));
+            Assert.Equal(42, displayed); node.Model.Gold = 60;
+            runtime.FlushBindings(); Assert.Equal(60, displayed);
+            var items = new SerializedListView();
+            items.Bind(node, key: "Gold");
+            node.Model.Items.Add(new OwnedVm());
+            runtime.FlushBindings();
+            Assert.Single(items.Items);
+            await node.DisposeAsync(); Assert.Equal(0, node.Model.Disposals);
+            await ui.DisposeAsync(); Assert.Equal(1, node.Model.Disposals);
+        });
     }
     [Fact]
     public async Task AutomaticSourcePrefersLocalAndRebindsWithoutReleasingSharedModel()
@@ -350,19 +348,21 @@ public class RuntimeTests
             var shop = await windows.OpenAsync<UINode>();
             var vm = new OwnedVm();
             shop.SetViewModel("Shop", vm);
-            var target = new ListTarget();
-            shop.BindCollection("Shop.Items", target);
+            var target = new SerializedListView();
+            target.Bind(shop, "Shop.Items", "Gold");
             var modal = await dialogs.OpenAsync<UINode>();
             Assert.True(shop.IsVisible);
             Assert.False(shop.IsActive);
             var item = new OwnedVm();
             vm.Items.Add(item);
+            runtime.FlushBindings();
             Assert.Same(item, Assert.Single(target.Items));
             await modal.CloseAsync();
             await shop.HideAsync();
             vm.Items.Clear();
-            Assert.Single(target.Items);
+            Assert.Single(target.Rows);
             await shop.ShowAsync();
+            runtime.FlushBindings();
             Assert.Empty(target.Items);
             await shop.CloseAsync();
             var previous = vm.Items;
@@ -372,6 +372,7 @@ public class RuntimeTests
             Assert.Empty(target.Items);
             Assert.Same(shop, await windows.OpenAsync<UINode>());
             previous.Clear();
+            runtime.FlushBindings();
             Assert.Same(latest, Assert.Single(target.Items));
         });
     }
@@ -398,12 +399,42 @@ public class RuntimeTests
         await using var ui = Context(runtime, new Config(Source("Created", ViewModelCreation.CreateInstance)));
         var node = await Node(ui, "A"); var manual = new OwnedVm(); node.SetViewModel("Manual", manual); await node.DisposeAsync(); Assert.Equal(1, created.Disposals); Assert.Equal(0, manual.Disposals);
     }
-    [Fact] public async Task CollectionMovePreservesIdentityAndReplacementUnsubscribes()
+    [Fact] public Task CollectionMovePreservesIdentityAndReplacementUnsubscribes()
     {
-        await using var runtime = new MvvmRuntime(); await using var ui = Context(runtime); var node = await Node(ui, "A"); var vm = new OwnedVm(); var a = new OwnedVm(); var b = new OwnedVm(); vm.Items.Add(a); vm.Items.Add(b); node.SetViewModel("Player", vm);
-        var target = new ListTarget(); var binding = node.BindCollection("Player.Items", target); vm.Items.Move(0, 1); Assert.Equal(new[] { b, a }, target.Items); Assert.Equal(1, target.Moves);
-        var old = vm.Items; vm.Items = new(); old.Add(new()); Assert.Empty(target.Items); vm.Items.Add(b); vm.Items[0] = a; Assert.Same(a, Assert.Single(target.Items)); vm.Items.Clear(); Assert.Empty(target.Items);
-        binding.Dispose(); await node.DisposeAsync(); Assert.Equal(1, target.Disposals);
+        return FrameTest.Run(async () =>
+        {
+            await using var runtime = new MvvmRuntime();
+            await using var ui = Context(runtime);
+            var node = await Node(ui, "A");
+            var vm = new OwnedVm();
+            var a = new OwnedVm { Gold = 1 };
+            var b = new OwnedVm { Gold = 2 };
+            vm.Items.Add(a);
+            vm.Items.Add(b);
+            node.SetViewModel("Player", vm);
+            var list = new SerializedListView();
+            list.Bind(node, key: "Gold");
+            var first = list.Ordered[0];
+            vm.Items.Move(0, 1);
+            runtime.FlushBindings();
+            Assert.Equal(new[] { b, a }, list.Items);
+            Assert.Same(first, list.Ordered[1]);
+            var old = vm.Items;
+            vm.Items = new();
+            old.Add(new());
+            runtime.FlushBindings();
+            Assert.Empty(list.Items);
+            vm.Items.Add(b);
+            vm.Items[0] = a;
+            runtime.FlushBindings();
+            Assert.Same(a, Assert.Single(list.Items));
+            vm.Items.Clear();
+            runtime.FlushBindings();
+            Assert.Empty(list.Items);
+            list.State.Dispose();
+            await node.DisposeAsync();
+            Assert.All(list.Rows, row => Assert.Equal(NodeState.Disposed, row.State));
+        });
     }
     [Fact] public async Task CompletedWorkDoesNotAccumulateOnALiveNode()
     {

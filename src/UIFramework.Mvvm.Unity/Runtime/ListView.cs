@@ -8,9 +8,9 @@ using UnityEngine.UI;
 namespace UIFramework.Mvvm.Unity
 {
     [DisallowMultipleComponent, RequireComponent(typeof(ScrollRect))]
-    public sealed class ListView : MonoBehaviour, IListViewport
+    public sealed class ListView : MonoBehaviour, ISerializedListViewport
     {
-        private sealed class Row : global::UIFramework.UINode
+        internal sealed class Row : global::UIFramework.UINode
         {
             internal readonly RectTransform Rect;
             internal bool Ready;
@@ -120,6 +120,12 @@ namespace UIFramework.Mvvm.Unity
             content.sizeDelta = Horizontal ? new Vector2(extent, 0) : new Vector2(0, extent);
         }
 
+        IViewBindingSlots ISerializedListViewport.GetRowBindings(IUINode row)
+        {
+            if (((Row)row).Rect.TryGetComponent<MvvmBindings>(out var bindings)) return bindings;
+            throw new InvalidOperationException("Add MvvmBindings to the ListView row prefab root.");
+        }
+
         public async Task<IUINode> CreateRowAsync(IUINode owner, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -131,6 +137,11 @@ namespace UIFramework.Mvvm.Unity
             var row = new Row(rect);
             try
             {
+                if (State.IsPreview)
+                {
+                    foreach (var child in rect.GetComponentsInChildren<Transform>(true))
+                        child.gameObject.hideFlags = HideFlags.HideAndDontSave;
+                }
                 rect.gameObject.AddComponent<ListRowRoot>();
                 var element = new UIElement(host, rect, owned: true);
                 var local = rect.GetComponent<CanvasGroup>();
@@ -151,7 +162,11 @@ namespace UIFramework.Mvvm.Unity
             }
             catch
             {
-                if (row.Element == null && rect) Destroy(rect.gameObject);
+                if (row.Element == null && rect)
+                {
+                    if (Application.isPlaying) Destroy(rect.gameObject);
+                    else DestroyImmediate(rect.gameObject);
+                }
                 throw;
             }
         }

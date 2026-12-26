@@ -136,9 +136,9 @@ Pass the name of a single `[FieldNotify]` property on this VM. Every manual call
 
 ## Automatic source resolution
 
-`GetViewModel`, code bindings and GUI bindings use the same rule: use the current node's local source first, then resolve the provider name. Global VMs need no prior injection. Collections or business code must inject `Item`. A local instance with the wrong type raises an error instead of selecting a global instance.
+`GetViewModel`, code bindings and GUI bindings use the same rule: use the current node's local source first, then resolve the provider name. Global VMs need no prior injection. A serialized list supplies `Item` to each row. A local instance with the wrong type raises an error instead of selecting a global instance.
 
-An inventory can bind its list to `Inventory.Items` and its details to `Selection`. Calling `SetViewModel("Selection", next)` refreshes the details and keeps both visible rows and pending row loads. Replacing a nested VM updates subscriptions to the new object. Rows are reused if it exposes the same collection. A new collection instance or a collection `Reset` rebuilds the list.
+An inventory can bind its list to `Inventory.Items` and its details to `Selection`. Calling `SetViewModel("Selection", next)` refreshes the details and keeps both visible rows and pending row loads. Replacing a nested VM updates subscriptions to the new object. Rows are reused if it exposes the same collection. A new collection instance or a collection `Reset` rebuilds the key index and reconciles the visible and buffered rows.
 
 ```csharp
 var shop = this.GetViewModel<ShopVm>("Shop");
@@ -333,13 +333,13 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 With an opening animation, the framework checks the viewport again after layout and waits only for visible rows. Buffer rows can still be loading. A collapsed viewport adds no wait. Without a transition, typed windows attach rows at the pre-draw flush after commit. Asynchronous rows may still be loading when the open operation completes.
 
-Each physical row runs SetupItem once. Keep the bindings on the supplied source so reuse switches the command and text together. Unity checks for stale presses only inside reusable rows. Fixed buttons in the list still use `onClick`. Godot's inventory uses Label, TextureRect and a root Button. Its shop keeps the named controls used by its animation tracks.
+Each physical row runs SetupItem once. Keep the bindings on the supplied source so reuse switches the command and text together. Unity checks for stale presses only inside reusable rows. Fixed buttons in the list still use `onClick`. The Godot inventory and shop share a card scene. Shop cards also observe the player’s gold to indicate affordability.
 
 After awaiting an icon, repeat `list.TryGetItemView(id, out var current, out var version)` and compare both row reference and version with those captured before the wait. Skip stale results even when the same item has returned. Keep effects and selection in the project. To reveal an item explicitly, use `if (await list.ScrollToAsync(id))` and query it again. The call returns `false` if the collection or item is missing, the collection changes identity, or the player scrolls while waiting.
 
-### Existing collection targets
+### Updating a list
 
-Use `BindCollection` with `CollectionTarget` for existing scene bindings. This path creates every item. The item scene or prefab can use `MvvmBindings` with the supplied `Item` source.
+Bind the control once. Filter or sort the VM collection in your project. Change a property on the current row VM to update just that field.
 
 When the inventory is sorted or receives a full server snapshot, call `ApplySnapshot` on the bound collection on the UI thread. Use an instance ID to distinguish two items of the same type.
 
@@ -349,7 +349,7 @@ Equipment.ApplySnapshot(sortedItems,
     item => new EquipmentRowVm(item), (row, item) => row.UpdateFrom(item));
 ```
 
-`create` builds and populates a VM for each new key. `update` refreshes retained rows, preserving their controls and pending loads. Missing keys trigger removal. If an item can switch templates, use `(InstanceId, LayoutKind)` as its key.
+`create` builds and populates a VM for each new key. `update` refreshes retained rows, preserving their controls and pending loads. Missing keys trigger removal.
 
 Commands support `void` and `Task`, at most one business parameter, and an optional `CancellationToken` for asynchronous work. `async void` is rejected. `CanExecute` and execution state control buttons; completion posts a receipt that the UI thread processes to release tracking. Save business changes before presenting rewards. Cancelled confirmations do not commit.
 
@@ -422,27 +422,25 @@ Roslyn generates the typed C# surface and a strongly typed property provider. Ce
 
 For members known only at runtime, use the engine's `BindingTargets.Property(control, member)`. A handwritten `IBindingTargetProvider` can also supply definitions to the same registry. Code bindings, the property picker and preview share the resolved definition. Each control instance owns its subscription.
 
-## Command parameters and item factories
+## Row commands
 
 A command binding can use a typed constant or a source path. The source is read when clicked, without implicit conversion. GUI constants support text, boolean, numbers and enums. CancellationToken remains framework-managed.
 
-Item mappings borrow parent VM instances at creation time; they do not clone or follow replacement of the parent source.
+On a saved row template, choose `Shop.Buy` as the command and `Item.Id` as its source parameter. `Shop` resolves from the parent. Scrolling the same button to a different item changes its argument.
+
+Outside a list, the same command can read the current selection.
 
 ```csharp
 node.BindCommand("Shop.Buy", buyButton.Bindable().Click,
     new CommandBindingOptions { ParameterPath = "Selection.ProductId" });
-
-var target = new CollectionTarget(node, mount, itemResource,
-    sources: new[] {
-        new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" }
-    });
-node.BindCollection("Inventory.Items", target);
 ```
 
-Implement `ICollectionItemFactory.CreateAsync(context, token)` to select different item resources. Call `context.CreateAsync(prefabOrScene, configure, token)` or `context.LoadAsync(resourcePath, configure, token)`; the configure callback runs after sources exist and before business initialization. Use `node.CreateViewModel` there for item-owned models. `context.Item`, `Index`, `Owner` and `IsPreview` describe creation; Index is the original index, not a live position.
+## Migrating lists
 
-When a collection is bound/populated in `OnInitializeAsync` or applied through GUI configuration, the framework awaits initial item resources, initialization, nested collections and layout callbacks before starting window entry. `BindCollection` remains a synchronous configuration API; users do not need to wait for the Runtime manually.
+1. Replace `BindCollection` and its target with [`Binder.Items`](#virtualized-cards). Keep the existing VM collection. Use an immutable instance key when multiple rows share a product ID.
+2. For a saved [Collection binding](mvvm-editor.md#commands-and-collections), replace the old mount with a `ListView`. Assign its row template, collection path and key. Remove the old factory and source mappings. Update row paths to use the parent’s original source names. Existing assets require manual edits.
+3. Use one row root per list. Switch badges or child content from the current item’s data. For a custom layout or custom row creation, implement `IListViewport`.
 
-Changes or rebinding after the window is shown remain asynchronous incremental updates without blocking the window again. Moving preserves instances. Removal, Reset and closure cancel pending creation and wait for acquired resources to be released. Initialization failure prevents display, cleans other items and propagates the original exception. Listen to `target.Changed` for custom layouts. Derive asynchronous targets from `CollectionTargetBase` to participate in the same preparation and cleanup flow.
+If the old binding was one-time, give the list a fixed collection. The list borrows each VM and releases row bindings when the list is disposed. The project still owns the data.
 
 `ui.WhenMvvmIdleAsync()` awaits the entire Runtime, including commands and deferred releases. Use it for an external synchronization point rather than window initialization.

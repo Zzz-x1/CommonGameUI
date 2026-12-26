@@ -97,6 +97,7 @@ internal sealed partial class BindingScope : IPagePresentation
     internal void Present(bool dormant, ref Exception? first)
     {
         if (_dispose != null) return;
+        if (ListRow is { IsSerialized: true, HasItem: false }) dormant = true;
         bool hidden = dormant || !Node.CommittedVisible;
         if (Dormant == dormant && Hidden == hidden) return;
         bool waking = Dormant && !dormant;

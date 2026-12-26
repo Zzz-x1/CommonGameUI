@@ -136,9 +136,9 @@ private void OnHealthChanged() => this.NotifyChanged(nameof(Health));
 
 ## 来源自动解析
 
-`GetViewModel`、代码绑定和 GUI 绑定使用同一规则：先查当前节点的本地来源，没有时按名称查询 Provider。无需提前注入全局 VM。`Item` 必须由集合或业务注入。已有本地实例类型错误时直接报错，不改用全局实例。
+`GetViewModel`、代码绑定和 GUI 绑定使用同一规则：先查当前节点的本地来源，没有时按名称查询 Provider。无需提前注入全局 VM。序列化列表会向行提供 `Item`。已有本地实例类型错误时直接报错，不改用全局实例。
 
-背包列表绑定 `Inventory.Items`，详情面板绑定 `Selection`。调用 `SetViewModel("Selection", next)` 只刷新详情，现有列表行和正在加载的行都保留。替换嵌套 VM 时，绑定改为监听新对象；如果它仍提供同一个集合，列表行继续复用。更换集合实例或收到集合的 `Reset` 通知时才重建整表。
+背包列表绑定 `Inventory.Items`，详情面板绑定 `Selection`。调用 `SetViewModel("Selection", next)` 只刷新详情，现有列表行和正在加载的行都保留。替换嵌套 VM 时，绑定改为监听新对象；如果它仍提供同一个集合，列表行继续复用。更换集合实例或收到集合的 `Reset` 通知时会重建键索引，按可见范围和缓冲区复用行。
 
 ```csharp
 var shop = this.GetViewModel<ShopVm>("Shop");
@@ -333,13 +333,13 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 有入场动画时，框架会在布局后复核视口，只等待可见行。缓冲区仍在加载或视口高度为零时，都不会额外等待。没有转场时，强类型窗口在提交后的绘制前刷新中挂接行，打开操作完成时异步行可能还未就绪。
 
-每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 只在复用行内校验按压时的物品身份，列表中的固定按钮仍使用 `onClick`。Godot 背包用 Label、TextureRect 和根按钮，商店保留动画轨道依赖的具名控件。
+每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 只在复用行内校验按压时的物品身份，列表中的固定按钮仍使用 `onClick`。Godot 背包与商店共用同一个卡片场景。商店还根据玩家金币更新卡片颜色。
 
 异步加载图标前后都调用 `list.TryGetItemView(id, out var current, out var version)`。比较行引用和代次，即使同一物品回来也要丢弃过期结果。选中状态和效果由项目维护。需要主动定位时，先用 `if (await list.ScrollToAsync(id))` 检查结果，再查询当前行。集合或目标不存在、等待期间换源或用户手动滚动时，定位返回 `false`。
 
-### 既有集合目标
+### 更新列表
 
-既有场景仍可使用 `BindCollection` 和 `CollectionTarget` 创建所有条目。条目场景或预制体可通过 `MvvmBindings` 使用框架提供的 `Item` 来源。
+控件只需绑定一次。项目对 VM 集合进行筛选或排序，修改单个行 VM 的属性即可更新对应字段。
 
 背包排序或收到服务器整表时，在 UI 线程对已绑定的集合调用 `ApplySnapshot`。用装备实例 ID 区分同型号物品。
 
@@ -349,7 +349,7 @@ Equipment.ApplySnapshot(sortedItems,
     item => new EquipmentRowVm(item), (row, item) => row.UpdateFrom(item));
 ```
 
-`create` 为新键创建并填充 VM。`update` 刷新保留行，其控件和进行中的加载沿用原实例。缺失的键触发移除。若同一 ID 可能改用另一种模板，将 `(InstanceId, LayoutKind)` 作为键。
+`create` 为新键创建并填充 VM。`update` 刷新保留行，其控件和进行中的加载沿用原实例。缺失的键触发移除。
 
 命令支持 `void`、`Task`，最多一个业务参数，异步命令可接收 `CancellationToken`。不支持 `async void`。`CanExecute` 和执行状态控制按钮，任务完成时投递回执，UI 线程处理后解除跟踪。业务先保存，再展示奖励；取消确认时不提交。
 
@@ -422,27 +422,25 @@ Roslyn 生成可补全的 C# 入口及强类型属性 Provider，Cecil 织入 VM
 
 运行时才能确定成员名时，使用引擎适配层的 `BindingTargets.Property(control, member)`。手工实现的 `IBindingTargetProvider` 也可向同一注册表提供定义。代码绑定、属性选择器和预览复用定义，每个控件实例独立持有订阅。
 
-## 命令参数与条目工厂
+## 行命令
 
 命令可配置常量或来源路径。来源在点击时读取，不自动转换类型。GUI 常量支持文本、布尔、数字和枚举；取消 Token 由框架管理。
 
-条目映射在创建时借用父 VM 实例，不克隆，也不自动跟随父来源替换。
+在序列化行模板上选择命令 `Shop.Buy`，参数设为来源路径 `Item.Id`。`Shop` 来自父级。滚动后同一个按钮会使用当前商品的 ID。
+
+在列表外，同一命令可以从当前选择读取商品 ID。
 
 ```csharp
 node.BindCommand("Shop.Buy", buyButton.Bindable().Click,
     new CommandBindingOptions { ParameterPath = "Selection.ProductId" });
-
-var target = new CollectionTarget(node, mount, itemResource,
-    sources: new[] {
-        new CollectionSourceMapping { ParentSource = "Player", ItemSource = "Player" }
-    });
-node.BindCollection("Inventory.Items", target);
 ```
 
-实现 `ICollectionItemFactory.CreateAsync(context, token)` 可按条目选择不同资源。调用 `context.CreateAsync(prefabOrScene, configure, token)` 或 `context.LoadAsync(resourcePath, configure, token)`；配置回调在来源建立后、业务初始化前执行，可调用 `node.CreateViewModel` 创建条目拥有的模型。`context.Item`、`Index`、`Owner`、`IsPreview` 描述创建请求；Index 是创建时索引，不是实时位置。
+## 列表迁移
 
-在 `OnInitializeAsync` 中绑定／填充集合，或通过 GUI 配置初始集合时，框架自动等待初始条目的资源、初始化、嵌套集合及布局回调完成，再进入窗口入场流程。`BindCollection` 仍是同步配置 API，用户无需手动等待 Runtime。
+1. 用 [`Binder.Items`](#自动复用的物品卡) 替换 `BindCollection` 和原有目标，保留业务集合。多个条目可对应同一种商品时，使用稳定的实例 ID。
+2. 已保存的 [Collection 绑定](mvvm-editor.md#命令与集合配置) 需手动迁移。将原挂点换为 `ListView`，指定行模板、来源路径与条目键。移除旧工厂和来源映射，行内路径改用父级原有的来源名称。
+3. 每个列表使用一个行根模板。根据当前条目切换角标或子内容。如需自定义布局或创建行，可实现 `IListViewport`。
 
-窗口显示后的增删、替换或重新绑定继续异步增量更新，不重新阻塞窗口。移动保留实例；删除、Reset 和销毁取消待创建条目，并等待已取得资源释放。初始化失败阻止窗口显示，清理其他条目后传播原异常。自定义布局监听 `target.Changed`；异步目标继承 `CollectionTargetBase`，即可参与相同的等待与释放流程。
+原来使用一次性绑定的场景可传入内容固定的集合。列表只借用行 VM，释放时解除行绑定，数据仍由项目管理。
 
 `ui.WhenMvvmIdleAsync()` 等待整个 Runtime 的任务，包括命令和延迟释放，适用于流程外的统一等待；不要用它代替窗口初始化等待。

@@ -158,7 +158,7 @@ internal sealed partial class BindingScope
             Request(false);
         }
 
-        private void InvalidateSource()
+        internal void InvalidateSource()
         {
             List!.SourceChanged();
             InvalidateList();

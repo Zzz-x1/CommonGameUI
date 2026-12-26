@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Runtime.ExceptionServices;
 
@@ -8,6 +7,7 @@ internal interface IListRow
 {
     bool Assigning { get; }
     bool HasItem { get; }
+    bool IsSerialized { get; }
     BindingScope ParentScope { get; }
     bool CanInteract { get; }
 }
@@ -26,6 +26,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         internal float X, Y, Width, Height;
         public bool Assigning { get; set; }
         public bool HasItem => Item != null;
+        public bool IsSerialized => owner._serializedSource != null;
         public BindingScope ParentScope => owner._scope;
         public bool CanInteract => Ready && !Invalid && owner.Available && !owner._sourceDirty;
     }
@@ -42,13 +43,14 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
 
     private readonly BindingScope _scope;
     private readonly IListViewport _view;
-    private readonly Func<BindingScope.TypedConnection, ObservableCollection<T>?> _read;
+    private readonly BindingScope.ListSource? _serializedSource;
+    private readonly Func<BindingScope.TypedConnection, IReadOnlyList<T>?> _read;
     private readonly Action<IUINode, BindingSource<T>> _setup;
     private readonly ListIndex<T, TKey> _index;
     private readonly Dictionary<TKey, Row> _active = new();
     private readonly List<Row> _rows = new();
     private readonly Stack<Row> _pool = new();
-    private ObservableCollection<T>? _items;
+    private IReadOnlyList<T>? _items;
     private NotifyCollectionChangedEventHandler? _changed;
     private ListRange _range;
     private float _size, _offset;
@@ -68,13 +70,14 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         {
             field = value;
             _view.State.Binding = this;
+            if (_serializedSource != null) _serializedSource.Path.Changed += value.InvalidateSource;
             if (_clock != null) value.Runtime.AttachList(_clock);
         }
     } = null!;
     private bool Available => !Connection.Disposed && !_scope.Hidden && !_scope.Dormant;
 
-    internal ListBinding(BindingScope scope, IListViewport view, Func<BindingScope.TypedConnection, ObservableCollection<T>?> read,
-        Func<T, TKey> key, Action<IUINode, BindingSource<T>> setup)
+    internal ListBinding(BindingScope scope, IListViewport view, Func<BindingScope.TypedConnection, IReadOnlyList<T>?> read,
+        Func<T, TKey> key, Action<IUINode, BindingSource<T>> setup, BindingScope.ListSource? serializedSource = null)
     {
         _scope = scope;
         _clock = (scope.Node.Context.Host as IUIFrameHost)?.Clock;
@@ -82,6 +85,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _view = view;
         _read = read;
         _setup = setup;
+        _serializedSource = serializedSource;
         _index = new(key);
     }
 
@@ -101,18 +105,18 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         }
     }
 
-    private void Subscribe(ObservableCollection<T>? items)
+    private void Subscribe(IReadOnlyList<T>? items)
     {
         if (ReferenceEquals(_items, items)) return;
         _dirty = true;
         if (_items != null)
         {
-            _items.CollectionChanged -= _changed;
+            if (_items is INotifyCollectionChanged old) old.CollectionChanged -= _changed;
             FinishSeek(false);
         }
         _items = items;
         _changed = null;
-        if (items == null) return;
+        if (items is not INotifyCollectionChanged source) return;
         // An event invocation can outlive its subscription, even across A -> B -> A.
         NotifyCollectionChangedEventHandler? handler = null;
         handler = (sender, change) =>
@@ -120,7 +124,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             if (ReferenceEquals(handler, _changed)) Changed(sender, change);
         };
         _changed = handler;
-        items.CollectionChanged += handler;
+        source.CollectionChanged += handler;
     }
 
     private void Changed(object? sender, NotifyCollectionChangedEventArgs change)
@@ -362,8 +366,10 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         {
             if (!cancel.IsCancellationRequested)
             {
+                long version = row.Version;
                 bool awaited = FailRow(row, error);
-                Discard(row, error);
+                // Failing the opening can synchronously recycle its rows.
+                if (row.Item != null && row.Version == version) Discard(row, error);
                 if (awaited) return;
             }
             throw;
@@ -586,6 +592,8 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
 
     public void Suspend()
     {
+        Exception? first = null;
+        try { _serializedSource?.Suspend(); } catch (Exception error) { first = error; }
         Subscribe(null);
         _index.Clear();
         _range = default;
@@ -596,7 +604,6 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         FinishInitial(null);
         _rows.Clear();
         _rows.AddRange(_active.Values);
-        Exception? first = null;
         foreach (var row in _rows)
             try { Recycle(row); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
         _rows.Clear();
@@ -606,7 +613,9 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     public void Disconnect()
     {
         _view.State.Binding = null;
+        _view.State.IsPreview = false;
         Exception? first = null;
+        try { _serializedSource?.Path.Dispose(); } catch (Exception error) { first = error; }
         while (_pool.Count > 0)
             try { Release(_pool.Pop()); } catch (Exception error) { MvvmRuntime.Failure(ref first, error); }
         try { if (_clock != null) Connection.Runtime.DetachList(_clock); }

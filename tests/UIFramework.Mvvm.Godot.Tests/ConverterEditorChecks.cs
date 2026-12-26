@@ -35,7 +35,27 @@ public partial class ConverterEditorChecks : MvvmEditorPlugin
         var undo = GetUndoRedo().GetHistoryUndoRedo(GetUndoRedo().GetObjectHistoryId(root));
         undo.Undo(); Check(binding.ConverterConstant == "125", "GUI Undo");
         usingPreview();
-        File.WriteAllText(ProjectSettings.GlobalizePath("res://converter-editor-checks.txt"), "Passed: converter parameter GUI, selection after editing, native Undo, preview and restore");
+
+        var list = new ListView { Name = "Items" };
+        root.AddChild(list);
+        list.Owner = root;
+        BindControl(list);
+        var collection = view.Bindings.Last();
+        Check(collection.Kind == ViewBindingKind.Collection && view.GetTarget(collection) == list, "list control shortcut");
+        tree.GetRoot().GetFirstChild().GetNext().Select(0);
+        Invoke("BindingDetails");
+        var keyLabel = details.GetChildren().OfType<Label>().Single(child => child.Text == "条目键");
+        var key = (LineEdit)details.GetChild(keyLabel.GetIndex() + 1);
+        Check(key.Text == "Id", "default item key");
+        key.Text = "ProductId";
+        key.EmitSignal(Control.SignalName.FocusExited);
+        Check(collection.ItemKey == "ProductId", "GUI item key edit");
+        undo.Undo();
+        Check(collection.ItemKey == "Id", "GUI item key Undo");
+        undo.Undo();
+        Check(view.Bindings.Count == 1 && view.Targets.Count == 1, "list target Undo");
+        list.Free();
+        File.WriteAllText(ProjectSettings.GlobalizePath("res://converter-editor-checks.txt"), "Passed: converter parameter GUI, selection after editing, native Undo, preview and restore, list target and key");
         GetTree().Quit();
         void usingPreview()
         {
