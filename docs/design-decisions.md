@@ -2849,6 +2849,8 @@ Godot 编辑器检查通过时仍会报告旧主题 `Themes/Adventure.tres` 引�
 
 **事件归属。** `BindClick`、`BindDismiss`、MVVM 命令和双向写回遵守框架输入保护。直接注册的 Unity `Button.onClick`、Godot `Pressed` 和自定义按键处理由项目负责。建议使用 `BindClick`，或在原生回调执行操作前检查所属 View 的 `IsInteractive`。引擎仍可能派发原生事件或改变控件状态，详见[输入与焦点](site/manual/input-and-focus.md)。
 
+**Godot 滚动条。** 每次页面进入输入保护时，适配器在现有遍历中分别保存 `ScrollContainer` 两条内部滚动条当前的 `MouseFilter` 和 `FocusMode`，再将其设为 `Ignore` 和 `None`。重复加锁保留本次保护前的设置。子页面仍被锁定时，父页面解锁或弹窗返回不会提前恢复滚动条。子页面解锁时恢复本次保存的设置，项目在两次保护间做的调整会保留。布局遍历和原生事件的责任边界保持不变。
+
 **打开新弹窗前检查容器激活状态和输入归属。** 强类型与注册式弹窗在容器的 `IsActive` 为 `false` 或其他 Modal 容器已占用输入时，以 `InvalidOperationException` 失败，不加载资源、不创建遮罩、不占用输入。`EnqueueDialogAsync` 在轮到本次请求时检查。
 
 **隐藏商店时保留未作答的确认框。** 商店隐藏后，确认框和遮罩一起让出输入。商店重新显示时，若其他弹窗已取得输入，保持其归属。否则原确认框重新接收输入。可见性、遮罩和输入归属一起提交，原生写入失败时维持原有状态。

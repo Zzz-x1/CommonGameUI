@@ -7,7 +7,7 @@ public partial class Main
 {
     private sealed class BusyPage : WindowView
     {
-        internal readonly TaskCompletionSource<bool> Save = new();
+        internal TaskCompletionSource<bool> Save = new();
 
         protected override void OnCreate()
         {
@@ -113,22 +113,57 @@ public partial class Main
         var children = await parent.CreateContainerAsync<PanelContainerNode>("Children");
         var child = (await children.OpenAsync(window)).View;
         var childButton = child.GetControl<Button>("Close");
+        var scroll = new ScrollContainer();
+        child.GetRoot().AddChild(scroll);
+        var horizontal = scroll.GetHScrollBar();
+        var vertical = scroll.GetVScrollBar();
+        horizontal.MouseFilter = MouseFilterEnum.Pass;
+        vertical.MouseFilter = MouseFilterEnum.Stop;
+        horizontal.FocusMode = FocusModeEnum.All;
+        vertical.FocusMode = FocusModeEnum.Click;
+
+        void CheckChildLock(string step)
+        {
+            Check(!child.IsInteractive && childButton.MouseFilter == MouseFilterEnum.Ignore, step);
+            Check(horizontal.MouseFilter == MouseFilterEnum.Ignore && vertical.MouseFilter == MouseFilterEnum.Ignore
+                && horizontal.FocusMode == FocusModeEnum.None && vertical.FocusMode == FocusModeEnum.None,
+                step + " on both scrollbars");
+        }
+
         childButton.EmitSignal(BaseButton.SignalName.Pressed);
+        CheckChildLock("Save must lock the child");
         parent.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
         Check(!child.IsInteractive && !parent.IsInteractive, "Page locks");
         parent.Save.SetResult(true);
         while (!parent.IsInteractive) await host.NextFrameAsync();
-        Check(!child.IsInteractive && childButton.MouseFilter == MouseFilterEnum.Ignore,
-            "Parent unlock must preserve the child lock");
+        CheckChildLock("Parent unlock must preserve the child lock");
         var retry = modal.ShowDialogAsync(confirm, "Retry?");
         while (modal.Current == null && !retry.IsCompleted) await host.NextFrameAsync();
         if (retry.IsCompleted) retry.GetResult();
         Check(modal.RequestDismiss(DismissSource.Escape) && !await retry, "Retry dismissal");
-        Check(!child.IsInteractive && childButton.MouseFilter == MouseFilterEnum.Ignore,
-            "Modal return must preserve the child lock");
+        CheckChildLock("Modal return must preserve the child lock");
         child.Save.SetResult(true);
         while (!child.IsInteractive) await host.NextFrameAsync();
         Check(childButton.MouseFilter != MouseFilterEnum.Ignore, "Child unlock");
+        Check(horizontal.MouseFilter == MouseFilterEnum.Pass && vertical.MouseFilter == MouseFilterEnum.Stop
+            && horizontal.FocusMode == FocusModeEnum.All && vertical.FocusMode == FocusModeEnum.Click,
+            "Child unlock must restore scrollbar settings");
+
+        // The project changes navigation while the page is unlocked.
+        horizontal.MouseFilter = MouseFilterEnum.Ignore;
+        horizontal.FocusMode = FocusModeEnum.None;
+        vertical.MouseFilter = MouseFilterEnum.Pass;
+        vertical.FocusMode = FocusModeEnum.All;
+        child.Save = new();
+        childButton.EmitSignal(BaseButton.SignalName.Pressed);
+        CheckChildLock("A second save must lock the child");
+        child.Save.SetResult(true);
+        while (!child.IsInteractive)
+            await host.NextFrameAsync();
+        Check(horizontal.MouseFilter == MouseFilterEnum.Ignore && horizontal.FocusMode == FocusModeEnum.None,
+            "A second save must leave the horizontal scrollbar disabled by the project");
+        Check(vertical.MouseFilter == MouseFilterEnum.Pass && vertical.FocusMode == FocusModeEnum.All,
+            "A second save must restore the current vertical scrollbar settings");
         Check(_errors.Count == 0, "Nested page input");
     }
 }

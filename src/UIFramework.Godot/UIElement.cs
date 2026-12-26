@@ -11,7 +11,7 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         public void Protect(bool blocked)
         {
             if (!GodotObject.IsInstanceValid(button)) return;
-            var state = Defaults.GetValue(button, c => new(c, c.MouseFilter, c.FocusMode));
+            var state = GetState(button);
             state.Blocked = blocked;
             state.Apply();
         }
@@ -26,14 +26,16 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         }
     }
 
-    private sealed record ControlState(Control Control, Control.MouseFilterEnum Mouse, Control.FocusModeEnum Focus)
+    private sealed class ControlState(Control control)
     {
+        internal Control.MouseFilterEnum Mouse = control.MouseFilter;
+        internal Control.FocusModeEnum Focus = control.FocusMode;
         internal bool Interactive = true, Blocked;
 
         internal void Apply()
         {
-            Control.MouseFilter = Interactive && !Blocked ? Mouse : Control.MouseFilterEnum.Ignore;
-            Control.FocusMode = Interactive && !Blocked ? Focus : Control.FocusModeEnum.None;
+            control.MouseFilter = Interactive && !Blocked ? Mouse : Control.MouseFilterEnum.Ignore;
+            control.FocusMode = Interactive && !Blocked ? Focus : Control.FocusModeEnum.None;
         }
     }
     private static readonly ConditionalWeakTable<Control, ControlState> Defaults = new();
@@ -54,7 +56,7 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         _name = control.Name;
         _owned = owned;
         foreach (var child in Enumerate(control))
-            Defaults.GetValue(child, c => new ControlState(c, c.MouseFilter, c.FocusMode));
+            GetState(child);
     }
 
 
@@ -147,12 +149,38 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         VerifyAlive();
         foreach (var control in Enumerate(Control))
         {
-            var state = Defaults.GetValue(control, c => new(c, c.MouseFilter, c.FocusMode));
+            // Mouse/focus gating must not overwrite a business-controlled Button.Disabled value.
+            var state = GetState(control);
             state.Interactive = interactive;
             state.Apply();
-            // Mouse/focus gating must not overwrite a business-controlled Button.Disabled value.
+            // GetChildren() skips the internal scrollbars.
+            if (control is ScrollContainer scroll)
+            {
+                ApplyScrollBar(scroll.GetVScrollBar(), interactive);
+                ApplyScrollBar(scroll.GetHScrollBar(), interactive);
+            }
         }
     }
+
+    private static ControlState GetState(Control control)
+    {
+        return Defaults.GetValue(control, static c => new(c));
+    }
+
+    private static void ApplyScrollBar(ScrollBar bar, bool interactive)
+    {
+        var state = GetState(bar);
+        if (state.Interactive == interactive) return;
+        if (!interactive)
+        {
+            // The project can change navigation between page locks.
+            state.Mouse = bar.MouseFilter;
+            state.Focus = bar.FocusMode;
+        }
+        state.Interactive = interactive;
+        state.Apply();
+    }
+
     public void BringToFront() { if (DisplayWasDestroyed) return; VerifyAlive(); Control.MoveToFront(); }
     public object CaptureOrder() { VerifyAlive(); return Control.GetIndex(); }
     public void RestoreOrder(object order)
