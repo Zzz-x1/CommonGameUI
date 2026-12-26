@@ -78,7 +78,7 @@ public sealed partial class ListViewTests
                 return Task.CompletedTask;
             }));
             host.Tick();
-            var close = panels.CloseAsync(open.GetResult());
+            var close = open.GetResult().CloseAsync();
             host.Tick();
             close.GetResult();
         }

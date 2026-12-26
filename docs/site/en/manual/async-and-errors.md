@@ -4,9 +4,13 @@ Await opening, transitions, answers and closure. Registration, queries and confi
 
 ## When requests run
 
-Calling `OpenAsync`, `CloseAsync`, `SwitchAsync` or a return method only queues the request. Even with cached resources the call itself leaves animation, input and the current page untouched. The Unity and Godot adapters advance the kernel on the UI thread. Once per frame the kernel collects requests, starts eligible work in order and protects the affected input. Requests made from callbacks during that update can start on the next frame. Use [button protection](input-and-focus.md) to block repeated actions before then.
+Calling `OpenAsync`, `CloseAsync`, `CloseAllAsync`, `SwitchAsync` or a return method only queues the request. Even with cached resources the call itself leaves animation, input and the current page untouched. The Unity and Godot adapters advance the kernel on the UI thread. Once per frame the kernel collects requests, starts eligible work in order and protects the affected input. Requests made from callbacks during that update can start on the next frame. Use [button protection](input-and-focus.md) to block repeated actions before then.
 
-Each call has its own token and result. If two callers request the same close, the exit plays once. Before the final commit check, either caller can cancel while the other still closes the window. If both cancel, the kernel stops the exit, restores the window and input, and skips `OnClose()`. Cancellation after the check cannot undo the commit. Dropping an awaitable leaves the request active.
+Each call has its own result. Calls to `CloseAsync` can be canceled independently. If two callers request the same close, the exit plays once. Before the final commit check, either caller can cancel while the other still closes the window. If both cancel, the kernel stops the exit, restores the window and input, and skips `OnClose()`. Cancellation after the check cannot undo the commit. Dropping an awaitable leaves the request active.
+
+`CloseAllAsync()` takes no cancellation token. Once queued, the caller cannot withdraw the clear. Container disposal or context shutdown can still interrupt it. Await the operation to observe cleanup and any errors.
+
+When `CloseAllAsync()` cancels a pending `OpenAsync()`, awaiting the open throws `OperationCanceledException`. The framework skips error logging for normal request cancellation and still reports separate cleanup failures.
 
 ## Usage
 
@@ -25,7 +29,15 @@ await ui.DisposeAsync();
 
 The framework changes state and invokes lifecycle callbacks on the host's UI thread. External tasks can finish on a worker. After success, failure or cancellation, the framework uses the host to resume on the UI thread before handling the result, cleaning up or invoking the next callback.
 
-If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. For example, switch back after a background save before calling `CloseSelfAsync()`.
+If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. Use `this.CloseAsync()` to close the opening current at the time of the call.
+
+If a save must close only the window that started it, capture `Self` before the first `await`. Here the game’s save operation resumes on the UI thread. If the cached View has reopened, the saved handle cannot close its new opening.
+
+```csharp
+var opening = Self;
+await SaveAsync();
+await opening.CloseAsync();
+```
 
 ## Open a page and continue after it closes
 
@@ -50,9 +62,9 @@ Wait from an external flow, not from the window's own, ancestor or descendant ac
 When leaving equipment details, request both registered comparison windows to close and use `WhenAll` to observe both tasks.
 
 ```csharp
-var closeLeft = windows.CloseAsync(left);
-var closeRight = windows.CloseAsync(right);
-await Task.WhenAll(closeLeft, closeRight);
+var closeLeft = left.CloseAsync();
+var closeRight = right.CloseAsync();
+await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 ```
 
 ## Key points
@@ -63,7 +75,7 @@ await Task.WhenAll(closeLeft, closeRight);
 - When a registered page exits, the framework cancels active and queued requests in its child containers. It waits for child animations to stop writing and clean up before playing the exit. New child requests during that interval are cancelled. Reopening a cached page preserves the last committed tab.
 - [Transition effects](transitions.md) are optional. If an effect fails or cancels itself, the framework logs the original exception. Other effects and the window operation continue.
 - If window loading, required layout or native state changes fail, the framework attempts to restore the previous state and propagates the original error. Unsafe visibility, input or order restoration blocks further affected operations and requires explicit disposal.
-- Errors in notifications or cleanup after commit preserve the committed state. Use `UIFailure` to inspect secondary cleanup errors. Operation cancellation stays cancellation.
+- Errors in notifications or cleanup after commit preserve the committed state. Use `UIFailure` to inspect secondary cleanup errors.
 - Avoid Wait/Result and unobserved tasks. Frame observers read only completed results.
 - External duplicate Dispose shares its outcome. Lifecycle callbacks cannot dispose their node/ancestors.
 

@@ -14,7 +14,7 @@ public partial class Main : Control, IUILog
         protected override void OnCreate()
         {
             Label = this.GetControl<Label>("Label");
-            BindClick("Close", CloseSelfAsync);
+            BindClick("Close", () => Self.CloseAsync());
         }
 
         protected override void OnSetArgs(int args)
@@ -77,7 +77,7 @@ public partial class Main : Control, IUILog
     {
         protected override void OnCreate()
         {
-            BindClick("Close", CloseSelfAsync);
+            BindClick("Close", () => Self.CloseAsync());
         }
 
         protected override void OnSetArgs(int value)
@@ -155,7 +155,7 @@ public partial class Main : Control, IUILog
             playing = true;
             return stop.Task;
         });
-        var closing = windows.CloseAsync(reference, cancel.Token);
+        var closing = reference.CloseAsync(cancel.Token);
         Check(!playing && !closing.IsCompleted && view.IsInteractive && close.MouseFilter == mouse, "Close changed input before scheduling");
         while (!playing && !closing.IsCompleted)
             await host.NextFrameAsync();
@@ -176,7 +176,7 @@ public partial class Main : Control, IUILog
         ui.DefaultTransition = UIFramework.Transitions.None;
         close.EmitSignal(BaseButton.SignalName.Pressed);
         Check(view.IsInteractive && close.MouseFilter == MouseFilterEnum.Ignore, "Click binding must initially protect just the button");
-        await windows.CloseAsync(reference);
+        await reference.CloseAsync();
         Check(view.Closed == 1 && loader.Releases == 1, "Close did not release once");
 
         view = new ItemView();
@@ -233,6 +233,7 @@ public partial class Main : Control, IUILog
         var root = view.GetRoot();
         var equipment = (EquipmentView)view.Tabs.GetChild("Equipment");
         Check(equipment.GetRoot() == root.GetNode<Control>("Body/Equipment"), "Embedded display cloned");
+        Check(!view.IsNested && view.Tabs.IsNested && equipment.IsNested, "Embedded ownership");
         var materials = root.GetNode<Control>("Body/Materials");
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         Check(view.Tabs.Children.Count == 1 && !materials.Visible, "Unselected page created or visible");
@@ -256,23 +257,43 @@ public partial class Main : Control, IUILog
         var right = await b;
         Check(left.View.GetRoot().GetIndex() < right.View.GetRoot().GetIndex(), "Card order");
         Check(right.View.GetControl<Label>("Label").Text == "1002", "Card parameters");
-        await cards.HideAsync(left);
+        await left.HideAsync();
         Check(!left.View.GetRoot().IsVisibleInTree() && right.View.IsInteractive, "Isolated input");
-        await cards.ShowAsync(left);
+        await left.ShowAsync();
         right.View.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
         Check(right.View.IsInteractive, "Targeted close protected the window before scheduling");
-        var closeRight = cards.CloseAsync(right);
+        var closeRight = right.CloseAsync();
         Check(!closeRight.IsCompleted && right.View.IsInteractive, "Repeated close changed input before scheduling");
-        await cards.CloseAsync(left);
+        await left.CloseAsync();
         await closeRight;
         await pages.PopAsync();
         Check(equipment.Closes == 1, "Page close count");
+        Check(pages.Children.Count == 0 && root.GetParent().Name == "CacheRoot", "Cache retained the old parent");
+        Check(!root.IsVisibleInTree() && !equipment.IsInteractive, "Cached window left active");
+        await pages.DestroyAsync();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        pages = await ui.Root.CreateContainerAsync<StackContainerNode>("NewPages");
         var again = await pages.PushAsync(bag);
+        Check(again != opening && again.View.Parent == pages && root.GetParent() == pages.GetRoot(), "Cache mount not refreshed");
         Check(again.View.Tabs.GetChild("Materials") == selected && !materials.Visible, "Cached page replaced or visible");
         Check(root == again.View.GetRoot() && equipment.Opens == 2, "Cached page lifetime");
         await pages.PopAsync();
-        await pages.ClearCacheAsync<InventoryView>();
-        Check(loader.Releases == 4 && _errors.Count == 0, "Inventory cleanup");
+        await ui.ClearCacheAsync<InventoryView>();
+        Check(loader.Releases == 4 && _errors.Count == 0 && equipment.State == NodeState.Disposed, "Inventory cleanup");
+
+        var instance = ResourceLoader.Load<PackedScene>("res://Inventory.tscn").Instantiate<Control>();
+        AddChild(instance);
+        var original = instance.GetNode<Control>("Body/Equipment");
+        var owner = new UIFramework.UINode();
+        var card = new UIFramework.UINode();
+        await owner.AttachToAsync(ui.Root, "Room", instance);
+        await card.AttachToAsync(owner, "Equipment", original);
+        Check(card.IsNested, "Borrowed scene child marked independent");
+        await owner.DestroyAsync();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        Check(card.State == NodeState.Disposed && GodotObject.IsInstanceValid(original) &&
+            original == instance.GetNode<Control>("Body/Equipment"), "Owner release destroyed a borrowed child");
+        instance.QueueFree();
     }
 
     void IUILog.Error(string message)

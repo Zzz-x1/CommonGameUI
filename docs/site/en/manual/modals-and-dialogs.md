@@ -53,7 +53,7 @@ bool accepted = await answer;
 
 Use `var page = await modals.OpenAsync(Views.Settings)` for a regular modal. To return to a lower Single opening use `await modals.CloseToAsync(page)`. Only the top can close itself. Each close request can be withdrawn independently before the final commit check. Route Escape through `modals.RequestDismiss(DismissSource.Escape)` and stop processing when it returns `true`. See [input protection](input-and-focus.md).
 
-Suppose A, B and C are open with C on top. You request `CloseToAsync(a)`, then `CloseAsync(b)` and `CloseAsync(c)`. Cancel only the return to A before the final check and both B and C still close. Cancel the close of B as well and only C closes, revealing the original B. The container must be active when a new modal is scheduled to open.
+Suppose A, B and C are open with C on top. You request `CloseToAsync(a)`, then `b.CloseAsync()` and `c.CloseAsync()`. Cancel only the return to A before the final check and both B and C still close. Cancel the close of B as well and only C closes, revealing the original B. The container must be active when a new modal is scheduled to open.
 
 ## Registered windows with transitions
 
@@ -71,7 +71,7 @@ ui.DefaultBackdropFactory = Backdrops.Dim(Observe, duration: .2);
 // Most Modal containers inherit this configuration automatically.
 var details = await modals.OpenAsync<ProductDetailsView>();
 var confirm = await modals.OpenAsync<PurchaseConfirmView>();
-await modals.CloseAsync(confirm);
+await confirm.CloseAsync();
 ```
 
 Confirmation is destroyed by default or cached with KeepAlive; product details retain the same instance. `Shared` reuses one backdrop beneath the current modal. `PerModal` creates a backdrop per window, allowing the background to become darker at each level. Neither mode automatically hides lower windows.
@@ -174,7 +174,7 @@ The project routes Back/Esc according to history, either stepping back or closin
 if (window.Pages.History.Count > 1)
     await window.Pages.PopAsync(playAnimation: true);
 else
-    await modals.CloseAsync(window);
+    await window.CloseAsync();
 ```
 
 Internal switching reuses the outer backdrop without adding Modal layers. Closing the shell cleans the Stack and all history windows. Only the current window is visible in a stable state. Stack transitions may show both windows; pass `playAnimation: false` when no animation is needed.

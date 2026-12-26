@@ -12,7 +12,7 @@ For Unity run `dotnet build src/UIFramework.Generators -c Release -p:UnityProjec
 
 On a host that implements `IUIFrameHost`, define each single-instance window with a plain C# View and a resource path. Here `windows` is an attached Panel. The resource supplies the controls. No generator or MVVM package is required.
 
-The Unity and Godot adapters drive window operations automatically when you use `UI.Create`. Use a Resources prefab path on Unity or a scene path such as `res://Item.tscn` on Godot. In `OnCreate()`, call `BindClick("Close", CloseSelfAsync)` to bind a child button named Close. The root needs a Unity RectTransform or a Godot Control. No business script is required on the root.
+The Unity and Godot adapters drive window operations automatically when you use `UI.Create`. Use a Resources prefab path on Unity or a scene path such as `res://Item.tscn` on Godot. In `OnCreate()`, call `BindClick("Close", () => this.CloseAsync())` to bind a child button named Close. The root needs a Unity RectTransform or a Godot Control. No business script is required on the root.
 
 ```csharp
 public sealed class SettingsView : WindowView { }
@@ -38,12 +38,12 @@ public static class Views
 await windows.OpenAsync(Views.Settings);
 var item = await windows.OpenAsync(Views.Item, 1001);
 await windows.OpenAsync(Views.Item, 1002);
-await windows.CloseAsync(item);
+await item.CloseAsync();
 ```
 
 A new instance runs `OnCreate()`. The framework writes `Parameters`, calls `OnSetArgs`, then calls `OnOpen()`. A parameterless View skips argument delivery. Results registered with `Prepare(load, apply)` apply only after both callbacks return. For animated entry, the framework refreshes the entering page’s bindings with this delivery, prepares layout and plays the animation. Successful playback commits the window and enables interaction subject to input protection. Use `OnEntered` for work that requires successful entry.
 
-Within one Panel, opening the same View type again with arguments calls only `OnSetArgs`. It preserves `Self` and `OpenLifetime`. Failure or cancellation restores `Parameters`. The framework cannot undo business code that already changed controls. Access the live instance through `item.View`. Closing invalidates the reference, cancels the token and calls `OnClose()` once. Bind an `IWindowButton` with `BindClick(button, CloseSelfAsync)` in `OnCreate`. Each close request has its own result. If all callers cancel before the final commit check, the window and `Self` remain valid.
+Within one Panel, opening the same View type again with arguments calls only `OnSetArgs`. It preserves `Self` and `OpenLifetime`. Failure or cancellation restores `Parameters`. The framework cannot undo business code that already changed controls. Access the live instance through `item.View`. Closing invalidates the reference, cancels the token and calls `OnClose()` once. Bind an `IWindowButton` with `BindClick(button, () => this.CloseAsync())` in `OnCreate`. Each close request has its own result. If all callers cancel before the final commit check, the window and `Self` remain valid.
 
 ## Compare two items
 
@@ -53,14 +53,16 @@ Here `cards` is a separate Panel. Use the same instance policy for a given View 
 var card = new Window<ItemView, int>("UI/Item", windowMode: WindowInstanceMode.Multiple);
 var left = await cards.OpenAsync(card, 1001);
 var right = await cards.OpenAsync(card, 1002);
-await cards.HideAsync(left);
-await cards.ShowAsync(left);
-await cards.CloseAsync(right);
+await left.HideAsync();
+await left.ShowAsync();
+await right.CloseAsync();
 ```
+
+To close every comparison together, use `await cards.CloseAllAsync()`. The caller cannot cancel this clear. It includes hidden cards and cancels earlier pending opens. The Panel stays attached. Typed and registered windows close in one commit. A later open through either API runs independently, even in the same frame.
 
 Hiding keeps the opening and its token. Each card processes its own requests in order. A slow close on the left leaves the right card usable. To close both together, issue both calls before awaiting either result.
 
-Closing normally destroys the View. With `cacheMode: NodeCacheMode.KeepAlive`, the container can reuse an idle closed instance. Reopening creates a new reference and token. Access through the old reference fails. If a registered callback is still running, reopening creates a fresh instance. Use `await cards.ClearCacheAsync<ItemView>()` to evict the cached card. A busy instance releases when its callback ends.
+Closing normally destroys the View. With `cacheMode: NodeCacheMode.KeepAlive`, another Panel in the same context can reuse an idle closed instance. Reopening creates a new reference and token. Access through the old reference fails. If a registered callback is still running, reopening creates a fresh instance. Use `await ui.ClearCacheAsync<ItemView>()` to evict the cached card. A busy instance releases when its callback ends.
 
 Typed windows support [enter and exit effects](transitions.md). Updating a visible single instance keeps its current presentation. The following examples use registered nodes.
 
@@ -82,10 +84,10 @@ Follow [Create and mount](concepts.md#create-and-mount) to create a `PanelContai
 ```csharp
 ui.Register<InventoryView>("inventory-resource");
 var inventory = await windows.OpenAsync<InventoryView>();
-await windows.HideAsync(inventory);
+await inventory.HideAsync();
 var same = await windows.OpenAsync<InventoryView>();
 bool exists = windows.TryGet<InventoryView>(out var existing);
-await windows.CloseAsync(inventory);
+await inventory.CloseAsync();
 ```
 
 same, existing and inventory are the same instance. Hide retains node/control state; Open or Show restores visibility. By default Close disposes it and the next Open creates another; KeepAlive enables [closed-instance caching](resources.md#closed-instance-caching). Replace resource strings with Godot res:// paths or Unity Resources paths.
@@ -96,8 +98,8 @@ same, existing and inventory are the same instance. Hide retains node/control st
 ui.Register<CompareView>("compare-resource", windowMode: WindowInstanceMode.Multiple);
 var left = await windows.OpenAsync<CompareView>(new ItemArgs("sword-01"));
 var right = await windows.OpenAsync<CompareView>(new ItemArgs("shield-01"));
-await windows.CloseAsync(left);
-await windows.CloseAsync(right);
+await left.CloseAsync();
+await right.CloseAsync();
 ```
 
 CompareView inherits `UINode<ItemArgs>`; each card receives its own item ID.

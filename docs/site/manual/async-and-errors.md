@@ -4,9 +4,13 @@
 
 ## 请求何时执行
 
-调用 `OpenAsync`、`CloseAsync`、`SwitchAsync` 或返回方法只把请求入队。即使资源已经就绪，调用本身也不会启动动画、禁用输入或切换页面。Unity 和 Godot 适配器在 UI 线程推进内核。内核每帧收集一次请求，按顺序启动可执行的操作并保护关联输入。回调中新增的请求最早在下一帧启动。需要防止同一动作在这之前重复触发时，使用[按钮保护](input-and-focus.md)。
+调用 `OpenAsync`、`CloseAsync`、`CloseAllAsync`、`SwitchAsync` 或返回方法只把请求入队。即使资源已经就绪，调用本身也不会启动动画、禁用输入或切换页面。Unity 和 Godot 适配器在 UI 线程推进内核。内核每帧收集一次请求，按顺序启动可执行的操作并保护关联输入。回调中新增的请求最早在下一帧启动。需要防止同一动作在这之前重复触发时，使用[按钮保护](input-and-focus.md)。
 
-每次调用有自己的令牌和结果。比如两个入口请求关闭同一窗口，退场只播放一次。最终复核通过前，任一入口取消，另一条请求仍能关闭窗口。若两条都取消，内核停止播放、恢复原窗口和交互，不发 `OnClose()`。最终复核通过后，取消不能撤销这次提交。放弃等待也不会撤回请求。
+每次调用有自己的结果。`CloseAsync` 的每个请求都可独立取消。比如两个入口请求关闭同一窗口，退场只播放一次。最终复核通过前，任一入口取消，另一条请求仍能关闭窗口。若两条都取消，内核停止播放、恢复原窗口和交互，不发 `OnClose()`。最终复核通过后，取消不能撤销这次提交。放弃等待也不会撤回请求。
+
+`CloseAllAsync()` 不接收取消令牌。清空入队后，调用方无法撤回。容器销毁或上下文关闭仍可能中断清空。等待返回的操作可确认清理完成并获知错误。
+
+当 `CloseAllAsync()` 取消尚未提交的 `OpenAsync()` 时，调用方通过 `await` 等待该打开请求时会收到 `OperationCanceledException`。框架不为正常的请求取消记录错误。若清理另有失败，仍单独报告。
 
 ## 用法
 
@@ -25,7 +29,15 @@ await ui.DisposeAsync();
 
 框架只在所属 UI 线程修改状态和调用生命周期回调。外部任务可以在工作线程完成。无论成功、失败还是取消，框架都会通过宿主回到 UI 线程，再处理结果、清理资源或调用下一个回调。
 
-在自己的异步方法中，若 `await` 后在工作线程继续执行，请先切回 UI 线程，再访问控件、已绑定的 VM 或框架 API。例如，后台保存完成后要先切回 UI 线程才能调用 `CloseSelfAsync()`。
+在自己的异步方法中，若 `await` 后在工作线程继续执行，请先切回 UI 线程，再访问控件、已绑定的 VM 或框架 API。在 View 内调用 `this.CloseAsync()`，目标是调用时的那次打开。
+
+保存完成时若只想关闭发起保存的那次打开，在第一次 `await` 前先保存 `Self`。以下示例中的保存操作在 UI 线程恢复。即使缓存的 View 已经重开，旧引用也无法关闭新窗口。
+
+```csharp
+var opening = Self;
+await SaveAsync();
+await opening.CloseAsync();
+```
 
 ## 打开页面，等待关闭后继续
 
@@ -50,9 +62,9 @@ await inventory.WaitForCloseAsync(token);
 离开装备详情时，可以先请求关闭两张已注册的对比浮窗，再用 `WhenAll` 等待两个任务的结果。
 
 ```csharp
-var closeLeft = windows.CloseAsync(left);
-var closeRight = windows.CloseAsync(right);
-await Task.WhenAll(closeLeft, closeRight);
+var closeLeft = left.CloseAsync();
+var closeRight = right.CloseAsync();
+await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 ```
 
 ## 要点
@@ -63,7 +75,7 @@ await Task.WhenAll(closeLeft, closeRight);
 - 注册式父页退出时，框架会取消相关子容器正在执行和排队的请求，等子动画停写并清理后再退场。此期间提交的新子请求也会取消。缓存重开时保留上次已提交的标签。
 - [转场效果](transitions.md)是可选的。效果出错或自行取消时记录原异常，其他效果和窗口操作继续。
 - 窗口资源、必要布局或原生状态写入失败时，框架尝试恢复原状态并传播原异常。无法安全恢复显隐、输入或层级时，停止受影响的后续操作并显式销毁。
-- 提交后通知或清理失败时保留已提交状态。通过 `UIFailure` 查看附加清理异常。操作取消仍按取消处理。
+- 提交后通知或清理失败时保留已提交状态。通过 `UIFailure` 查看附加清理异常。
 - 不用 Wait／Result 或未观察任务；帧入口仅在 IsCompleted 后取结果。
 - 外部重复 Dispose 共享结果；生命周期中不能销毁自己或祖先。
 

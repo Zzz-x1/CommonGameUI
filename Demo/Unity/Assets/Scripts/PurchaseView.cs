@@ -1,6 +1,7 @@
 using EngineUI = global::UIFramework.Unity;
 using System.Threading;
 using System.Threading.Tasks;
+using UIFramework;
 using UIFramework.Unity;
 using UIFramework.Mvvm;
 using UIFramework.Mvvm.Unity;
@@ -16,7 +17,7 @@ namespace StarCourt.UnityDemo
         {
             this.GetControl<Text>("Panel/Title").text = ClientStore.Items[Parameters];
             var purchase = this.CreateViewModel<ClientPurchaseVm>("Purchase");
-            purchase.Initialize(App, Parameters, () => App.Modals.CloseAsync(this));
+            purchase.Initialize(App, Parameters, () => this.CloseAsync().AsTask());
             var quantityPicker = this.GetControl<Dropdown>("Panel/Quantity");
             this.GetBinder().TwoWay(quantityPicker, purchase.AsSource().Quantity,
                 apply: static (picker, quantity) => picker.SetValueWithoutNotify(quantity - 1),
@@ -40,7 +41,7 @@ namespace StarCourt.UnityDemo
                 });
             this.BindCommand("Purchase.Close", this.GetControl<Button>("Panel/Close").Bindable().Click);
             this.GetBinder().Command(this.GetControl<Button>("Panel/Buy"), purchase.AsSource().Buy);
-            DismissRequested = _ => App.Modals.CloseAsync(this);
+            DismissRequested = _ => this.CloseAsync().AsTask();
             return Task.CompletedTask;
         }
     }

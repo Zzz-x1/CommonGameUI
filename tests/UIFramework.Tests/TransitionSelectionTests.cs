@@ -97,7 +97,7 @@ public class TransitionSelectionTests
         ui.Register(() => new CounterView { Transition = Transitions.Select(_ => own) }); ui.Register<ArgumentView>(() => new ArgumentView());
         var a = await panels.OpenAsync<CounterView>(); await panels.OpenAsync<ArgumentView>("item");
         Assert.Single(own.Created); Assert.Single(container.Created); Assert.Empty(global.Created);
-        a.Transition = Transitions.Select(_ => Transitions.None); await panels.HideAsync(a); Assert.Single(own.Created);
+        a.Transition = Transitions.Select(_ => Transitions.None); await a.HideAsync(); Assert.Single(own.Created);
         var other = await Attach<PanelContainerNode>(ui.Root); await other.OpenAsync<ArgumentView>("another"); Assert.Single(global.Created);
     });
 
@@ -113,10 +113,10 @@ public class TransitionSelectionTests
         var window = await panels.OpenAsync<CounterView>();
         panels.DefaultTransition = null;
         window.Transition = Transitions.None;
-        await panels.HideAsync(window);
+        await window.HideAsync();
         Assert.Empty(global.Created);
         window.Transition = null;
-        await panels.ShowAsync(window);
+        await window.ShowAsync();
         Assert.Single(global.Created);
     });
 
@@ -135,8 +135,8 @@ public class TransitionSelectionTests
     public Task PanelAndModalExposeEnterExit(bool modal) => FrameTest.Run(async () =>
     {
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView()); var recipe = new Recipe(); ui.DefaultTransition = Transitions.Select(_ => recipe);
-        if (modal) { var c = await Attach<ModalContainerNode>(ui.Root); var n = await c.OpenAsync<CounterView>(); await c.CloseAsync(n); }
-        else { var c = await Attach<PanelContainerNode>(ui.Root); var n = await c.OpenAsync<CounterView>(); await c.HideAsync(n); await c.ShowAsync(n); await c.CloseAsync(n); }
+        if (modal) { var c = await Attach<ModalContainerNode>(ui.Root); var n = await c.OpenAsync<CounterView>(); await n.CloseAsync(); }
+        else { var c = await Attach<PanelContainerNode>(ui.Root); var n = await c.OpenAsync<CounterView>(); await n.HideAsync(); await n.ShowAsync(); await n.CloseAsync(); }
         Assert.All(recipe.Created, c => Assert.Equal(c.Entering ? TransitionPhase.Enter : TransitionPhase.Exit, c.Phase));
         Assert.Equal(modal ? 2 : 4, recipe.Created.Count);
     });
@@ -223,9 +223,9 @@ public class TransitionSelectionTests
             return Transitions.None;
         });
         var panels = await Attach<PanelContainerNode>(ui.Root); var window = await panels.OpenAsync<CounterView>(playAnimation: false);
-        await panels.HideAsync(window, false); Assert.False(window.IsVisible);
+        await window.HideAsync(false); Assert.False(window.IsVisible);
         Assert.Same(window, await panels.OpenAsync<CounterView>(playAnimation: false));
-        await panels.HideAsync(window, false); await panels.ShowAsync(window, false); await panels.CloseAsync(window, false);
+        await window.HideAsync(false); await window.ShowAsync(false); await window.CloseAsync(false);
         Assert.Equal(3, window.Entered); Assert.Equal(3, window.Exited); Assert.Equal(NodeState.Disposed, window.State);
         var stack = await Attach<StackContainerNode>(ui.Root); var a = await stack.PushAsync<CounterView>(playAnimation: false);
         await stack.PushAsync<CounterView>(playAnimation: false); await stack.PushAsync<CounterView>(playAnimation: false);
@@ -233,7 +233,7 @@ public class TransitionSelectionTests
         var tabs = await Attach<TabContainerNode>(ui.Root); await tabs.BindAsync("A", new CounterView()); await tabs.BindAsync("B", new UINode());
         await tabs.SwitchAsync("A", false); await tabs.SwitchAsync("B", false); Assert.Equal("B", tabs.CurrentName);
         var modals = await Attach<ModalContainerNode>(ui.Root); var modal = await modals.OpenAsync<CounterView>(playAnimation: false);
-        await modals.CloseAsync(modal, false); Assert.Null(ui.InputOwner); Assert.Empty(((TestHost)ui.Log).Errors);
+        await modal.CloseAsync(false); Assert.Null(ui.InputOwner); Assert.Empty(((TestHost)ui.Log).Errors);
         Assert.Equal(0, selections);
     });
 

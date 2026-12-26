@@ -15,10 +15,11 @@ Look up signatures/defaults by type; see the [Manual](../manual/concepts.md) for
 
 | Intent | API |
 | --- | --- |
-| Open an independent window and hide/restore it | Panel.OpenAsync/HideAsync/ShowAsync/CloseAsync |
+| Open an independent window and hide/restore it | `panel.OpenAsync` · `window.HideAsync` · `window.ShowAsync` · `window.CloseAsync` |
+| Close all windows in a Panel, Stack or Modal | `container.CloseAllAsync()` |
 | Advance and return through pages | Stack.PushAsync/PopAsync/PopToAsync |
 | Select authored categories | Tab.BindAsync/SwitchAsync(name)/HideAsync |
-| Nest modals and return across layers | Modal.OpenAsync/CloseAsync/CloseToAsync |
+| Nest modals and return across layers | `modals.OpenAsync` · `window.CloseAsync` · `modals.CloseToAsync` |
 | Await a business answer | Modal.ShowDialogAsync + Dialog.Complete |
 | Prepare resources without displaying | Context.PreloadAsync |
 | Create an inactive instance in advance | UIResourceLease.PrewarmInstance |

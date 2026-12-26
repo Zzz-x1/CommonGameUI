@@ -68,7 +68,7 @@ internal sealed partial class UIKernel
     {
         var request = slot.Window!;
         var target = close.Target!;
-        if (request.Action != WindowAction.Close || target.OwnerId != request.Owner.Id) return false;
+        if (request.Action != WindowAction.Close || target.Owner != request.Owner.OpeningOwner) return false;
         Slot? owner;
         if (close.Token.IsCancellationRequested)
         {
@@ -220,6 +220,7 @@ internal sealed partial class UIKernel
                 Schedule(slot);
                 continue;
             }
+            if (slot.Result is MixedClear clear && !JoinRegistered(slot, clear.Joint)) continue;
             _batch[count++] = slot;
         }
         _batch.RemoveRange(count, _batch.Count - count);

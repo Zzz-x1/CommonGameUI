@@ -72,7 +72,7 @@ public partial class DemoApp
         _Notification((int)NotificationWMCloseRequest);
         pass(_tasks.Count == tasks, "global input cannot reenter modal opening");
         await modalOpening;
-        var modalClosing = Modals.CloseAsync(Modals.Current!);
+        var modalClosing = Modals.Current!.CloseAsync();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         _UnhandledKeyInput(new InputEventKey { Keycode = Key.Escape, Pressed = true });
         _Notification((int)NotificationWMCloseRequest);

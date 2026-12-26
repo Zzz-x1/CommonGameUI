@@ -41,7 +41,7 @@ public sealed class ModalKernelTests
 
         internal async Task Exit()
         {
-            await CloseSelfAsync();
+            await Self.CloseAsync();
         }
 
         private Task Ask()
@@ -218,7 +218,7 @@ public sealed class ModalKernelTests
     {
         await using var ui = new UIContext(host, loader, host);
         var (panels, shop) = await AttachShopDialogs(ui);
-        var hide = panels.HideAsync(shop);
+        var hide = shop.HideAsync();
         host.Tick();
         hide.GetResult();
         Assert.False(modal.IsActive);
@@ -234,7 +234,7 @@ public sealed class ModalKernelTests
         Assert.Null(modal.Current);
         Assert.Null(ui.InputOwner);
 
-        var show = panels.ShowAsync(shop);
+        var show = shop.ShowAsync();
         host.Tick();
         show.GetResult();
         var answer = modal.ShowDialogAsync(question, "Leave?");
@@ -254,7 +254,7 @@ public sealed class ModalKernelTests
         var active = modal.ShowDialogAsync(question, "First", cancel.Token);
         host.Tick();
         var next = modal.EnqueueDialogAsync(question, "Second");
-        var hide = panels.HideAsync(shop);
+        var hide = shop.HideAsync();
         host.Tick();
         hide.GetResult();
         cancel.Cancel();
@@ -272,7 +272,7 @@ public sealed class ModalKernelTests
     private async Task<(ModalContainerNode System, Question Reconnect, UIOperation<bool> Result, MemoryFocus Focus)>
         ShowReconnect(UIContext ui, PanelContainerNode panels, WindowRef<Settings> shop, bool showShop)
     {
-        var hide = panels.HideAsync(shop);
+        var hide = shop.HideAsync();
         host.Tick();
         hide.GetResult();
         Assert.Null(ui.InputOwner);
@@ -287,7 +287,7 @@ public sealed class ModalKernelTests
         Assert.True(host.TryFocus(reconnect.Element, focus));
         if (showShop)
         {
-            var show = panels.ShowAsync(shop);
+            var show = shop.ShowAsync();
             host.Tick();
             show.GetResult();
         }
@@ -324,7 +324,7 @@ public sealed class ModalKernelTests
         var confirm = Current;
         var (system, reconnect, result, focus) = await ShowReconnect(ui, panels, shop, showShop);
         var exits = 0;
-        var close = action == "close" ? modal.CloseAsync(confirm.Self, transition: Transitions.Async(_ =>
+        var close = action == "close" ? confirm.Self.CloseAsync(transition: Transitions.Async(_ =>
         {
             exits++;
             return Task.CompletedTask;
@@ -409,7 +409,7 @@ public sealed class ModalKernelTests
         if (!showShop)
         {
             Assert.Null(ui.InputOwner);
-            var show = panels.ShowAsync(shop);
+            var show = shop.ShowAsync();
             host.Tick();
             show.GetResult();
         }
@@ -435,9 +435,9 @@ public sealed class ModalKernelTests
         host.Tick();
         var confirm = Current;
         var (system, reconnect, result, _) = await ShowReconnect(ui, panels, shop, showShop: true);
-        var closeOwner = ownerFirst ? system.CloseAsync(reconnect.Self) : null;
-        var closeShop = modal.CloseAsync(confirm.Self);
-        closeOwner ??= system.CloseAsync(reconnect.Self);
+        var closeOwner = ownerFirst ? reconnect.Self.CloseAsync() : null;
+        var closeShop = confirm.Self.CloseAsync();
+        closeOwner ??= reconnect.Self.CloseAsync();
         host.Tick();
         closeShop.GetResult();
         closeOwner.GetResult();
@@ -479,7 +479,7 @@ public sealed class ModalKernelTests
         Assert.True(confirm.IsInteractive);
         Assert.False(lobby.IsInteractive);
 
-        var hide = panels.HideAsync(shop);
+        var hide = shop.HideAsync();
         host.Tick();
         hide.GetResult();
         host.Tick();
@@ -505,13 +505,13 @@ public sealed class ModalKernelTests
             var otherOpen = otherDialogs.OpenAsync(settings);
             host.Tick();
             var system = otherOpen.GetResult();
-            var show = panels.ShowAsync(shop);
+            var show = shop.ShowAsync();
             host.Tick();
             show.GetResult();
             Assert.Same(system.View, ui.InputOwner);
             Assert.False(confirm.IsInteractive);
             Assert.False(mask.Interactive);
-            var close = otherDialogs.CloseAsync(system);
+            var close = system.CloseAsync();
             host.Tick();
             close.GetResult();
         }
@@ -519,7 +519,7 @@ public sealed class ModalKernelTests
         {
             var display = Assert.IsType<MemoryElement>(confirm.Element);
             var failure = display.EnableFailure = new IOException("restore confirmation");
-            var failed = panels.ShowAsync(shop);
+            var failed = shop.ShowAsync();
             host.Tick();
             Assert.Same(failure, Assert.Throws<IOException>(failed.GetResult));
             Assert.Null(ui.InputOwner);
@@ -528,7 +528,7 @@ public sealed class ModalKernelTests
             Assert.True(nativeLobby.Interactive);
             Assert.Same(failure, Assert.Single(host.Errors));
             display.EnableFailure = null;
-            var retry = panels.ShowAsync(shop);
+            var retry = shop.ShowAsync();
             host.Tick();
             retry.GetResult();
         }
@@ -668,7 +668,7 @@ public sealed class ModalKernelTests
         var gate = new TaskCompletionSource<bool>();
         old.Leave = () => gate.Task;
         old.Close.Click();
-        var close = modal.CloseAsync(old.Self);
+        var close = old.Self.CloseAsync();
         host.Tick();
         close.GetResult();
         var reopen = modal.OpenAsync(new Window<Settings>("Settings", () => new Settings { Page = true },
@@ -896,7 +896,7 @@ public sealed class ModalKernelTests
         var covered = modal.OpenAsync(settings);
         host.Tick();
         Assert.Throws<InvalidOperationException>(() => covered.GetResult());
-        var bad = modal.CloseAsync(view.Self);
+        var bad = view.Self.CloseAsync();
         host.Tick();
         Assert.Throws<InvalidOperationException>(bad.GetResult);
         Assert.Equal("One", Current.Parameters);
@@ -1001,7 +1001,7 @@ public sealed class ModalKernelTests
         host.Tick();
         Assert.Same(view, Current);
         Assert.NotSame(reference, Current.Self);
-        var stale = modal.CloseAsync(reference);
+        var stale = reference.CloseAsync();
         Assert.False(stale.IsCompleted);
         Assert.False(another.IsCompleted);
         Current.Yes.Click();
@@ -1083,7 +1083,7 @@ public sealed class ModalKernelTests
         Assert.False(later.IsCompleted);
         Assert.True(view.IsInteractive);
         Assert.Equal(2, loader.Loaded.Count);
-        _ = modal.CloseAsync(view.Self);
+        _ = view.Self.CloseAsync();
         host.Tick();
         host.Tick();
         Assert.True(modal.RequestDismiss(DismissSource.Escape));
@@ -1179,7 +1179,7 @@ public sealed class ModalKernelTests
         var invitation = modal.EnqueueDialogAsync(question, "Invitation");
         async Task Claim()
         {
-            await modal.CloseAsync(details.GetResult());
+            await details.GetResult().CloseAsync();
             await modal.OpenAsync(new Window<Settings>("Reward"));
         }
         var claim = Claim();
@@ -1231,7 +1231,7 @@ public sealed class ModalKernelTests
         var invite = Current;
         var top = Open();
         invite.Activated = token.Cancel;
-        _ = modal.CloseAsync(top.Self);
+        _ = top.Self.CloseAsync();
         host.Tick();
         Assert.Same(invite, modal.Current);
         Assert.False(answer.IsCompleted);
@@ -1261,7 +1261,7 @@ public sealed class ModalKernelTests
         Assert.Equal(3, rejected);
         Assert.Equal(0, view.Leaves);
         Assert.True(view.IsInteractive);
-        _ = modal.CloseAsync(view.Self);
+        _ = view.Self.CloseAsync();
         host.Tick();
         host.Tick();
         Assert.Null(modal.Current);
@@ -1354,7 +1354,7 @@ public sealed class ModalKernelTests
         var view = opening.View;
         Assert.True(view.IsInteractive && mask.Interactive);
         Assert.False(background.IsInteractive);
-        var close = modal.CloseAsync(opening);
+        var close = opening.CloseAsync();
         host.Tick();
         close.GetResult();
         Assert.True(background.IsInteractive);

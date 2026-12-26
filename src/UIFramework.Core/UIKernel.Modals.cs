@@ -39,7 +39,9 @@ internal sealed partial class UIKernel
 
     private void ReserveModal(Slot slot, ModalContainerNode modal)
     {
-        var opening = slot.Window!.Action == WindowAction.Open;
+        // The other API may already have a later open waiting for this clear.
+        if (slot.Window!.ClosingAll) return;
+        var opening = slot.Window.Action == WindowAction.Open;
         modal.VerifyModal(opening);
         if (!opening || modal.Top != null || ui.PendingModal != null) return;
         ui.PendingModal = modal;
@@ -58,7 +60,7 @@ internal sealed partial class UIKernel
             foreach (var slot in _batch)
                 if (slot.Failure == null && !slot.Token.IsCancellationRequested &&
                     slot.Window is { Owner: not ModalContainerNode } request &&
-                    request.Current == parent && request.Next != parent) return false;
+                    request.Leaves(parent)) return false;
         }
         return true;
     }
@@ -100,7 +102,8 @@ internal sealed partial class UIKernel
                 foreach (var slot in _batch)
                 {
                     if (slot.Failure != null || slot.Window?.Owner != node.Parent) continue;
-                    if (slot.Current == node || slot.Window.Next == node) visible = slot.Window.Next == node;
+                    if (slot.Window.Leaves(node)) visible = false;
+                    else if (slot.Window.Next == node) visible = true;
                 }
             }
             if (!visible) return null;
@@ -108,13 +111,14 @@ internal sealed partial class UIKernel
         return top;
     }
 
-    private void StageModal(Slot slot, WindowRequest request)
+    private void StageBatch(Slot slot, WindowRequest request)
     {
         if (request.Removed != null)
         {
             foreach (var removed in request.Removed)
             {
                 var view = removed.Instance!;
+                if (request.Owner is not ModalContainerNode && !view.LocallyVisible) continue;
                 StageChildren(slot, view, false, false);
                 _changes.Add(new Change(slot, request.Owner, view, null, LifecycleReason.Close, _nextOwner, removal: true));
             }
@@ -150,7 +154,8 @@ internal sealed partial class UIKernel
         }
         if (prior != next)
         {
-            if (prior?.Backdrop != null && prior.Instance == _previousOwner && (request.NewOpening || prior.Backdrop == next?.Backdrop))
+            if (prior?.Backdrop != null && prior.Instance == _previousOwner &&
+                (request.NewOpening || prior.Backdrop == next?.Backdrop))
                 WriteBackdrop(prior.Backdrop, true, true);
             if (next?.Backdrop is { } backdrop)
             {
@@ -194,7 +199,7 @@ internal sealed partial class UIKernel
     {
         var modal = (ModalContainerNode)slot.Key;
         if (slot == _inputChange) ui.PendingModal = null;
-        if (slot.Window!.NewOpening && modal.Openings.Count == 1) ui.TrackModal(modal, true);
+        if (slot.Window!.NewOpening && modal.Openings.Count == 1 && slot.Window.Removed == null) ui.TrackModal(modal, true);
         if (modal.Top == null) ui.TrackModal(modal, false);
         if (_previousOwner?.Parent == modal) _previousOwner.ProtectInput(false);
         slot.Window.Next?.ProtectInput(slot.Window.Destination?.Dialog?.Settled == true);

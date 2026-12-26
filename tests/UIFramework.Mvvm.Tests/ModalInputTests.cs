@@ -101,7 +101,7 @@ public sealed class ModalInputTests
         Assert.Equal((400, 55), (shop.Gold, buyer.Gold));
 
         var play = new TaskCompletionSource();
-        var close = modal.CloseAsync(dialog, transition: Transitions.Async(_ => play.Task));
+        var close = dialog.CloseAsync(transition: Transitions.Async(_ => play.Task));
         Assert.True(target.IsInteractive);
         host.Tick();
         try
@@ -200,7 +200,7 @@ public sealed class ModalInputTests
         });
         using var cancel = new CancellationTokenSource();
         var play = new TaskCompletionSource();
-        var close = panels.CloseAsync(offer, cancel.Token, Transitions.Async(_ => play.Task));
+        var close = offer.CloseAsync(cancel.Token, Transitions.Async(_ => play.Task));
         edit!(150);
         Assert.Equal(150, player.Gold);
         host.Tick();
@@ -246,11 +246,11 @@ public sealed class ModalInputTests
         Assert.False(dialog.View.IsInteractive);
         change(99);
         Assert.Equal(150, player.Gold);
-        var closeSecond = modal.CloseAsync(second.GetResult());
+        var closeSecond = second.GetResult().CloseAsync();
         host.Tick();
         closeSecond.GetResult();
         var play = new TaskCompletionSource();
-        var closeFirst = modal.CloseAsync(dialog, transition: Transitions.Async(_ => play.Task));
+        var closeFirst = dialog.CloseAsync(transition: Transitions.Async(_ => play.Task));
         Assert.True(dialog.View.IsInteractive);
         host.Tick();
         try
@@ -302,7 +302,7 @@ public sealed class ModalInputTests
         int afterBuy = player.Gold;
         lateEdit(42);
         Assert.Equal((250, 250), (afterBuy, player.Gold));
-        var close = modal.CloseAsync(dialog);
+        var close = dialog.CloseAsync();
         host.Tick();
         close.GetResult();
         lateEdit(75);

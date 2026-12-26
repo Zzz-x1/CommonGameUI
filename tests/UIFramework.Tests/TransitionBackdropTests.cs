@@ -84,7 +84,7 @@ public class TransitionBackdropTests
         var change = tabs.SwitchAsync("Materials");
         var queued = tabs.SwitchAsync("Materials", playAnimation: false);
         FrameTest.Tick();
-        var close = panels.CloseAsync(shop, playAnimation: false);
+        var close = shop.CloseAsync(playAnimation: false);
         Assert.False(stop.IsCancellationRequested);
         FrameTest.Tick();
         var late = tabs.SwitchAsync("Materials", playAnimation: false);
@@ -113,6 +113,7 @@ public class TransitionBackdropTests
         Assert.Equal((true, false, false, 0, "Equipment"),
             (before.IsCancellationRequested, before.IsCompleted, before.IsCached, before.cleanups, tabs.CurrentName));
         Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.Empty(Assert.IsType<TestHost>(ui.Log).Errors);
         Assert.Equal(1, cleanups);
         // Entered counts OnEnteringAsync, which precedes animation.
         Assert.Equal(1, next.Entered);
@@ -139,8 +140,8 @@ public class TransitionBackdropTests
         {
             var panels = await Attach<PanelContainerNode>(ui.Root);
             shop = await panels.OpenAsync<CounterView>();
-            await panels.HideAsync(shop);
-            close = () => panels.CloseAsync(shop);
+            await shop.HideAsync().AsTask();
+            close = () => shop.CloseAsync().AsTask();
         }
         else if (route == "stack")
         {
@@ -205,14 +206,14 @@ public class TransitionBackdropTests
         var right = b.SwitchAsync("Item");
         FrameTest.Tick();
         using var cancel = new CancellationTokenSource();
-        var close = panels.CloseAsync(shop, cancellationToken: cancel.Token);
+        var close = shop.CloseAsync(cancellationToken: cancel.Token);
         FrameTest.Tick();
         cancel.Cancel();
         bool held = stops == 2 && !close.IsCompleted && !shop.IsInteractive;
         releases.SetResult(true);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => left);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => right);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => close);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await close);
         Assert.True(held);
         Assert.True(shop.IsInteractive);
         await a.SwitchAsync("Item", playAnimation: false);
@@ -231,13 +232,13 @@ public class TransitionBackdropTests
         var stack = await Attach<StackContainerNode>(ui.Root);
         var lobby = await stack.PushAsync<ArgumentView>("home");
         var shop = hidden ? await panels.OpenAsync<CounterView>() : await stack.PushAsync<CounterView>();
-        if (hidden) await panels.HideAsync(shop);
+        if (hidden) await shop.HideAsync().AsTask();
         var tabs = await Attach<TabContainerNode>(shop);
         var release = new TaskCompletionSource<bool>();
         await tabs.BindAsync("Details", new CounterView { Transition = Transitions.Async(_ => release.Task) });
         var change = tabs.SwitchAsync("Details");
         FrameTest.Tick();
-        var closing = hidden ? panels.CloseAsync(shop) : stack.PopToAsync(lobby);
+        var closing = hidden ? shop.CloseAsync().AsTask() : stack.PopToAsync(lobby);
         FrameTest.Tick();
         var disposal = hidden ? shop.DisposeAsync() : lobby.DisposeAsync();
         release.SetResult(true);
@@ -263,13 +264,13 @@ public class TransitionBackdropTests
         await tabs.BindAsync("Details", target, new MemoryElement { RestoreOrderFailure = failure });
         var change = tabs.SwitchAsync("Details");
         FrameTest.Tick();
-        var closing = panels.CloseAsync(shop);
+        var closing = shop.CloseAsync();
         FrameTest.Tick();
         release.SetResult(true);
         var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => change);
         Assert.Contains(failure, UIFailure.GetSecondaryExceptions(canceled));
-        var first = await Record.ExceptionAsync(() => closing);
-        var retry = await Record.ExceptionAsync(() => panels.CloseAsync(shop));
+        var first = await Record.ExceptionAsync(async () => await closing);
+        var retry = await Record.ExceptionAsync(async () => await shop.CloseAsync());
         Assert.False(shop.IsCached);
         Assert.Same(failure, first);
         Assert.Same(failure, retry);
@@ -281,15 +282,15 @@ public class TransitionBackdropTests
         ui.DefaultBackdropFactory = global; ui.Register(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var modals = await Attach<ModalContainerNode>(ui.Root);
         var first = await modals.OpenAsync<CounterView>(); Assert.Same(global.Displays[0], modals.CurrentBackdrop);
-        await modals.CloseAsync(first);
+        await first.CloseAsync();
         modals.ConfigureBackdrop(local, ModalBackdropMode.PerModal);
         var second = await modals.OpenAsync<CounterView>(); Assert.Same(local.Displays[0], modals.CurrentBackdrop);
-        await modals.CloseAsync(second);
+        await second.CloseAsync();
         modals.DisableBackdrop(); var without = await modals.OpenAsync<CounterView>(); Assert.Null(modals.CurrentBackdrop);
-        await modals.CloseAsync(without);
+        await without.CloseAsync();
         modals.UseDefaultBackdrop(ModalBackdropMode.PerModal);
         var restored = await modals.OpenAsync<CounterView>(); Assert.Equal(ModalBackdropMode.PerModal, modals.BackdropMode);
-        Assert.Same(global.Displays[1], modals.CurrentBackdrop); await modals.CloseAsync(restored);
+        Assert.Same(global.Displays[1], modals.CurrentBackdrop); await restored.CloseAsync();
         Assert.All(global.Displays.Concat(local.Displays), display => Assert.Equal(1, display.Disposals));
     });
 
@@ -310,8 +311,8 @@ public class TransitionBackdropTests
         var modals = await Attach<ModalContainerNode>(ui.Root); var a = await modals.OpenAsync<CounterView>();
         var shared = modals.CurrentBackdrop; ui.DefaultBackdropFactory = null;
         var b = await modals.OpenAsync<CounterView>(); Assert.Same(shared, modals.CurrentBackdrop);
-        ui.DefaultBackdropFactory = next; await modals.CloseAsync(b); Assert.Same(shared, modals.CurrentBackdrop);
-        Assert.Empty(next.Displays); await modals.CloseAsync(a); Assert.Equal(1, old.Displays[0].Disposals);
+        ui.DefaultBackdropFactory = next; await b.CloseAsync(); Assert.Same(shared, modals.CurrentBackdrop);
+        Assert.Empty(next.Displays); await a.CloseAsync(); Assert.Equal(1, old.Displays[0].Disposals);
         await modals.OpenAsync<CounterView>(); Assert.Same(next.Displays[0], modals.CurrentBackdrop);
     });
 
@@ -321,8 +322,8 @@ public class TransitionBackdropTests
         var modals = await Attach<ModalContainerNode>(ui.Root); var lower = await modals.OpenAsync<CounterView>();
         Assert.Null(modals.CurrentBackdrop); var factory = new Factory(); ui.DefaultBackdropFactory = factory;
         var upper = await modals.OpenAsync<CounterView>(); var shared = modals.CurrentBackdrop;
-        await modals.CloseAsync(upper); Assert.Same(shared, modals.CurrentBackdrop); Assert.True(factory.Displays[0].Visible);
-        await modals.CloseAsync(lower); Assert.Equal(1, factory.Displays[0].Disposals); Assert.Null(modals.CurrentBackdrop);
+        await upper.CloseAsync(); Assert.Same(shared, modals.CurrentBackdrop); Assert.True(factory.Displays[0].Visible);
+        await lower.CloseAsync(); Assert.Equal(1, factory.Displays[0].Disposals); Assert.Null(modals.CurrentBackdrop);
     });
 
     [Fact] public Task PerModalUsesNewDefaultOnlyForNewDisplaysAndFailureIsNotReplaced() => FrameTest.Run(async () =>
@@ -331,7 +332,7 @@ public class TransitionBackdropTests
         ui.DefaultBackdropFactory = first; var modals = await Attach<ModalContainerNode>(ui.Root); modals.UseDefaultBackdrop(ModalBackdropMode.PerModal);
         var a = await modals.OpenAsync<CounterView>(); ui.DefaultBackdropFactory = second;
         var b = await modals.OpenAsync<CounterView>(); Assert.Same(second.Displays[0], modals.CurrentBackdrop);
-        await modals.CloseAsync(b); Assert.Same(first.Displays[0], modals.CurrentBackdrop);
+        await b.CloseAsync(); Assert.Same(first.Displays[0], modals.CurrentBackdrop);
         var error = new IOException("default backdrop"); ui.DefaultBackdropFactory = new Factory { Failure = error };
         Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => modals.OpenAsync<CounterView>()));
         Assert.Same(a, modals.Current); Assert.Same(first.Displays[0], modals.CurrentBackdrop);
@@ -367,7 +368,7 @@ public class TransitionBackdropTests
 
         window = new TaskCompletionSource<bool>(); backdrop = new TaskCompletionSource<bool>();
         var display = factory.Displays[0]; display.HidePlay = token => backdrop.Task.WaitAsync(token);
-        var closing = modals.CloseAsync(view);
+        var closing = view.CloseAsync();
         FrameTest.Tick();
         Assert.True(recipe.Runs.Last().Started); Assert.Equal(1, display.Hides); Assert.False(view.IsInteractive);
         backdrop.SetResult(true); Assert.False(closing.IsCompleted); Assert.Same(view, modals.Current);
@@ -407,7 +408,7 @@ public class TransitionBackdropTests
         modals.DefaultTransition = recipe;
         if (opening) factory.Configure = display => display.ShowPlay = BackdropPlay;
         else factory.Displays[0].HidePlay = BackdropPlay;
-        Task operation = opening ? modals.OpenAsync<CounterView>() : modals.CloseAsync(view!);
+        Task operation = opening ? modals.OpenAsync<CounterView>() : view!.CloseAsync().AsTask();
         FrameTest.Tick();
         var display = Assert.Single(factory.Displays);
         try
@@ -458,7 +459,7 @@ public class TransitionBackdropTests
         else factory.Displays[0].HidePlay = Play;
         using var cancellation = new CancellationTokenSource();
         Task operation = opening ? modals.OpenAsync<CounterView>(cancellationToken: cancellation.Token)
-            : modals.CloseAsync(view!, cancellationToken: cancellation.Token);
+            : view!.CloseAsync(cancellationToken: cancellation.Token).AsTask();
         FrameTest.Tick();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(2)));
@@ -612,7 +613,7 @@ public class TransitionBackdropTests
         await using var ui = Create(); var panels = await Attach<PanelContainerNode>(ui.Root); var recipe = new Recipe(); panels.DefaultTransition = recipe;
         ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple); var a = await panels.OpenAsync<CounterView>(); var b = await panels.OpenAsync<CounterView>();
         Assert.NotSame(recipe.Runs[0], recipe.Runs[1]); Assert.Same(a, recipe.Runs[0].Context.Node); Assert.Same(b, recipe.Runs[1].Context.Node);
-        await panels.HideAsync(a); await panels.ShowAsync(a);
+        await a.HideAsync(); await a.ShowAsync();
         Assert.Equal(LifecycleReason.Hide, recipe.Runs[2].Context.Reason); Assert.Equal(LifecycleReason.Show, recipe.Runs[3].Context.Reason);
     });
     [Theory] [InlineData(ModalBackdropMode.Shared, 1)] [InlineData(ModalBackdropMode.PerModal, 2)]
@@ -622,10 +623,10 @@ public class TransitionBackdropTests
         var a = await modals.OpenAsync<CounterView>(); var first = modals.CurrentBackdrop; var b = await modals.OpenAsync<CounterView>();
         Assert.Equal(count, factory.Displays.Count); Assert.Equal(mode == ModalBackdropMode.Shared, ReferenceEquals(first, modals.CurrentBackdrop));
         Assert.All(factory.Displays, display => Assert.Equal(1, display.Shows));
-        await modals.CloseAsync(b); Assert.Same(first, modals.CurrentBackdrop); Assert.True(a.IsInteractive);
+        await b.CloseAsync(); Assert.Same(first, modals.CurrentBackdrop); Assert.True(a.IsInteractive);
         Assert.Equal(mode == ModalBackdropMode.Shared ? 0 : 1, factory.Displays.Sum(display => display.Hides));
         Assert.Equal(mode == ModalBackdropMode.Shared ? 0 : 1, factory.Displays.Sum(d => d.Disposals));
-        await modals.CloseAsync(a); Assert.Null(modals.CurrentBackdrop); Assert.All(factory.Displays, d => Assert.Equal(1, d.Disposals));
+        await a.CloseAsync(); Assert.Null(modals.CurrentBackdrop); Assert.All(factory.Displays, d => Assert.Equal(1, d.Disposals));
     });
     [Fact] public Task DismissCompletesDialogWithBusinessResultAndNonDismissibleReturnsFalse() => FrameTest.Run(async () =>
     {
@@ -674,7 +675,7 @@ public class TransitionBackdropTests
         var modal = await modals.OpenAsync<CounterView>();
         var backdrop = factory.Displays[0];
         var primary = backdrop.HideFailure = new IOException("hide");
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => modals.CloseAsync(modal, playAnimation: false)));
+        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(async () => await modal.CloseAsync(playAnimation: false)));
         Assert.Same(modal, modals.Current);
         Assert.True(modal.IsVisible && backdrop.Visible && backdrop.Interactive);
     });
@@ -690,7 +691,7 @@ public class TransitionBackdropTests
         var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); var factory = new Factory(); modals.ConfigureBackdrop(factory); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var node = await modals.OpenAsync<CounterView>(); var primary = new IOException("content"); var secondary = new InvalidOperationException("backdrop");
         node.DisposeFailure = primary; factory.Displays[0].DisposeFailure = secondary;
-        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(() => modals.CloseAsync(node)));
+        Assert.Same(primary, await Assert.ThrowsAsync<IOException>(async () => await node.CloseAsync()));
         Assert.Contains(secondary, UIFailure.GetSecondaryExceptions(primary)); Assert.Null(modals.Current); Assert.Null(modals.CurrentBackdrop); await ui.DisposeAsync();
     });
 
@@ -721,7 +722,7 @@ public class TransitionBackdropTests
         await using var ui = Create(); var modals = await Attach<ModalContainerNode>(ui.Root); var factory = new Factory(); modals.ConfigureBackdrop(factory); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var node = await modals.OpenAsync<CounterView>(); var backdrop = factory.Displays[0];
         var original = new IOException("hide"); var secondary = new InvalidOperationException("restore"); backdrop.HideFailure = original; backdrop.RestoreFailure = secondary;
-        Assert.Same(original, await Assert.ThrowsAsync<IOException>(() => modals.CloseAsync(node, playAnimation: false)));
+        Assert.Same(original, await Assert.ThrowsAsync<IOException>(async () => await node.CloseAsync(playAnimation: false)));
         Assert.Contains(secondary, UIFailure.GetSecondaryExceptions(original)); Assert.Same(node, modals.Current);
     });
     [Fact]
@@ -774,17 +775,17 @@ public class TransitionBackdropTests
         Assert.Throws<InvalidOperationException>(() => modals.DisableBackdrop()); Assert.Throws<InvalidOperationException>(() => modals.UseDefaultBackdrop());
         gate.SetResult(true); var node = await pending; Assert.Throws<InvalidOperationException>(() => modals.ConfigureBackdrop(new Factory()));
         Assert.Throws<InvalidOperationException>(() => modals.DisableBackdrop()); Assert.Throws<InvalidOperationException>(() => modals.UseDefaultBackdrop());
-        await modals.CloseAsync(node);
+        await node.CloseAsync();
     });
     [Fact] public Task ParentInputLocksAlsoGateBackdropRequests() => FrameTest.Run(async () =>
     {
         await using var ui = Create(); var panel = await Attach<PanelContainerNode>(ui.Root); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple); var shell = await panel.OpenAsync<CounterView>();
         var modals = await Attach<ModalContainerNode>(shell); var factory = new Factory(); modals.ConfigureBackdrop(factory); await modals.OpenAsync<CounterView>();
         var recipe = new Recipe(); var gate = new TaskCompletionSource<bool>(); recipe.Play = (_, t) => gate.Task.WaitAsync(t); shell.Transition = recipe;
-        var pending = panel.HideAsync(shell);
+        var pending = shell.HideAsync();
         FrameTest.Tick();
         Assert.False(factory.Displays[0].Interactive); gate.SetResult(true); await pending;
-        Assert.False(factory.Displays[0].Visible); await panel.ShowAsync(shell); Assert.True(factory.Displays[0].Interactive); Assert.True(factory.Displays[0].Visible);
+        Assert.False(factory.Displays[0].Visible); await shell.ShowAsync(); Assert.True(factory.Displays[0].Interactive); Assert.True(factory.Displays[0].Visible);
     });
     [Fact] public Task ModalPreparationBlocksBackgroundInputWithoutPrematureDeactivation() => FrameTest.Run(async () =>
     {
@@ -793,7 +794,7 @@ public class TransitionBackdropTests
         var pending = modals.OpenAsync<CounterView>();
         FrameTest.Tick();
         Assert.True(page.IsActive); Assert.False(page.IsInteractive); Assert.Null(ui.InputOwner);
-        gate.SetResult(true); var modal = await pending; Assert.False(page.IsActive); await modals.CloseAsync(modal); Assert.True(page.IsInteractive);
+        gate.SetResult(true); var modal = await pending; Assert.False(page.IsActive); await modal.CloseAsync(); Assert.True(page.IsInteractive);
     });
     [Fact] public Task CancelingModalAnimationReleasesGlobalInputBlock() => FrameTest.Run(async () =>
     {
@@ -829,9 +830,10 @@ public class TransitionBackdropTests
         var entering = tabs.SwitchAsync("Page");
         FrameTest.Tick();
         Assert.True(Assert.Single(recipe.Runs).Started);
-        await node.DisposeAsync();
+        await tabs.DisposeAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => entering.WaitAsync(TimeSpan.FromSeconds(2)));
         Assert.True(Assert.Single(recipe.Runs).Restored); Assert.Equal(NodeState.Disposed, node.State); Assert.Null(tabs.Current);
+        tabs = await Attach<TabContainerNode>(ui.Root);
         await tabs.BindAsync("Next", new UINode(), new MemoryElement()); await tabs.SwitchAsync("Next");
         Assert.True(tabs.Current!.IsInteractive);
     });

@@ -1,6 +1,6 @@
 namespace UIFramework;
 
-internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo, Restore, Expire }
+internal enum WindowAction { Open, Close, Hide, Show, Pop, PopTo, Restore, Expire, CloseAll }
 
 // One record per request, including parameter updates that reuse the opening.
 // A loader has no right to apply data just because its opening is still current.
@@ -12,6 +12,7 @@ internal sealed partial class WindowRequest
     internal List<UIOperation>? Dependencies;
     internal readonly ContainerNode Owner;
     internal readonly WindowAction Action;
+    internal bool ClosingAll => Action == WindowAction.CloseAll;
     internal IUITransition? Transition;
     private WindowChannel? _channel;
     private readonly WindowInstanceMode _mode;
@@ -20,16 +21,23 @@ internal sealed partial class WindowRequest
     internal IReadOnlyList<WindowRef>? Removed => _removed;
     internal bool MayRemove => StackReturn || _removed != null || Owner is ModalContainerNode;
     internal bool WaitingForRemoval;
-    internal object Key => Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : (object?)_channel ?? Owner;
+    internal object Key => ClosingAll || Owner is StackContainerNode or ModalContainerNode or EmbeddedTabs ? Owner : (object?)_channel ?? Owner;
     internal UINode? Current => Owner switch
     {
         EmbeddedTabs group => group.Selected?.View,
         StackContainerNode or ModalContainerNode => Owner.Top?.Instance,
+        _ when ClosingAll => Owner.Top?.Instance,
         _ => _channel!.Current?.Instance
     };
     internal PageView? Next;
     internal LifecycleReason Reason;
     internal bool Returning => Action == WindowAction.Pop;
+
+    internal bool Leaves(UINode node)
+    {
+        if (!ClosingAll) return Current == node && Next != node;
+        return node.Parent == Owner && node is WindowViewBase && node != Next;
+    }
     private bool StackReturn => Action == WindowAction.PopTo && Owner is StackContainerNode;
     internal bool Revoked
     {
@@ -42,6 +50,7 @@ internal sealed partial class WindowRequest
     internal WindowViewBase? View;
     internal bool NewOpening;
     private readonly string? _path;
+    internal object? CacheFactory;
     private readonly Func<WindowChannel, WindowViewBase?, WindowRef>? _factory;
     private readonly Action<WindowRef>? _configure;
     private CancellationTokenSource? _preparation;
@@ -74,7 +83,7 @@ internal sealed partial class WindowRequest
     internal bool SameChannel(WindowRequest other)
     {
         if (Owner != other.Owner) return false;
-        if (Owner is not PanelContainerNode || _channel == other._channel) return true;
+        if (ClosingAll || other.ClosingAll || Owner is not PanelContainerNode || _channel == other._channel) return true;
         return _channel != null && _channel.ViewType == other._channel?.ViewType &&
             (_factory == null || _mode == WindowInstanceMode.Single) &&
             (other._factory == null || other._mode == WindowInstanceMode.Single) &&
@@ -278,6 +287,11 @@ internal sealed partial class WindowRequest
     private bool PrepareWindow(CancellationToken token)
     {
         if (Owner is EmbeddedTabs tabs) return AdvanceTab(tabs, token);
+        if (Action == WindowAction.CloseAll)
+        {
+            Reason = LifecycleReason.Close;
+            return true;
+        }
         if (Action == WindowAction.Restore)
         {
             Next = Owner.Top?.Instance;
@@ -328,7 +342,9 @@ internal sealed partial class WindowRequest
             }
             else
             {
-                var cached = _resource == null ? Owner.TakeWindow(_channel) : null;
+                var cached = _resource == null && CacheFactory != null
+                    ? (WindowViewBase?)Context.TakeCached(_channel.ViewType, _path, CacheFactory, _mode)
+                    : null;
                 if (cached == null && _resource == null)
                 {
                     Observe(Context.Loader.LoadAsync(_path!, LoadToken), resource: true);
@@ -340,9 +356,12 @@ internal sealed partial class WindowRequest
                 if (cached == null && view.State != NodeState.Detached) throw new InvalidOperationException("Expected a fresh view.");
                 View = view;
                 NewOpening = true;
-                if (cached == null)
+                if (cached != null) cached.ReuseIn(Owner);
+                else
                 {
                     var element = _resource!.Instantiate(Owner.Element);
+                    view.CacheFactory = CacheFactory;
+                    view.CacheInstanceMode = _mode;
                     view.RegisteredType = _channel.ViewType;
                     view.CacheMode = _channel.Cache;
                     view.ResourceLease = new UIResourceLease(Context, _resource, _resource.Dispose);
@@ -389,6 +408,21 @@ internal sealed partial class WindowRequest
         return true;
     }
 
+    internal void MoveCachedDisplays(UIKernel kernel)
+    {
+        if (StackReturn)
+        {
+            var history = Owner.Openings;
+            for (int i = history.Count - 1; i >= 0 && history[i] != Opening; i--)
+                kernel.MoveToCache(history[i].Instance);
+        }
+        else if (_removed != null)
+        {
+            foreach (var entry in _removed)
+                kernel.MoveToCache(entry.Instance);
+        }
+    }
+
     internal void Publish(long order)
     {
         if (_pages != null)
@@ -418,6 +452,12 @@ internal sealed partial class WindowRequest
             }
         }
         RemoveOpenings();
+        if (_removed != null)
+        {
+            foreach (var entry in _removed)
+                if (entry.Instance!.CacheMode == NodeCacheMode.KeepAlive)
+                    entry.Evicted = (WindowViewBase?)Context.StoreCached(entry.Instance);
+        }
         if (NewOpening)
         {
             _channel!.Current = Opening;
@@ -483,13 +523,17 @@ internal sealed partial class WindowRequest
         {
             try
             {
-                if (discard) await entry.Instance!.DisposeAsync();
-                else await Owner.Retire(entry);
+                var release = discard || entry.Instance!.CacheMode == NodeCacheMode.None
+                    ? entry.Instance!.DisposeAsync()
+                    : entry.Evicted?.Evict() ?? default;
+                entry.Evicted = null;
+                if (release.IsCompleted) release.GetAwaiter().GetResult();
+                else await new UIContext.CleanupTask(Context.Host, release.AsTask());
             }
             catch (Exception error) { Record(error); }
             if (entry.Backdrop != null)
             {
-                try { await ReleaseBackdrop(entry); }
+                try { await new UIContext.CleanupTask(Context.Host, ReleaseBackdrop(entry).AsTask()); }
                 catch (Exception error) { Record(error); }
             }
             entry.Detach();

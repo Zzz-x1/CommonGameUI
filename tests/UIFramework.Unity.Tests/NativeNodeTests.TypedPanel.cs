@@ -21,7 +21,7 @@ namespace UIFramework.Tests.Unity
             protected override void OnCreate()
             {
                 Label = this.GetControl<Text>("Label");
-                BindClick("Close", CloseSelfAsync);
+                BindClick("Close", () => Self.CloseAsync());
             }
 
             protected override void OnSetArgs(int item)
@@ -77,7 +77,7 @@ namespace UIFramework.Tests.Unity
                 playing = true;
                 return stop.Task;
             });
-            var pending = _windows.CloseAsync(reference, cancel.Token, transition);
+            var pending = reference.CloseAsync(cancel.Token, transition);
             Assert.IsFalse(playing || pending.IsCompleted);
             Assert.IsTrue(view.IsInteractive && close.IsInteractable());
             while (!playing && !pending.IsCompleted)
@@ -96,7 +96,7 @@ namespace UIFramework.Tests.Unity
             close.onClick.Invoke();
             Assert.IsTrue(view.IsInteractive);
             Assert.IsFalse(close.IsInteractable(), "The click binding protects only its own button until scheduling.");
-            var joined = _windows.CloseAsync(reference);
+            var joined = reference.CloseAsync();
             while (!joined.IsCompleted)
                 yield return null;
             joined.GetResult();

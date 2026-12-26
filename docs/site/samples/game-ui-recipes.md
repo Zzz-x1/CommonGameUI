@@ -39,7 +39,7 @@ if (accepted)
 }
 ```
 
-确认后先保存购买结果，再打开奖励。奖励关闭按钮调用 CloseAsync(this)，恢复其下的商品详情。来源动画选择见[转场](../manual/transitions.md)。
+确认后先保存购买结果，再打开奖励。奖励关闭按钮调用 this.CloseAsync()，恢复其下的商品详情。来源动画选择见[转场](../manual/transitions.md)。
 
 ## 两张装备对比卡
 
@@ -61,3 +61,36 @@ await tabs.SwitchAsync(selected);
 项目保存 selected，展开时恢复原页；操作期间禁用挂载外的收起与关闭按钮。
 
 [Modal](../manual/modals-and-dialogs.md) · [Panel](../manual/panels.md) · [转场](../manual/transitions.md)
+
+## 比赛结束时关闭菜单并打开结算页
+
+把 HUD 放在独立层。在 HUD 的 `OnCreate()` 中绑定背包按钮，通过 Panel 打开背包。按钮绑定会观察打开请求的结果，包括取消。
+
+```csharp
+BindClick("Inventory", () => panels.OpenAsync(Views.Inventory));
+```
+
+玩家刚点击背包就收到比赛结束事件。游戏在同一帧依次请求清空、打开结算页和显示注册式通知。
+
+```csharp
+var clear = panels.CloseAllAsync();
+var showResult = panels.OpenAsync(Views.Result, result);
+var notify = panels.OpenAsync<NotificationView>();
+await Task.WhenAll(clear.AsTask(), showResult.AsTask(), notify);
+```
+
+内核取消尚未提交的背包请求。调用方无法撤回清空。结算页仍在加载时，清空可以先完成。结算页和通知各自打开，可分别取消。清空成功后，如果两页都打开失败，Panel 保持为空。`Task.WhenAll` 让游戏同时观察这三项操作的结果。
+
+## 查看背包时匹配成功
+
+把加载弹窗和宿主放在 `screens` 之外的常驻层。`PrepareBattleAsync` 由游戏提供，按需切换场景，等待初始化，在 UI 线程返回当前战斗面板。战斗界面准备好之前，加载弹窗一直持有输入。
+
+```csharp
+var loading = await persistentModals.OpenAsync(Views.Loading);
+await screens.CloseAllAsync();
+var battlePanel = await game.PrepareBattleAsync(match);
+await battlePanel.OpenAsync(Views.Battle, match);
+await loading.CloseAsync();
+```
+
+准备失败时保留加载页，由游戏的错误处理逻辑把转圈提示换成“重试”和“返回”。等所选目标准备就绪后再关闭加载页。

@@ -289,12 +289,12 @@ public class RuntimeTests
             ui.Register(() => new UINode(), cacheMode: NodeCacheMode.KeepAlive);
             var windows = new PanelContainerNode(); await windows.AttachAsync(ui.Root, "Windows");
             var node = await windows.OpenAsync<UINode>(); var vm = node.CreateViewModel<ClosingVm>("Dialog");
-            vm.Action = token => windows.CloseAsync(node, cancellationToken: token);
+            vm.Action = token => node.CloseAsync(cancellationToken: token).AsTask();
             var click = new Click(); node.BindCommand("Dialog.Close", click); click.Press();
             await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));
             Assert.True(node.IsCached); Assert.Equal(0, vm.Disposals);
             Assert.Same(node, await windows.OpenAsync<UINode>()); Assert.Same(vm, node.GetViewModel<ClosingVm>("Dialog"));
-            click.Press(); await runtime.WhenIdleAsync(); await windows.ClearCacheAsync(); Assert.Equal(1, vm.Disposals);
+            click.Press(); await runtime.WhenIdleAsync(); await ui.ClearCacheAsync(); Assert.Equal(1, vm.Disposals);
         });
     }
 
@@ -318,7 +318,7 @@ public class RuntimeTests
             node.BindCommand("Order.Close", button);
             button.Press();
             Assert.False(button.Enabled);
-            await windows.CloseAsync(node);
+            await node.CloseAsync();
             node.SetViewModel("Order", current);
             Assert.Same(node, await windows.OpenAsync<UINode>());
             Assert.True(button.Enabled);
@@ -358,13 +358,13 @@ public class RuntimeTests
             var item = new OwnedVm();
             vm.Items.Add(item);
             Assert.Same(item, Assert.Single(target.Items));
-            await dialogs.CloseAsync(modal);
-            await windows.HideAsync(shop);
+            await modal.CloseAsync();
+            await shop.HideAsync();
             vm.Items.Clear();
             Assert.Single(target.Items);
-            await windows.ShowAsync(shop);
+            await shop.ShowAsync();
             Assert.Empty(target.Items);
-            await windows.CloseAsync(shop);
+            await shop.CloseAsync();
             var previous = vm.Items;
             var latest = new OwnedVm();
             vm.Items = new() { latest };
@@ -611,12 +611,12 @@ public class RuntimeTests
             var panels = new PanelContainerNode(); await panels.AttachAsync(ui.Root, "Windows");
             var blocker = await panels.OpenAsync<UINode>(); var node = await panels.OpenAsync<UINode>();
             var gate = new QueuedCloseGate(); blocker.Transition = gate;
-            var blocking = panels.HideAsync(blocker);
+            var blocking = blocker.HideAsync();
             Assert.True(blocker.IsInteractive);
             FrameTest.Tick();
             var duringHide = (blocker.IsInteractive, node.IsInteractive);
             var vm = node.CreateViewModel<ClosingVm>("Dialog");
-            vm.Action = async token => { await panels.CloseAsync(node); Assert.False(token.IsCancellationRequested); Assert.Equal(0, vm.Disposals); };
+            vm.Action = async token => { await node.CloseAsync(); Assert.False(token.IsCancellationRequested); Assert.Equal(0, vm.Disposals); };
             var button = new Click(); node.BindCommand("Dialog.Close", button); button.Press();
             Assert.Equal(NodeState.Ready, node.State); gate.Finish.SetResult(); await blocking;
             await runtime.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(3));

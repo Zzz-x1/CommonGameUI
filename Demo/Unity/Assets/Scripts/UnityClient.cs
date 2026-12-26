@@ -116,7 +116,7 @@ namespace StarCourt.UnityDemo
             if (route == "Settings") { await Modals.OpenAsync<SettingsView>(); return; }
             if (Windows.Children.Count > 0)
             {
-                await CloseComparisonsAsync();
+                await Windows.CloseAllAsync();
                 ((ItemView)Pages.Current).RefreshComparison();
             }
             if (route == "Home") { if (!ReferenceEquals(Pages.Current, Home)) await Pages.PopToAsync(Home); return; }
@@ -141,14 +141,9 @@ namespace StarCourt.UnityDemo
             await Windows.OpenAsync(CompareView.Definition, new CompareArgs(id, position));
             ((ItemView)Pages.Current).RefreshComparison();
         });
-        private Task CloseComparisonsAsync()
-        {
-            return Task.WhenAll(Windows.Children.Cast<CompareView.Card>().Select(async card => await Windows.CloseAsync(card.Self)));
-        }
-
         public Task CloseComparisonAsync(WindowRef view) => RunAsync(async () =>
         {
-            await Windows.CloseAsync(view);
+            await view.CloseAsync();
             ((ItemView)Pages.Current).RefreshComparison();
         });
         public Task<bool> AskAsync(string text) => Modals.ShowDialogAsync<ConfirmView, bool>(text);
@@ -156,7 +151,11 @@ namespace StarCourt.UnityDemo
         {
             if (Modals.Current != null) { await Modals.RequestDismissAsync(); return; }
             if (Windows.Children.Count > 0)
-            { await CloseComparisonsAsync(); ((ItemView)Pages.Current).RefreshComparison(); return; }
+            {
+                await Windows.CloseAllAsync();
+                ((ItemView)Pages.Current).RefreshComparison();
+                return;
+            }
             if (!ReferenceEquals(Pages.Current, Home) && !(Pages.Current is LoginView)) { await Pages.PopAsync(playAnimation: true); return; }
             if (ReferenceEquals(Pages.Current, Home) && await AskAsync("返回标题？本地档案已保存。"))
             { await Pages.PopAsync(playAnimation: true); Navigation.SetActive(false); }

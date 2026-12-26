@@ -192,16 +192,16 @@ public sealed partial class BindingPauseTests
             var values = new List<int>();
             shop.Bind<int>("Cart.Amount", values.Add);
             cart.Amount = 2;
-            await windows.CloseAsync(shop);
+            await shop.CloseAsync();
             ui.GetMvvm().FlushBindings();
             Assert.Equal(new[] { 0 }, values);
             cart.Amount = 3;
             Assert.Same(shop, await windows.OpenAsync<UINode>());
             ui.GetMvvm().FlushBindings();
             Assert.Equal(new[] { 0, 3 }, values);
-            await windows.CloseAsync(shop);
+            await shop.CloseAsync();
             cart.Amount = 4;
-            await windows.ClearCacheAsync();
+            await ui.ClearCacheAsync();
             ui.GetMvvm().FlushBindings();
             Assert.Equal(new[] { 0, 3 }, values);
         });
@@ -221,7 +221,7 @@ public sealed partial class BindingPauseTests
             shop.SetViewModel("Offer", offer);
             var values = new List<int>();
             shop.Bind<int>("Offer.Price", values.Add, BindingUpdateTiming.Immediate);
-            await windows.HideAsync(shop);
+            await shop.HideAsync();
             Assert.Equal(1, offer.Subscribers);
             offer.Price = 2;
             offer.NotifyChanged("Price");
@@ -229,10 +229,10 @@ public sealed partial class BindingPauseTests
             offer.NotifyChanged("Price");
             ui.GetMvvm().FlushBindings();
             Assert.Equal(new[] { 7 }, values);
-            await windows.ShowAsync(shop);
+            await shop.ShowAsync();
             Assert.Equal(new[] { 7, 3 }, values);
-            await windows.HideAsync(shop);
-            await windows.ShowAsync(shop);
+            await shop.HideAsync();
+            await shop.ShowAsync();
             Assert.Equal(new[] { 7, 3 }, values);
         });
     }

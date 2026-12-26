@@ -92,9 +92,9 @@ namespace StarCourt.UnityDemo.Tests
             var offset = b.GetControl<RectTransform>("Panel").anchoredPosition -
                 a.GetControl<RectTransform>("Panel").anchoredPosition;
             Assert.That(offset.x, Is.EqualTo(370).Within(.01f));
-            var close = _app.Windows.CloseAsync(left);
-            var duplicate = _app.Windows.CloseAsync(left);
-            var closeOther = _app.Windows.CloseAsync(right);
+            var close = left.CloseAsync();
+            var duplicate = left.CloseAsync();
+            var closeOther = right.CloseAsync();
             Assert.That(duplicate, Is.Not.SameAs(close));
             Assert.That(a.IsInteractive && b.IsInteractive, Is.True);
             await close;
@@ -112,7 +112,7 @@ namespace StarCourt.UnityDemo.Tests
             Assert.That(await _app.Modals.OpenAsync<SettingsView>(), Is.SameAs(settings));
             await _app.Modals.OpenAsync<GraphicsView>();
             Assert.That(await _app.Modals.OpenAsync<SettingsView>(), Is.SameAs(settings));
-            await _app.Modals.CloseAsync(settings);
+            await settings.CloseAsync();
             await settingsClosed;
             Assert.That(settings.State, Is.EqualTo(NodeState.Disposed));
         }
@@ -202,7 +202,7 @@ namespace StarCourt.UnityDemo.Tests
             });
             var window = await modals.OpenAsync<ConfirmView>("首帧同步检查");
             Assert.That(factory.Shows, Is.EqualTo(1)); Assert.That(window.IsInteractive, Is.True);
-            await modals.CloseAsync(window); Assert.That(factory.Hides, Is.EqualTo(1));
+            await window.CloseAsync(); Assert.That(factory.Hides, Is.EqualTo(1));
         }
 
         [UnityTest] public IEnumerator PurchaseEquipmentTrainingQuestAndRestart() => Await(PurchaseFlow());
@@ -325,7 +325,7 @@ namespace StarCourt.UnityDemo.Tests
             var first = await panels.OpenAsync(definition, initial, transition: Enter(1));
             var catalog = first.View;
             CheckSample(1, "Shield");
-            await panels.CloseAsync(first, transition: Transitions.None);
+            await first.CloseAsync(transition: Transitions.None);
             var gate = new TaskCompletionSource<int>();
             catalog.Pending = gate.Task;
             var next = new ClientInventoryVm();

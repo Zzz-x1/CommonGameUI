@@ -184,7 +184,7 @@ public class CoreTests
         await tabs.SwitchAsync("A"); await tabs.SwitchAsync("B"); await tabs.SwitchAsync("A");
         Assert.Same(a, tabs.Current); Assert.True(displayA.Visible); Assert.False(displayB.Visible);
         Assert.Equal(1, a.Initialized); Assert.Equal(2, a.Entered); Assert.Empty(host.Loaded);
-        await ui.DisposeAsync(); Assert.Equal(1, displayA.Disposals); Assert.Equal(1, displayB.Disposals);
+        await ui.DisposeAsync(); Assert.Equal(0, displayA.Disposals); Assert.Equal(0, displayB.Disposals);
     });
 
     [Fact] public Task TabsAcceptSeveralBaseNodesAndRejectUnknownOrDuplicateNames() => FrameTest.Run(async () =>
@@ -215,7 +215,7 @@ public class CoreTests
     {
         var (ui, _) = Create(); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple); var panels = await Attach<PanelContainerNode>(ui);
         var first = await panels.OpenAsync<CounterView>(); var second = await panels.OpenAsync<CounterView>();
-        await panels.CloseAsync(first); Assert.True(second.IsVisible); Assert.Equal(NodeState.Ready, second.State);
+        await first.CloseAsync(); Assert.True(second.IsVisible); Assert.Equal(NodeState.Ready, second.State);
         Assert.Single(panels.Children); await ui.DisposeAsync();
     });
 
@@ -274,8 +274,8 @@ public class CoreTests
         var modals = await Attach<ModalContainerNode>(ui); var initial = new object(); host.Focus = initial;
         var a = await modals.OpenAsync<CounterView>(); Assert.False(page.IsInteractive);
         var b = await modals.OpenAsync<CounterView>(); Assert.False(a.IsInteractive); Assert.True(b.IsInteractive);
-        await modals.CloseAsync(b); Assert.True(a.IsInteractive); Assert.False(page.IsInteractive);
-        await modals.CloseAsync(a); Assert.True(page.IsInteractive); Assert.Same(initial, host.Focus);
+        await b.CloseAsync(); Assert.True(a.IsInteractive); Assert.False(page.IsInteractive);
+        await a.CloseAsync(); Assert.True(page.IsInteractive); Assert.Same(initial, host.Focus);
         await ui.DisposeAsync();
     });
 

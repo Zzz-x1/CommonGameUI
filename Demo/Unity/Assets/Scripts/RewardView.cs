@@ -33,7 +33,7 @@ public sealed class RewardView : EngineUI.UINode<string>
                     foreach (var pair in groups) pair.Key.alpha = pair.Value;
                 })
                 : EngineUI.Transitions.ScaleFade(.15, "Panel"));
-            DismissRequested = _ => UnityClient.Instance.Modals.CloseAsync(this);
+            DismissRequested = _ => this.CloseAsync().AsTask();
             return Task.CompletedTask;
         }
         protected override Task OnDisposeAsync() { _bindings.Dispose(); return Task.CompletedTask; }

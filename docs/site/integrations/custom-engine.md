@@ -9,6 +9,8 @@
 - IUIResourceLoader／IUIResource：加载资源、创建实例、归还持有。
 - IUILog：记录原始异常。
 
+原生对象有层级关系时实现 `IUIElementHierarchy`。将隐藏的缓存挂点放在待替换的界面树之外。移动窗口根对象时保持资源内嵌的子对象、绑定和生命周期完整。
+
 ```csharp
 public interface IUIElement : IAsyncDisposable
 {
@@ -17,6 +19,12 @@ public interface IUIElement : IAsyncDisposable
     void BringToFront();
     object CaptureOrder();
     void RestoreOrder(object order);
+}
+public interface IUIElementHierarchy : IUIElement
+{
+    bool IsNestedIn(IUIElement parent);
+    IUIElement CreateCacheRoot();
+    void Reparent(IUIElement? mount);
 }
 public interface IUIResourceLoader
 {

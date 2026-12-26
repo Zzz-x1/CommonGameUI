@@ -52,14 +52,14 @@ public class WindowStackTests
         var panels = await Attach<PanelContainerNode>(ui.Root); var window = await panels.OpenAsync<CounterView>();
         var tabs = await Attach<TabContainerNode>(window); var page = new CounterView();
         await tabs.BindAsync("Page", page); await tabs.SwitchAsync("Page"); behavior.Events.Clear();
-        await panels.HideAsync(window);
+        await window.HideAsync();
         Assert.False(window.IsVisible); Assert.False(page.IsActive); Assert.Same(panels, window.Parent);
         Assert.True(panels.TryGet<CounterView>(out var hidden)); Assert.Same(window, hidden);
         Assert.Equal(NodeState.Ready, window.State); Assert.Contains("exited:Hide", behavior.Events);
         Assert.Same(window, await panels.OpenAsync<CounterView>());
         Assert.True(page.IsActive); Assert.Equal(1, page.Entered); Assert.Equal(1, window.Initialized);
         Assert.Contains("entered:Show", behavior.Events); Assert.Single(((TestHost)ui.Host).Loaded);
-        await panels.HideAsync(window); behavior.Events.Clear(); await panels.CloseAsync(window);
+        await window.HideAsync(); behavior.Events.Clear(); await window.CloseAsync();
         Assert.Equal(new[] { "dispose" }, behavior.Events); Assert.Equal(NodeState.Disposed, page.State);
         Assert.False(panels.TryGet<CounterView>(out _));
         Assert.NotSame(window, await panels.OpenAsync<CounterView>());
@@ -72,7 +72,7 @@ public class WindowStackTests
         var window = await panels.OpenAsync<ArgumentView>("first");
         await Assert.ThrowsAsync<InvalidOperationException>(() => panels.OpenAsync<ArgumentView>("second"));
         Assert.Same(window, await panels.OpenAsync<ArgumentView>(args: null));
-        await panels.HideAsync(window); Assert.Same(window, await panels.OpenAsync<ArgumentView>());
+        await window.HideAsync(); Assert.Same(window, await panels.OpenAsync<ArgumentView>());
         Assert.Equal("first", window.Parameters);
     });
 
@@ -81,9 +81,9 @@ public class WindowStackTests
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView(), windowMode: WindowInstanceMode.Multiple);
         var panels = await Attach<PanelContainerNode>(ui.Root);
         var a = await panels.OpenAsync<CounterView>(); var b = await panels.OpenAsync<CounterView>();
-        Assert.NotSame(a, b); await panels.HideAsync(a);
+        Assert.NotSame(a, b); await a.HideAsync();
         Assert.Throws<InvalidOperationException>(() => panels.TryGet<CounterView>(out _));
-        await panels.CloseAsync(b); Assert.True(panels.TryGet<CounterView>(out var remaining)); Assert.Same(a, remaining);
+        await b.CloseAsync(); Assert.True(panels.TryGet<CounterView>(out var remaining)); Assert.Same(a, remaining);
         ui.Register<ArgumentView>(() => new ArgumentView(), windowMode: WindowInstanceMode.Multiple); var stack = await Attach<StackContainerNode>(ui.Root);
         Assert.NotSame(await stack.PushAsync<ArgumentView>("a"), await stack.PushAsync<ArgumentView>("b"));
         var modals = await Attach<ModalContainerNode>(ui.Root);
@@ -95,14 +95,15 @@ public class WindowStackTests
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView()); ui.Register<ArgumentView>(() => new ArgumentView());
         var outer = await Attach<PanelContainerNode>(ui.Root); var parent = await outer.OpenAsync<CounterView>();
         var inner = await Attach<PanelContainerNode>(parent); var child = await inner.OpenAsync<ArgumentView>("child");
-        await outer.HideAsync(parent); Assert.False(child.IsVisible);
-        await inner.ShowAsync(child);
-        await inner.HideAsync(child); await outer.ShowAsync(parent); Assert.False(child.IsVisible);
-        await inner.ShowAsync(child); Assert.True(child.IsVisible);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => outer.HideAsync(child));
-        await inner.ShowAsync(child);
-        await inner.CloseAsync(child);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => inner.HideAsync(child));
+        await parent.HideAsync(); Assert.False(child.IsVisible);
+        await child.ShowAsync();
+        await child.HideAsync(); await parent.ShowAsync(); Assert.False(child.IsVisible);
+        await child.ShowAsync(); Assert.True(child.IsVisible);
+        await child.HideAsync();
+        Assert.True(parent.IsInteractive);
+        await child.ShowAsync();
+        await child.CloseAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await child.HideAsync());
     });
 
     [Fact] public Task WindowPrepareFailuresPreserveIdentityAndCommittedDisplay() => FrameTest.Run(async () =>
@@ -111,15 +112,15 @@ public class WindowStackTests
         var n = await panels.OpenAsync<CounterView>();
         var failure = new IOException("preparation");
         n.ExitPreparation = Task.FromException(failure);
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.HideAsync(n)));
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(async () => await n.HideAsync()));
         Assert.True(n.IsVisible); Assert.Same(n, await panels.OpenAsync<CounterView>());
         n.ExitPreparation = null;
-        await panels.HideAsync(n);
+        await n.HideAsync();
         n.EnterFailure = failure;
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.ShowAsync(n)));
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(async () => await n.ShowAsync()));
         Assert.False(n.IsVisible); Assert.True(panels.TryGet<CounterView>(out var retained)); Assert.Same(n, retained);
         n.EnterFailure = null;
-        await panels.ShowAsync(n);
+        await n.ShowAsync();
     });
 
     [Fact] public Task PendingWindowIsNotPublishedAndConcurrencyAndCancellationRemainObservable() => FrameTest.Run(async () =>
@@ -142,20 +143,20 @@ public class WindowStackTests
         var n = await panels.OpenAsync<CounterView>(); n.Transition = new GateTransition();
         using (var ct = new CancellationTokenSource())
         {
-            var pending = panels.HideAsync(n, cancellationToken: ct.Token);
+            var pending = n.HideAsync(cancellationToken: ct.Token);
             FrameTest.Tick();
             ct.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending); Assert.True(n.IsActive);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending); Assert.True(n.IsActive);
         }
-        n.Transition = Transitions.None; await panels.HideAsync(n); n.Transition = new GateTransition();
+        n.Transition = Transitions.None; await n.HideAsync().AsTask(); n.Transition = new GateTransition();
         using (var ct = new CancellationTokenSource())
         {
-            var pending = panels.ShowAsync(n, cancellationToken: ct.Token);
+            var pending = n.ShowAsync(cancellationToken: ct.Token);
             FrameTest.Tick();
             ct.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending); Assert.False(n.IsVisible);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending); Assert.False(n.IsVisible);
         }
-        n.Transition = Transitions.None; await panels.ShowAsync(n);
+        n.Transition = Transitions.None; await n.ShowAsync();
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => panels.OpenAsync<CounterView>(cancellationToken: canceled.Token));
     });
@@ -168,10 +169,10 @@ public class WindowStackTests
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.OpenAsync<CounterView>()));
         Assert.True(panels.TryGet<CounterView>(out var found)); Assert.Same(n, found);
         behavior.OnEntered = null; behavior.OnExited = _ => throw failure;
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.HideAsync(n))); Assert.False(n.IsVisible);
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(async () => await n.HideAsync())); Assert.False(n.IsVisible);
         behavior.OnExited = null; behavior.OnEntered = _ => throw failure;
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.ShowAsync(n))); Assert.True(n.IsActive);
-        behavior.OnEntered = null; await panels.CloseAsync(n);
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(async () => await n.ShowAsync())); Assert.True(n.IsActive);
+        behavior.OnEntered = null; await n.CloseAsync();
     });
 
     [Fact] public Task DirectDisposalRemovesSingleIndexAndHiddenCleanupFailureDoesNotLeaveOwnedEntry() => FrameTest.Run(async () =>
@@ -179,15 +180,15 @@ public class WindowStackTests
         await using var ui = Create(); ui.Register<CounterView>(() => new CounterView()); var panels = await Attach<PanelContainerNode>(ui.Root);
         var first = await panels.OpenAsync<CounterView>(); await first.DisposeAsync();
         Assert.False(panels.TryGet<CounterView>(out _)); var next = await panels.OpenAsync<CounterView>(); Assert.NotSame(first, next);
-        await panels.HideAsync(next); var failure = new IOException("cleanup"); next.DisposeFailure = failure;
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => panels.CloseAsync(next)));
+        await next.HideAsync(); var failure = new IOException("cleanup"); next.DisposeFailure = failure;
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(async () => await next.CloseAsync()));
         Assert.Equal(NodeState.Disposed, next.State); Assert.False(panels.TryGet<CounterView>(out _)); Assert.Empty(panels.Children);
     });
 
     [Fact] public Task ContainerDisposalReleasesHiddenWindowResources() => FrameTest.Run(async () =>
     {
         var ui = Create(); ui.Register<CounterView>(() => new CounterView(), "window"); var panels = await Attach<PanelContainerNode>(ui.Root);
-        var n = await panels.OpenAsync<CounterView>(); await panels.HideAsync(n); await ui.DisposeAsync();
+        var n = await panels.OpenAsync<CounterView>(); await n.HideAsync(); await ui.DisposeAsync();
         Assert.Equal(NodeState.Disposed, n.State); Assert.Equal(1, ((MemoryElement)n.Element!).Disposals);
         Assert.Empty(panels.Children);
     });

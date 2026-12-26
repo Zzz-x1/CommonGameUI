@@ -20,7 +20,7 @@ public sealed class GraphicsView : ClientView
         {
             Bindings.Dropdown("Panel/Quality", value => App.Store.Change(s => s.Quality = value));
             Bindings.Button("Panel/Close", App.BackAsync);
-            DismissRequested = _ => App.Modals.CloseAsync(this);
+            DismissRequested = _ => this.CloseAsync().AsTask();
             return Task.CompletedTask;
         }
         protected override void Refresh() => this.GetControl<Dropdown>("Panel/Quality").SetValueWithoutNotify(Data.Quality);

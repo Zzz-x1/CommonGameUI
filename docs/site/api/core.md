@@ -17,6 +17,7 @@ IUITransition DefaultTransition { get; set; }
 IUIBackdropFactory? DefaultBackdropFactory { get; set; } // default null.
 void Register<T>(string resource, Action<T>? configure = null, WindowInstanceMode windowMode = WindowInstanceMode.Single, NodeCacheMode cacheMode = NodeCacheMode.None) where T : class, IUINode
 void Register<T>(Func<T> factory, string? resource = null, WindowInstanceMode windowMode = WindowInstanceMode.Single, Action<T>? configure = null, NodeCacheMode cacheMode = NodeCacheMode.None) where T : class, IUINode
+Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
 Task ClearCacheAsync(CancellationToken cancellationToken = default)
 Task<UIResourceLease> PreloadAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
 Task<UIResourceLease> PreloadAsync(Type nodeType, CancellationToken cancellationToken = default)
@@ -54,6 +55,33 @@ Task<TResult> WaitForResultAsync(CancellationToken cancellationToken);
 IUINode GetNode(Type businessType);
 ```
 
+## 窗口和节点操作
+
+`WindowRef` 标识一次打开。View 内默认用 `this.CloseAsync()`，调用时就确定当前打开的身份，内核执行时仍沿用该身份。Panel 窗口还可以使用 `this.HideAsync()` 和 `this.ShowAsync()`，显隐保留这次打开。在 `OnCreate` 中用 `BindClick("Close", () => this.CloseAsync())` 绑定一次即可。
+
+```csharp
+UIOperation CloseAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation HideAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+UIOperation ShowAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
+```
+
+引入 `UIFramework` 即可使用 `IUINode` 扩展方法。注册窗口调用 `CloseAsync` 关闭。`DestroyAsync` 释放独立节点及其子树。`IsNested` 为 true 的内嵌节点由所属资源统一释放。用 `ui.ClearCacheAsync<T>()` 清理指定类型的已关闭实例。
+
+```csharp
+static UIOperation CloseAsync(this IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
+static UIOperation HideAsync(this IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
+static UIOperation ShowAsync(this IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
+static UIOperation DestroyAsync(this IUINode node, CancellationToken cancellationToken = default)
+```
+
+独立节点的 `HideAsync()` 和 `ShowAsync()` 在内核调度时更新可见性和输入资格。只有 Panel 窗口支持单独的显隐转场，Stack 和 Modal 窗口由导航操作控制显示。
+
+`EmbeddedTabs` 和 `TabContainerNode` 用 `tabs.SwitchAsync(name)` 选择页面，用 `tabs.HideAsync()` 清空选择。直接调用 `page.ShowAsync()` 或 `page.HideAsync()` 时，即使页面已处于请求的显隐状态，内核也会在执行时以 `InvalidOperationException` 拒绝请求。
+
+`CloseAllAsync()` 无参数，调用时只入队，调用方无法撤回。目标 Panel、Stack 或 Modal 保持挂载。它取消该容器中先前尚未提交的打开请求，一次提交所有已打开窗口的关闭，包括隐藏窗口。即使同帧提交，后续打开请求也各自取消、各自返回结果。见[比赛流程示例](../samples/game-ui-recipes.md#比赛结束时关闭菜单并打开结算页)。
+
+可直接等待 `UIOperation`。回调要求任务时，`operation.AsTask()` 返回 `Task` 或 `Task<T>` 并保留原操作结果。
+
 ## WaitForCloseAsync
 
 ```csharp
@@ -79,6 +107,7 @@ IUIElement? Element { get; }
 NodeState State { get; }
 bool HasEntered { get; }
 bool IsCached { get; }
+bool IsNested { get; }
 bool IsVisible { get; }
 bool IsActive { get; }
 bool IsInteractive { get; }
@@ -150,24 +179,19 @@ WindowInstanceMode 对 Panel、Stack、Modal 均生效，默认 Single，按同�
 
 ```csharp
 IUITransition? DefaultTransition { get; set; }
-Task ClearCacheAsync<T>(CancellationToken cancellationToken = default) where T : class, IUINode
-Task ClearCacheAsync(CancellationToken cancellationToken = default)
 ```
 
-ClearCache 只清理已关闭缓存，不关闭活跃或隐藏窗口；Context 同名方法清理整个上下文。见[关闭后缓存](../manual/resources.md#关闭后缓存)。
 
 ### `PanelContainerNode`
 
 独立窗口；隐藏保留，关闭按注册策略销毁或缓存；没有返回历史。场景与代码见 [Panel 指南](../manual/panels.md)。
 
 ```csharp
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
 bool TryGet<T>(out T? node) where T : class, IUINode
-Task HideAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task ShowAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
-Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
 ```
 
 ### `StackContainerNode`
@@ -175,6 +199,7 @@ Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cance
 单窗口历史；隐藏被覆盖窗口，返回恢复原实例；最后一项可 Pop 至空栈。场景与代码见 [Stack 指南](../manual/stacks.md)。
 
 ```csharp
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation PopAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
@@ -219,13 +244,13 @@ Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = 
 **强类型窗口**
 
 ```csharp
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<TResult> ShowDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<TResult> EnqueueDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<TResult> ShowDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<TResult> EnqueueDialogAsync<T, TArgs, TResult>(Window<T, TArgs, TResult> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
-UIOperation CloseAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseToAsync(WindowRef window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation CloseCurrentAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
 bool RequestDismiss(DismissSource source)
@@ -244,13 +269,12 @@ void DisableBackdrop()
 void UseDefaultBackdrop(ModalBackdropMode mode = ModalBackdropMode.Shared)
 Task<bool> RequestDismissAsync(CancellationToken token = default)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
-Task CloseAsync(IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default)
 Task CloseToAsync(IUINode target, bool playAnimation = true, CancellationToken cancellationToken = default)
 Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken = default)
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 
-`CloseCurrentAsync` 关闭并销毁本容器的栈顶弹窗。若它持有输入，下层弹窗恢复输入与焦点。其他容器持有的输入与焦点不变。关闭最后一层后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
+`CloseCurrentAsync` 按缓存策略关闭本容器的栈顶弹窗。若它持有输入，下层弹窗恢复输入与焦点。其他容器持有的输入与焦点不变。关闭最后一层后容器为空。没有打开的弹窗时抛出 `InvalidOperationException`。它沿用 `CloseAsync` 的转场、取消、结果等待和清理行为。
 
 ### `DialogNode<TResult>`
 
@@ -350,6 +374,12 @@ public interface IUIElement : IAsyncDisposable
     void BringToFront();
     object CaptureOrder();
     void RestoreOrder(object order);
+}
+public interface IUIElementHierarchy : IUIElement
+{
+    bool IsNestedIn(IUIElement parent);
+    IUIElement CreateCacheRoot();
+    void Reparent(IUIElement? mount);
 }
 public interface IUIResourceLoader
 {

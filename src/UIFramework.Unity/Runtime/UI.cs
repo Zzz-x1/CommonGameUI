@@ -106,7 +106,8 @@ namespace UIFramework.Unity
                     if (Application.isPlaying) UnityEngine.Object.Destroy(owned);
                     else UnityEngine.Object.DestroyImmediate(owned);
                 });
-                UI.Report(ex, "Create Unity container " + name);
+                if (ex is not OperationCanceledException || !token.IsCancellationRequested)
+                    UI.Report(ex, "Create Unity container " + name);
                 throw;
             }
         }

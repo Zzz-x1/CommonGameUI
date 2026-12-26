@@ -13,6 +13,8 @@ public interface IUINode : IAsyncDisposable
     NodeState State { get; }
     bool HasEntered { get; }
     bool IsCached { get; }
+    /// <summary>True for a borrowed child whose lifetime belongs to its enclosing display.</summary>
+    bool IsNested { get; }
     bool IsVisible { get; }
     bool IsActive { get; }
     bool IsInteractive { get; }

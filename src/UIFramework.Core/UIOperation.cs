@@ -36,6 +36,12 @@ public class UIOperation : INotifyCompletion
         return this;
     }
 
+    /// <summary>Adapt the completion signal to callbacks that require a Task.</summary>
+    public async Task AsTask()
+    {
+        await this;
+    }
+
     public void OnCompleted(Action continuation)
     {
         if (IsCompleted) continuation();
@@ -71,6 +77,11 @@ public sealed class UIOperation<T> : UIOperation
     }
 
     internal T Result = default!;
+
+    public new async Task<T> AsTask()
+    {
+        return await this;
+    }
 
     public new UIOperation<T> GetAwaiter()
     {

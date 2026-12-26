@@ -53,7 +53,7 @@ bool accepted = await answer;
 
 普通弹窗使用 `var page = await modals.OpenAsync(Views.Settings)`。返回下层单实例须明确调用 `await modals.CloseToAsync(page)`。只有栈顶可以自关。最终复核通过前，每条关闭请求可独立撤回。宿主将 Esc 交给 `modals.RequestDismiss(DismissSource.Escape)`，返回 `true` 后停止分发。参见[输入保护](input-and-focus.md)。
 
-假设从底到顶依次是 A、B、C。请求 `CloseToAsync(a)` 后，又请求 `CloseAsync(b)` 和 `CloseAsync(c)`。若在最终复核前只撤回返回 A 的请求，B 和 C 仍然关闭。若同时撤回关闭 B 的请求，则只关闭 C，回到原来的 B。新弹窗轮到执行时，容器必须处于激活状态。
+假设从底到顶依次是 A、B、C。请求 `CloseToAsync(a)` 后，又请求 `b.CloseAsync()` 和 `c.CloseAsync()`。若在最终复核前只撤回返回 A 的请求，B 和 C 仍然关闭。若同时撤回关闭 B 的请求，则只关闭 C，回到原来的 B。新弹窗轮到执行时，容器必须处于激活状态。
 
 ## 带转场的注册式窗口
 
@@ -71,7 +71,7 @@ ui.DefaultBackdropFactory = Backdrops.Dim(Observe, duration: .2);
 // Most Modal containers inherit this configuration automatically.
 var details = await modals.OpenAsync<ProductDetailsView>();
 var confirm = await modals.OpenAsync<PurchaseConfirmView>();
-await modals.CloseAsync(confirm);
+await confirm.CloseAsync();
 ```
 
 确认框默认关闭并销毁；KeepAlive 时缓存，原商品详情仍是同一个实例。`Shared` 共用一张遮罩，放在当前弹窗下；`PerModal` 每个弹窗创建一张，允许背景逐层加深。两种配置都不会自动隐藏下层窗口。
@@ -174,7 +174,7 @@ await window.Pages.PopAsync(playAnimation: true); // Graphics → Settings
 if (window.Pages.History.Count > 1)
     await window.Pages.PopAsync(playAnimation: true);
 else
-    await modals.CloseAsync(window);
+    await window.CloseAsync();
 ```
 
 内部切换复用外层遮罩，不新增 Modal 层。关闭外壳会清理整个 Stack 和历史窗口。稳定状态只显示当前窗口；Stack 转场期间可能同时显示前后窗口，无需动画时传 `playAnimation: false`。

@@ -36,6 +36,7 @@ public abstract partial class UINode : Control, IUINode, IPreferredFocus
     public NodeState State => Node.State;
     public bool HasEntered => Node.HasEntered;
     public bool IsCached => Node.IsCached;
+    public bool IsNested => Node.IsNested;
     public bool IsUIVisible => Node.IsVisible;
     bool IUINode.IsVisible => Node.IsVisible;
     public bool IsActive => Node.IsActive;
@@ -73,7 +74,7 @@ public abstract partial class UINode : Control, IUINode, IPreferredFocus
     {
         var runner = LifetimeRunner.Get(GetTree());
         _observe = runner.Observe;
-        runner.BindIntrinsic(Node, this);
+        if (!IsNested) runner.BindIntrinsic(Node, this);
     }
     private sealed class NativeState : CoreNode
     {

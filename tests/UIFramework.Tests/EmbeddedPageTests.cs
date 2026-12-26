@@ -189,7 +189,7 @@ public sealed class EmbeddedPageTests
 
         internal UIOperation Close()
         {
-            return CloseSelfAsync();
+            return Self.CloseAsync();
         }
 
         protected override void OnCreate()
@@ -284,6 +284,40 @@ public sealed class EmbeddedPageTests
         Assert.True(head.Visible && head.Interactive);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmbeddedTabPagesRejectIndependentVisibilityChanges(bool show)
+    {
+        await using var ui = await Create();
+        var open = stack.PushAsync(bag);
+        host.Tick();
+        open.GetResult();
+        var first = Assert.IsType<Equipment>(Assert.Single(view.Tabs.Children));
+        Switch("Materials");
+        var second = view.Tabs.GetChild("Materials");
+
+        var inactive = show ? first.ShowAsync() : first.HideAsync();
+        var selected = show ? second.ShowAsync() : second.HideAsync();
+        Assert.False(inactive.IsCompleted || selected.IsCompleted);
+        host.Tick();
+        Assert.Throws<InvalidOperationException>(inactive.GetResult);
+        Assert.Throws<InvalidOperationException>(selected.GetResult);
+        Assert.Equal("Materials", view.Tabs.CurrentName);
+        Assert.False(first.IsVisible || first.IsInteractive || equipment.Visible || equipment.Interactive);
+        Assert.True(second.IsVisible && second.IsInteractive && materials.Visible && materials.Interactive);
+
+        Switch("Equipment");
+        Assert.Equal("Equipment", view.Tabs.CurrentName);
+        Assert.True(head.Visible && head.Interactive);
+        Assert.False(materials.Visible || materials.Interactive);
+        var hide = view.Tabs.HideAsync();
+        host.Tick();
+        hide.GetResult();
+        Assert.Null(view.Tabs.CurrentName);
+        Assert.False(first.IsVisible || first.IsInteractive || equipment.Visible || equipment.Interactive);
+    }
+
     [Fact]
     public async Task PendingSwitchKeepsCommittedSelectionAndClosePreventsLateApply()
     {
@@ -361,7 +395,7 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task DestroyingNestedInitialPageWakesParentWithoutWaitingForData()
+    public async Task DestroyingWindowWakesNestedInitialPageWithoutWaitingForData()
     {
         await using var ui = await Create();
         var wait = new TaskCompletionSource<int>();
@@ -370,7 +404,9 @@ public sealed class EmbeddedPageTests
         host.Tick();
         var first = (Equipment)view.Tabs.GetChild("Equipment");
         var child = (Category)first.Nested.GetChild("Head");
-        await child.DisposeAsync();
+        Assert.True(child.IsNested && first.IsNested && first.Nested.IsNested);
+        Assert.Throws<InvalidOperationException>(() => { _ = child.DisposeAsync(); });
+        await view.DisposeAsync();
         host.Tick();
         Assert.Throws<ObjectDisposedException>(() => open.GetResult());
         Assert.Empty(stack.History);
@@ -610,6 +646,39 @@ public sealed class EmbeddedPageTests
         }
     }
 
+    [Fact]
+    public async Task ClearDetectsLostPanelWhileWaitingForTabPlaybackToStop()
+    {
+        await using var ui = await Create();
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        root.Resources["Details"] = new Display();
+        root.Resources["Notice"] = new Display();
+        var opening = panels.OpenAsync(bag);
+        var details = panels.OpenAsync(new Window<Details>("Details"));
+        host.Tick();
+        opening.GetResult();
+        var writer = new TaskCompletionSource<bool>();
+        var child = view.Tabs.HideAsync(transition: Transitions.Async(_ => writer.Task));
+        host.Tick();
+        var clear = panels.CloseAllAsync();
+        var later = panels.OpenAsync(new Window<WindowViewForClock>("Notice"));
+        host.Tick();
+        var waiting = !clear.IsCompleted && !child.IsCompleted;
+        var destroy = details.GetResult().View.DestroyAsync();
+        host.Tick();
+        host.Tick();
+        writer.SetResult(true);
+        for (int i = 0; i < 4; i++)
+            host.Tick();
+        Assert.True(waiting);
+        destroy.GetResult();
+        Assert.ThrowsAny<OperationCanceledException>(child.GetResult);
+        Assert.Throws<ObjectDisposedException>(clear.GetResult);
+        Assert.True(view.IsInteractive && later.GetResult().View.IsInteractive);
+        Assert.DoesNotContain(host.Errors, error => error is NullReferenceException);
+    }
+
     // The public API rejects new switches during exit. Hide the existing groups
     // from the early cancellation pass only, so final validation encounters real writers.
     private void StartExitWithoutEarlyCancellation(params PageView[] pages)
@@ -683,9 +752,9 @@ public sealed class EmbeddedPageTests
         host.Tick();
         UIOperation close = action switch
         {
-            "panel" => panel.CloseAsync(current, transition: transition),
+            "panel" => current.CloseAsync(transition: transition),
             "self" => view.Close(),
-            "modal" => dialogs.CloseAsync(current, transition: transition),
+            "modal" => current.CloseAsync(transition: transition),
             "popTo" => stack.PopToAsync(target, transition: transition),
             "reuse" => stack.PushAsync(home, transition: transition),
             _ => stack.PopAsync(transition: transition)
@@ -844,7 +913,7 @@ public sealed class EmbeddedPageTests
     }
 
     [Fact]
-    public async Task DisposingTabSourceStopsWriterBeforeRelease()
+    public async Task DisposingWindowStopsTabWriterBeforeRelease()
     {
         await using var ui = await Create();
         var open = stack.PushAsync(bag);
@@ -858,14 +927,15 @@ public sealed class EmbeddedPageTests
             return writer.Task;
         }));
         host.Tick();
-        var disposal = view.Tabs.GetChild("Equipment").DisposeAsync();
+        var disposal = view.DisposeAsync();
         host.Tick();
         bool cancelled = stop.IsCancellationRequested;
+        Assert.False(disposal.IsCompleted);
         writer.SetResult(true);
         host.Tick();
         await disposal;
         Assert.True(cancelled);
-        Assert.Throws<ObjectDisposedException>(change.GetResult);
+        Assert.Throws<OperationCanceledException>(change.GetResult);
     }
 
     [Theory]
@@ -1190,7 +1260,7 @@ public sealed class EmbeddedPageTests
         await panel.AttachAsync(ui.Root, "Panel");
         var unrelated = panel.OpenAsync(new Window<WindowViewForClock>("Notice"));
         var rejected = ui.Kernel.SwitchAsync(tabs, "Graphics");
-        await invalid.DisposeAsync();
+        await tabs.DisposeAsync();
         if (sameBatch) writer.SetResult(true);
         host.Reported = expiry.Cancel;
         host.Tick();

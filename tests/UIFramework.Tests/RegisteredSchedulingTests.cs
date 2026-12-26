@@ -62,7 +62,7 @@ public sealed class RegisteredSchedulingTests
                 _shown = null;
                 Action notify = () => CompleteChange(exit, node, exit, null, null);
                 await FinishCloseAsync(node, notify);
-            }, default);
+            }, default).AsTask();
         }
     }
 
@@ -70,7 +70,7 @@ public sealed class RegisteredSchedulingTests
     {
         protected override Task OnInitializeAsync(CancellationToken token)
         {
-            return initialized;
+            return initialized.WaitAsync(token);
         }
     }
 
@@ -210,6 +210,117 @@ public sealed class RegisteredSchedulingTests
         Assert.All(resources.Loaded, display => Assert.False(display.Interactive));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClearStopsEarlierPushPlaybackBeforeTheNextPush(bool typed)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var stack = new StackContainerNode();
+        await stack.AttachAsync(ui.Root, "Pages", new MemoryElement());
+        var animation = new Animation();
+        ui.Register(() => new Page { Transition = animation }, "Inventory");
+        ui.Register(() => new CounterView(), "Result");
+        Task earlier = typed
+            ? stack.PushAsync(new Window<TypedPage>("Inventory"), transition: animation).AsTask()
+            : stack.PushAsync<Page>();
+        host.Tick();
+        Assert.Equal(1, animation.Starts);
+        var clear = stack.CloseAllAsync();
+        Task later = typed
+            ? stack.PushAsync(new Window<TypedPage>("Result")).AsTask()
+            : stack.PushAsync<CounterView>();
+        Assert.False(animation.Playback.IsCancellationRequested);
+        host.Tick();
+        var stopping = animation.Playback.IsCancellationRequested && !clear.IsCompleted && !later.IsCompleted;
+        animation.End.SetResult(true);
+        for (int i = 0; i < 4; i++)
+            host.Tick();
+        Assert.True(stopping);
+        Assert.True(earlier.IsCanceled);
+        Assert.Equal(1, animation.Restores);
+        clear.GetResult();
+        Assert.True(later.IsCompletedSuccessfully);
+        Assert.True(Assert.Single(stack.History).IsInteractive);
+        Assert.Equal(1, resources.Loaded[0].Disposals);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData("caller")]
+    [InlineData("callerWithCleanupFailure")]
+    [InlineData("viewDisposed")]
+    public async Task CancelingAnOpenReportsOnlyActualCleanupFailures(string reason)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels", new MemoryElement());
+        var animation = new Animation();
+        var page = new Page { Transition = animation };
+        ui.Register(() => page, "Inventory");
+        using var stop = new CancellationTokenSource();
+        var opening = panels.OpenAsync<Page>(cancellationToken: stop.Token);
+        host.Tick();
+        var display = Assert.Single(resources.Loaded);
+        if (reason == "callerWithCleanupFailure") display.DisposeFailure = new IOException("Inventory cleanup failed");
+        ValueTask disposal = default;
+        if (reason == "viewDisposed") disposal = page.DisposeAsync();
+        else stop.Cancel();
+        host.Tick();
+        animation.End.SetResult(true);
+        for (int frame = 0; frame < 4; frame++)
+            host.Tick();
+        Assert.True(disposal.IsCompleted);
+        await disposal;
+        Assert.True(animation.Playback.IsCancellationRequested);
+        Assert.True(opening.IsCanceled);
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening);
+        Assert.Equal(1, display.Disposals);
+        Assert.Empty(panels.Children);
+        if (display.DisposeFailure != null)
+        {
+            Assert.Same(display.DisposeFailure, Assert.Single(UIFailure.GetSecondaryExceptions(canceled)));
+            Assert.Same(display.DisposeFailure, Assert.Single(host.Errors));
+        }
+        else Assert.Empty(host.Errors);
+    }
+
+    [Fact]
+    public async Task DisposingAViewDuringInitializationCancelsTheOpenWithoutLogging()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels", new MemoryElement());
+        var view = new PendingTab(new TaskCompletionSource<bool>().Task);
+        ui.Register(() => view, "Inventory");
+        var opening = panels.OpenAsync<PendingTab>();
+        host.Tick();
+        Assert.Equal(NodeState.Initializing, view.State);
+        var disposal = view.DisposeAsync();
+        for (int frame = 0; frame < 4; frame++)
+            host.Tick();
+        Assert.True(disposal.IsCompleted);
+        await disposal;
+        Assert.True(opening.IsCanceled);
+        Assert.Equal(1, Assert.Single(resources.Loaded).Disposals);
+        Assert.Empty(panels.Children);
+        Assert.Empty(host.Errors);
+    }
+
+    [Fact]
+    public async Task UnrelatedCancellationThrownByAViewIsReported()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var failure = new OperationCanceledException(new CancellationToken(true));
+        ui.Register(() => new CounterView { EnterFailure = failure }, "Inventory");
+        var opening = panels.OpenAsync<CounterView>();
+        host.Tick();
+        Assert.Same(failure, await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening));
+        Assert.Same(failure, Assert.Single(host.Errors));
+    }
+
     [Fact]
     public async Task NoSideEffectsUntilFrameAndShutdownNeedsNoFurtherTick()
     {
@@ -237,6 +348,7 @@ public sealed class RegisteredSchedulingTests
         await ui.DisposeAsync();
         Assert.True(pending.IsCanceled);
         Assert.Empty(resources.Loaded);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]
@@ -247,7 +359,7 @@ public sealed class RegisteredSchedulingTests
         await panels.AttachAsync(ui.Root, "Panels");
         Task? next = null;
         var page = new Page();
-        page.Entered = () => next = panels.CloseAsync(page);
+        page.Entered = () => next = page.CloseAsync().AsTask();
         ui.Register(() => page, "Page");
         resources.LoadGate = new();
         var opened = panels.OpenAsync<Page>();
@@ -265,10 +377,10 @@ public sealed class RegisteredSchedulingTests
         host.Tick();
         Assert.True(next.IsCompletedSuccessfully);
         Assert.Equal(1, page.Closed);
-        var expired = panels.CloseAsync(page);
+        var expired = page.CloseAsync();
         Assert.False(expired.IsCompleted);
         host.Tick();
-        Assert.True(expired.IsCompletedSuccessfully);
+        expired.GetResult();
     }
 
     [Theory]
@@ -317,12 +429,12 @@ public sealed class RegisteredSchedulingTests
         var page = await opening;
         var animation = new Animation();
         page.Transition = animation;
-        var canceled = panels.CloseAsync(page, playAnimation: true, new CancellationToken(true));
-        var close = panels.CloseAsync(page, playAnimation: false);
+        var canceled = page.CloseAsync(playAnimation: true, new CancellationToken(true));
+        var close = page.CloseAsync(playAnimation: false);
         Assert.True(page.IsInteractive);
         host.Tick();
-        Assert.True(canceled.IsCanceled);
-        Assert.True(close.IsCompletedSuccessfully);
+        Assert.Throws<OperationCanceledException>(canceled.GetResult);
+        close.GetResult();
         Assert.Equal(0, animation.Starts);
         Assert.Equal(1, page.Closed);
     }
@@ -360,8 +472,8 @@ public sealed class RegisteredSchedulingTests
         using var closeC = new CancellationTokenSource();
         var returning = modals.CloseToAsync(a, cancellationToken: back.Token);
         host.Tick();
-        var bRequest = modals.CloseAsync(b, cancellationToken: closeB.Token);
-        var cRequest = modals.CloseAsync(c, cancellationToken: closeC.Token);
+        var bRequest = b.CloseAsync(cancellationToken: closeB.Token);
+        var cRequest = c.CloseAsync(cancellationToken: closeC.Token);
         Assert.Equal(1, animation.Starts);
         if ((canceled & 1) != 0) back.Cancel();
         host.Tick();
@@ -388,7 +500,7 @@ public sealed class RegisteredSchedulingTests
         Assert.Equal(expected == a ? NodeState.Disposed : NodeState.Ready, b.State);
         Assert.Equal(canceled == 3 ? 2 : 1, animation.Starts);
         Assert.Equal(animation.Starts, animation.Restores);
-        var requests = new[] { returning, bRequest, cRequest };
+        var requests = new[] { returning, bRequest.AsTask(), cRequest.AsTask() };
         for (int i = 0; i < requests.Length; i++)
         {
             var request = requests[i];

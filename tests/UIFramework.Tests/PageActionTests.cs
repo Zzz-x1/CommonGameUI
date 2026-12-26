@@ -43,7 +43,7 @@ public sealed class PageActionTests
 
         private async Task LeaveAsync()
         {
-            await CloseSelfAsync();
+            await Self.CloseAsync();
             Closed = true;
             await Request.Task;
         }

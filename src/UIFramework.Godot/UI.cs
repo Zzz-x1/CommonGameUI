@@ -113,7 +113,8 @@ public static class UIExtensions
         {
             if (owned != null && GodotObject.IsInstanceValid(owned) && !owned.IsQueuedForDeletion())
                 UI.Cleanup(ex, () => { owned.GetParent()?.RemoveChild(owned); owned.QueueFree(); });
-            UI.Report(ex, $"Create Godot container '{name}'");
+            if (ex is not OperationCanceledException || !token.IsCancellationRequested)
+                UI.Report(ex, $"Create Godot container '{name}'");
             throw;
         }
     }

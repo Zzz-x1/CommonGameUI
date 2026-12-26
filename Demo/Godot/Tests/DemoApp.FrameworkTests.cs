@@ -23,12 +23,12 @@ public partial class DemoApp
             right.GetControl<Label>("Card/Info").Text.StartsWith(Catalog.Item("eq1").Name) &&
             left.GetControl<Control>("Card").AnchorLeft < right.GetControl<Control>("Card").AnchorLeft,
             "each comparison binds its own item and position");
-        await Floating.HideAsync(first);
+        await first.HideAsync();
         pass(!left.IsVisible && right.IsInteractive, "hide only one comparison");
-        await Floating.ShowAsync(first);
-        var closeFirst = Floating.CloseAsync(first);
-        var duplicateClose = Floating.CloseAsync(first);
-        var closeSecond = Floating.CloseAsync(second);
+        await first.ShowAsync();
+        var closeFirst = first.CloseAsync();
+        var duplicateClose = first.CloseAsync();
+        var closeSecond = second.CloseAsync();
         await closeFirst;
         await duplicateClose;
         await closeSecond;
@@ -271,7 +271,7 @@ public partial class DemoApp
         a.Dispose();
         b.Dispose();
         Check(loader.Loads == 1 && loader.Instances == 1 && loader.Releases == 0 && window.GetRoot().IsInsideTree(), "Releasing preload damaged the opened window or reloaded its resource.");
-        await panels.CloseAsync(window, playAnimation: false);
+        await window.CloseAsync(playAnimation: false);
         Check(loader.Releases == 1, "Closing the last instance kept its resource hold.");
         var remaining = await ui.PreloadAsync<UINode>();
         remaining.PrewarmInstance();

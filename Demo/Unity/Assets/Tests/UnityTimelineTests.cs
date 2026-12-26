@@ -156,7 +156,7 @@ namespace StarCourt.UnityDemo.Tests
         [UnityTest] public IEnumerator TimelineBoundDestructionCancelsWithoutWritingDeadControls() => Await(TimelineDestruction());
         private async Task TimelineDestruction()
         {
-            var view = await TimelineTab(); var lifetime = view.Node.BindLifetime(view.Rect.gameObject);
+            var view = await TimelineTab(); var lifetime = view.Tabs.BindLifetime(view.Rect.gameObject);
             var entering = view.Tabs.SwitchAsync("Lobby");
             await WaitForPlaybackAsync(view.Node, entering);
             UnityEngine.Object.Destroy(view.Rect.gameObject);

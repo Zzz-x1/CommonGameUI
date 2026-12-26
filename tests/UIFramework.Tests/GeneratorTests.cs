@@ -115,7 +115,7 @@ public class GeneratorTests
                     if (page.Parameters != "typed page") throw new System.Exception("Stack argument lost");
                     var popup = await dialogs.OpenExampleViewAsync("typed modal", false, token);
                     if (popup.Parameters != "typed modal") throw new System.Exception("Modal argument lost");
-                    await dialogs.CloseAsync(popup, false, token);
+                    await popup.CloseAsync(false, token).AsTask();
                     var result = dialogs.ShowConfirmViewAsync(false, token);
                     await System.Threading.Tasks.Task.Yield();
                     ((ConfirmView)dialogs.Current).Complete(true);

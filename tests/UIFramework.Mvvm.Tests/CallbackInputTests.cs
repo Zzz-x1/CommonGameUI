@@ -306,7 +306,7 @@ public sealed class CallbackInputTests
             var picker = new Picker<int>();
             page.BindTwoWay<int>("Cart.Amount", picker.Display, picker.Connect);
             var old = picker.LatestListener!;
-            await windows.CloseAsync(page);
+            await page.CloseAsync();
             Assert.Equal(1, picker.Disconnections);
             Assert.Equal(0, ui.GetMvvm().SubscriptionCount);
             vm.Amount = 4;

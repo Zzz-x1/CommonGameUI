@@ -133,7 +133,7 @@ public partial class DemoApp
         await ((ItemDetailsView)Shell.Pages.Current!).CompareAsync();
         await ((ClientModalView)Modals.Current!).PickAsync(3);
         await CaptureAsync("compare");
-        await CloseComparisonsAsync();
+        await Floating.CloseAllAsync();
         await OpenAsync("Home");
         await OpenAsync("Shop");
         await ((ShopView)Shell.Pages.Current!).SelectTabAsync("礼包");

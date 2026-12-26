@@ -171,7 +171,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 **先跑通普通 View。** 使用已确认的[显式强类型窗口定义](design-decisions.md#4711-core-的公开-api)。在最小 Panel 中分别调用 `windows.OpenAsync(Views.Settings)` 和 `windows.OpenAsync(Views.Item, 1001)`。用返回的打开引用关闭相应窗口。再验证异步加载与初次显示。项目直接传入容器引用，基础样例不依赖层级查找或生成器。
 
-**页面自行关闭。** 在 `OnCreate` 中调用 `BindClick(closeButton, CloseSelfAsync)`。验证点击和外部 `windows.CloseAsync(window)` 指向同一次打开。两者同时请求时只关闭和清理一次，按钮回调等待关闭不会阻塞关闭本身。让旧业务回调保存 `Self` 后挂起，关闭并重开窗口，再用旧引用请求关闭，验证新窗口不受影响。新窗口自己的按钮仍可关闭它。
+**页面自行关闭。** 在 `OnCreate` 中调用 `BindClick(closeButton, () => this.CloseAsync())`。验证点击和外部 `window.CloseAsync()` 指向同一次打开。两者同时请求时只关闭和清理一次，按钮回调等待关闭不会阻塞关闭本身。让旧业务回调保存 `Self` 后挂起，关闭并重开窗口，再用旧引用请求关闭，验证新窗口不受影响。新窗口自己的按钮仍可关闭它。
 
 **参数交付时序。** 按[调用顺序](design-decisions.md#panel-原位更新单实例窗口参数)首次打开物品 1001。验证 `OnSetArgs(1001)` 和 `OnOpen()` 依次读取到 `Parameters == 1001`、同一个 `Self` 和有效的 `OpenLifetime`。分别用即时和延迟加载验证 `OnOpen()` 能读到同步赋值，准备结果在它返回后才应用。无参设置页跳过 `OnSetArgs`。阶段 2 不播放动画，按[已确认的生命周期](design-decisions.md#打开与转场的调用顺序)验证准备完成后再提交，成功进入后再交付。准备失败时即使已调用 `OnOpen()` 也不发进入完成和关闭通知。
 
@@ -195,7 +195,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/UIFramework.Tests -c Release --filte
 
 ### 阶段 2 两端基础适配验证
 
-基础包在第一次使用内核时为上下文订阅一次帧事件，根节点销毁时解绑。Unity 在 `LifetimeRunner` 处理销毁之后由 `FramePump.Update` 转交信号并推进。Godot 由 `SceneTree.ProcessFrame` 的寿命检查入口推进，异步完成通过 `CallDeferred` 交回场景线程。两端都对普通 C# View 的显示根登记寿命，并支持在 `OnCreate` 调用 `BindClick("Close", CloseSelfAsync)`。无须安装框架生成器、MVVM 或织入工具。
+基础包在第一次使用内核时为上下文订阅一次帧事件，根节点销毁时解绑。Unity 在 `LifetimeRunner` 处理销毁之后由 `FramePump.Update` 转交信号并推进。Godot 由 `SceneTree.ProcessFrame` 的寿命检查入口推进，异步完成通过 `CallDeferred` 交回场景线程。两端都对普通 C# View 的显示根登记寿命，并支持在 `OnCreate` 调用 `BindClick("Close", () => this.CloseAsync())`。无须安装框架生成器、MVVM 或织入工具。
 
 - 全部 Core 测试在 Release 通过 299 项。重新编译并同步 Debug Core DLL 和便携 PDB，逐文件核对 SHA-256。
 - [Godot 4.7.2 .NET 样例](../tests/UIFramework.Godot.CoreTests/Main.cs)编译无警告，headless 运行通过。验证延迟加载时根控件隐藏，应用 1001 后才可见，更新到 1002 保留引用并恢复交互。点击后、外部调用加入前输入已保护。准备时销毁根控件会结束等待，迟到数据不再应用，资源只释放一次。上下文销毁无需再推进普通帧。
@@ -517,7 +517,7 @@ Unity 和 Godot 的装备对比用例分别核对两张卡的内容与位置。U
 - [x] **先固定调用边界。** 用手动帧对照两类入口。检查调用返回、第一次推进、异步回执、提交和交付五个时点。即使资源命中缓存，从入队到调度前也没有加载、创建、生命周期回调、原生写入、输入占用、子工作撤销或结果交付。启动前取消、目标已关闭和运行时拒绝均由内核交付。
 - [x] **收拢执行入口。** 将 [UIKernel](../src/UIFramework.Core/UIKernel.cs) 的输入保护、关闭登记、模态预留和子操作撤销移到调度阶段。移除[注册式队列](../src/UIFramework.Core/ContainerOperations.cs)在调用栈内启动 `DrainAsync` 的路径。保留的入口都接到 `UIFrameClock`，测试宿主显式推进。禁止通过 `await`、资源回调或取消回调自行推进结构操作。
 - [x] **固定一帧的范围。** `Advance` 开始时一次交换待收和本批缓冲。按入队顺序处理可执行队首，独立容器仍能同批提交。复用现有代次、唤醒和稀疏提交记录，不扫描挂起队列。验证冷加载、无动画同帧完成、停机无下一帧和空闲帧开销。
-- [x] **分开请求与执行。** 保留每次调用的结果和取消令牌。单独关闭和重叠关闭统一按请求取消，截止前撤回最后一条请求须保留原窗口。按打开身份复用实际关闭，按[剩余请求](design-decisions.md#返回和定向关闭重叠)复核移除范围。覆盖播放中取消、子操作停写期间取消、最终复核前后取消、写入失败和旧实例重开。每次打开最多关闭一次，失败保留原始异常。
+- [x] **分开请求与执行。** 每次调用保留独立结果，支持取消的请求保留各自的令牌。单独关闭和重叠关闭统一按请求取消，截止前撤回最后一条请求须保留原窗口。按打开身份复用实际关闭，按[剩余请求](design-decisions.md#返回和定向关闭重叠)复核移除范围。覆盖播放中取消、子操作停写期间取消、最终复核前后取消、写入失败和旧实例重开。每次打开最多关闭一次，失败保留原始异常。
 - [ ] **跨分支集成复验。** 对照 #6 的转场、#7 的按需 Tab、#10 的子操作停写和 #8 的输入路由。#9 的参数源保持独立，仅回归换参时序。合并文档时保留弹窗过期与子操作停写规则，将原位换参保护和最终写入期间的新请求统一到本节的启动时点。先跑相关纯 C# 用例，再核对两端帧入口和 Demo。Unity 仅运行 `-batchmode -nographics`，Godot 用 `--headless`。
 
 | 重点验收 | 预期 |
@@ -554,6 +554,20 @@ Unity 和 Godot 的装备对比用例分别核对两张卡的内容与位置。U
 **最终复验。** 加入无目标返回依赖、A 至 F 和自定义容器通知时序后，Release 通过 Core 463、MVVM 334、MVVM 生成器 19 项，另有 22 个独立调度用例通过。Core 示例 18 项、Godot 教程 13 项通过。两端按 10.7 同样的无头配置复跑，Unity 12 + 47 项、Godot 原生场景及 19 + 192 项通过。包内 Core、MVVM DLL 和 PDB 与对应 Release 产物一致。静态检查覆盖 100 份 Markdown 和 32 对双语页面。
 
 **集成顺序。** 本分支以 `bec0515` 为基线。#9（`57b6bf4`）源码合并演练通过 463 + 336 + 23 项 .NET 测试。实际合入时应从合并后的源码重建 MVVM DLL 和 PDB。#6、#7、#10 属于同一组叠加改动，需统一处理转场、Tab 和移除前子操作检查。#8 需保留输入路由及未激活容器保护。上述分支仍由仓库所有者审核，尚未在同一版本完成联合验收。
+
+### 10.9 窗口操作与缓存归属
+
+[设计与场景](design-decisions.md#49-窗口操作与生命周期归属)已确认。按以下场景验收。
+
+| 操作 | 验收 |
+| --- | --- |
+| `room.HideAsync()`、`room.ShowAsync()`、`room.CloseAsync()`、`this.CloseAsync()` | 请求先入队。隐藏保留身份，关闭后旧引用不能控制新窗口。同步迁移示例和两端调用。 |
+| Tab 页显隐 | 在 `EmbeddedTabs` 和 `TabContainerNode` 上验证选中页和未选中页直接调用 Show／Hide 均在执行时返回 `InvalidOperationException`，包括状态相同的请求。选择、显隐与输入保持不变。`tabs.SwitchAsync(name)`、`tabs.HideAsync()` 和普通子节点显隐仍可用。 |
+| `CloseAllAsync()` | Panel、Stack、Modal 仅提供无参入口。调用只入队，调用方不能取消。覆盖空容器、隐藏窗口、容器销毁、上下文关闭与原始异常。验证同一 Panel 内强类型和注册式窗口一起关闭或回滚，清理只执行一次，其他容器不受影响。 |
+| 同帧请求打开背包、清空、打开结算页和通知 | 按受理顺序取消清空之前尚未提交的背包请求。验证等待方收到 `OperationCanceledException`，取消本身不产生错误日志，独立的清理失败仍有报告。交换后续强类型和注册式请求顺序，验证结算页慢加载时清空可先完成。后续打开可分别取消，覆盖单方失败和双方失败。验证各请求分别完成清理、交付结果，冲突调度、整批提交和输入规则保持不变。 |
+| 匹配成功 | 独立加载层持有输入。测试原场景初始化和切换场景，成功后交给战斗页面，失败时允许业务重试或返回。 |
+| `UIContext` 缓存 | 两端逻辑和原生层级一同移至隐藏的 `CacheRoot`。销毁原容器后在同一上下文重新挂载，清理时每个实例只释放一次。 |
+| `node.DestroyAsync()` 与 `IsNested` | 拒绝单独释放父资源内嵌的节点。验证随父缓存和释放，保留外部资源内的原生子对象。 |
 
 ## 旧版基线与验证重点
 

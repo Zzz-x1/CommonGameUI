@@ -49,7 +49,7 @@ public sealed class HelloWindow : EngineUI.UINode
 
     protected override Task OnInitializeAsync(CancellationToken token)
     {
-        closeButton.onClick.AddListener(() => Observe(((PanelContainerNode)Parent).CloseAsync(this)));
+        closeButton.onClick.AddListener(() => Observe(this.CloseAsync().AsTask()));
         return Task.CompletedTask;
     }
 }

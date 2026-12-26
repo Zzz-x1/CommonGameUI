@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace UIFramework.Unity
 {
-    public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider, ITransitionLayout
+    public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeProvider, ITransitionLayout, IUIElementHierarchy
     {
         private sealed class WindowButton : IWindowButtonGate
         {
@@ -67,6 +67,30 @@ namespace UIFramework.Unity
             if (!_group) _group = rect.gameObject.AddComponent<CanvasGroup>();
             _default = Defaults.GetValue(_group, g => new GroupDefaults(g));
             foreach (var group in rect.GetComponentsInChildren<CanvasGroup>(true)) Defaults.GetValue(group, item => new GroupDefaults(item));
+        }
+
+        bool IUIElementHierarchy.IsNestedIn(IUIElement parent)
+        {
+            VerifyAlive();
+            return !_owned && parent is UIElement mount && Rect != mount.Rect && Rect.IsChildOf(mount.Rect);
+        }
+
+        IUIElement IUIElementHierarchy.CreateCacheRoot()
+        {
+            VerifyAlive();
+            var root = new GameObject("CacheRoot", typeof(RectTransform));
+            root.SetActive(false);
+            root.transform.SetParent(LifetimeRunner.Get().transform, false);
+            return new UIElement(_host, (RectTransform)root.transform, owned: true);
+        }
+
+        void IUIElementHierarchy.Reparent(IUIElement mount)
+        {
+            VerifyAlive();
+            if (!(mount is UIElement target) || target.Host != _host)
+                throw new InvalidOperationException("Expected a Unity mount in this context.");
+            target.VerifyAlive();
+            Rect.SetParent(target.Rect, false);
         }
 
         public void PrepareLayout()

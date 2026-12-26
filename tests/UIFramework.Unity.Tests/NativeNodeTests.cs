@@ -183,6 +183,28 @@ namespace UIFramework.Tests.Unity
             var dialog = (NativeDialog)create.Result.Current; Assert.AreSame(dialog, _ui.InputOwner);
             dialog.Complete(true); yield return Await(answer); Assert.IsTrue(answer.Result); Assert.AreEqual(NodeState.Disposed, dialog.State);
         }
+        [UnityTest]
+        public IEnumerator ClearCancelsNativeOpeningTransitionWithoutLoggingAnError()
+        {
+            NativeWindow view = null;
+            _ui.Register<NativeWindow>("Tests/Window", node => { view = node; node.Configured = true; });
+            _windows.DefaultTransition = EngineUI.Transitions.Fade(1);
+            var opening = _windows.OpenAsync<NativeWindow>();
+            for (int frame = 0; frame < 90 && !opening.IsCompleted && (view == null || !view.IsTransitioning); frame++)
+                yield return null;
+            Assert.IsTrue(view != null && view.IsTransitioning);
+            var clear = _windows.CloseAllAsync();
+            for (int frame = 0; frame < 90 && (!opening.IsCompleted || !clear.IsCompleted); frame++)
+                yield return null;
+            Assert.IsTrue(clear.IsCompleted);
+            clear.GetResult();
+            Assert.IsTrue(opening.IsCanceled);
+            Assert.Catch<OperationCanceledException>(() => opening.GetAwaiter().GetResult());
+            Assert.AreEqual(1, view.Disposals);
+            Assert.IsEmpty(_windows.Children);
+            Assert.IsEmpty(_errors);
+        }
+
         [UnityTest] public IEnumerator DestroyedNativeOwnerCancelsTransitionAndCleansOnce()
         {
             NativeWindow view = null;
@@ -194,7 +216,7 @@ namespace UIFramework.Tests.Unity
             while (!opening.IsCompleted || view.State != NodeState.Disposed) yield return null;
             Assert.Catch<OperationCanceledException>(() => opening.GetAwaiter().GetResult());
             Assert.AreEqual(1, view.Disposals); Assert.IsEmpty(_windows.Children);
-            Assert.IsTrue(_errors.TrueForAll(error => error is OperationCanceledException)); _errors.Clear();
+            Assert.IsEmpty(_errors);
         }
         [UnityTest] public IEnumerator NativeLifetimeAndExplicitOwnerBindingDoNotConflict()
         {

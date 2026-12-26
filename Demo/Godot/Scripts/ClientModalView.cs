@@ -32,8 +32,8 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
     protected override async Task OnInitializeAsync(CancellationToken token)
     {
         Transition = ClientTransitions.Popup(Parameters.Kind);
-        DismissRequested = _ => App.Modals.CloseAsync(this);
-        Wire("Center/Close", () => App.Modals.CloseAsync(this));
+        DismissRequested = _ => this.CloseAsync().AsTask();
+        Wire("Center/Close", () => this.CloseAsync().AsTask());
         Wire("Center/Cancel", CancelAsync);
         if (Parameters.Kind == "Purchase")
         {
@@ -272,7 +272,7 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
         }
         else
             App.Store.Equip(Parameters.Id, Catalog.Items[id].Id);
-        await App.Modals.CloseAsync(this);
+        await this.CloseAsync();
     }
 
     public async Task CancelAsync()
@@ -288,7 +288,7 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
             });
         }
 
-        await App.Modals.CloseAsync(this);
+        await this.CloseAsync();
     }
 
     public async Task ConfirmAsync()
@@ -339,7 +339,7 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
                 Refresh();
                 return;
             case "Stage":
-                await App.Modals.CloseAsync(this);
+                await this.CloseAsync();
                 await App.ModalAsync(new ModalArgs("Departure"));
                 return;
             case "Profile":
@@ -362,12 +362,12 @@ public partial class ClientModalView : EngineUI.UINode<ModalArgs>
                     s.Quality = 2;
                 });
                 App.ApplySettings();
-                await App.Modals.CloseAsync(this);
+                await this.CloseAsync();
                 await App.ModalAsync(new ModalArgs("Settings"));
                 return;
         }
 
-        await App.Modals.CloseAsync(this);
+        await this.CloseAsync();
     }
 
 }
