@@ -2,6 +2,8 @@
 
 Use it for audio/graphics in Settings or equipment/materials in Inventory. All pages are authored in one resource; runtime switching selects existing nodes. Tab does not record switching history. Use [Stack](stacks.md) to return to a previous history page.
 
+For both `EmbeddedTabs` and `TabContainerNode`, call `tabs.SwitchAsync(name)` to select a page and `tabs.HideAsync()` to clear the selection. Calling `page.ShowAsync()` or `page.HideAsync()` queues a request that fails with `InvalidOperationException` when the kernel runs it. This applies even to the selected page or a request that would change nothing. Ordinary nodes inside a page keep their usual visibility controls.
+
 Bound tab pages have `IsNested == true`. Release their owner to clean them up. A cached owner keeps the pages and their current selection.
 
 ## Discover pages in a typed window
@@ -35,7 +37,7 @@ public sealed class MaterialsView : TabView
 Equipment needs no script. It opens with Inventory, including any nested initial selections. The native Materials child already exists, hidden with input disabled. `BindView` records a factory. Only the first request to switch to Materials creates its C# View, binds Sort and starts preparation. Idle frames and reopening Inventory from cache leave an unused page untouched.
 
 - Each View runs `OnCreate` once per instance and `OnOpen` when first prepared in each parent opening. Register `Prepare(load, apply)` in `OnOpen` for data needed before display.
-- While loading, `CurrentName` keeps the committed selection. If the data load in `Prepare(load, apply)` fails, the old selection remains. Retrying the switch runs `OnOpen` again to load the data. Switching back reuses the prepared page. Selecting the current page again skips enter and exit. `HideAsync()` clears the selection.
+- While loading, `CurrentName` keeps the committed selection. If the data load in `Prepare(load, apply)` fails, the old selection remains. Retrying the switch runs `OnOpen` again to load the data. Switching back reuses the prepared page. Selecting the current page again skips enter and exit.
 - Closing the parent cancels pending work and calls `OnClose` once on every successfully prepared page.
 - A missing mount, duplicate child name, unknown selection or duplicate View binding fails.
 

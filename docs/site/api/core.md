@@ -76,6 +76,8 @@ static UIOperation DestroyAsync(this IUINode node, CancellationToken cancellatio
 
 独立节点的 `HideAsync()` 和 `ShowAsync()` 在内核调度时更新可见性和输入资格。只有 Panel 窗口支持单独的显隐转场，Stack 和 Modal 窗口由导航操作控制显示。
 
+`EmbeddedTabs` 和 `TabContainerNode` 用 `tabs.SwitchAsync(name)` 选择页面，用 `tabs.HideAsync()` 清空选择。直接调用 `page.ShowAsync()` 或 `page.HideAsync()` 时，即使页面已处于请求的显隐状态，内核也会在执行时以 `InvalidOperationException` 拒绝请求。
+
 `CloseAllAsync()` 无参数，调用时只入队，调用方无法撤回。目标 Panel、Stack 或 Modal 保持挂载。它取消该容器中先前尚未提交的打开请求，一次提交所有已打开窗口的关闭，包括隐藏窗口。即使同帧提交，后续打开请求也各自取消、各自返回结果。见[比赛流程示例](../samples/game-ui-recipes.md#比赛结束时关闭菜单并打开结算页)。
 
 可直接等待 `UIOperation`。回调要求任务时，`operation.AsTask()` 返回 `Task` 或 `Task<T>` 并保留原操作结果。

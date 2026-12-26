@@ -4458,6 +4458,8 @@ var reveal = Transitions.Async(
 
 **View 内默认操作当前打开。** `this.CloseAsync()`、`this.HideAsync()` 和 `this.ShowAsync()` 在调用时确定目标，排队期间不会改指向复用后的窗口。显隐仅适用于独立显示的 Panel 窗口。`this.DestroyAsync()` 仍按节点归属释放独立节点，执行前校验打开身份，内嵌节点只能随所属实例一起释放。需要跨等待保留原目标时，在等待前保存 `var opening = Self`。
 
+**Tab 页显隐。** `EmbeddedTabs` 和 `TabContainerNode` 通过 `tabs.SwitchAsync(name)` 选择页面，通过 `tabs.HideAsync()` 清空选择。直接调用 `page.ShowAsync()` 或 `page.HideAsync()` 时请求先入队，内核执行时以 `InvalidOperationException` 拒绝。即使页面已选中或显隐状态已符合请求也一样。限制仅针对 Tab 页，页内普通子节点和其他节点沿用原有显隐规则。
+
 **清空请求。** Panel、Stack 和 Modal 仅提供无参数的 `UIOperation CloseAllAsync()`。调用时只入队，调用方不能撤回。UI 线程上的内核负责执行，容器销毁或上下文关闭仍按生命周期规则终止未完成的工作，失败时向等待方传递原始异常。
 
 **清空范围。** 保留目标容器。内核按受理顺序取消该容器中排在清空之前、尚未提交的打开请求，并一次提交所有已打开窗口的关闭，包括隐藏窗口。Panel 混用强类型和注册式窗口时，两类窗口一起提交或回滚。清空请求等待自身目标的必要清理。

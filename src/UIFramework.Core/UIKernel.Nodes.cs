@@ -77,7 +77,9 @@ internal sealed partial class UIKernel
 
     private void SetNodeVisibility(UINode node, bool visible)
     {
-        if (node.State != NodeState.Ready || node.IsCached || node.Presentation != null || node.Parent is TabContainerNode)
+        if (node.Parent is TabContainerNode or EmbeddedTabs)
+            throw new InvalidOperationException("Tab pages are controlled by their group. Use tabs.SwitchAsync(name) or tabs.HideAsync().");
+        if (node.State != NodeState.Ready || node.IsCached || node.Presentation != null)
             throw new InvalidOperationException("This node cannot change its visibility independently.");
         if (node.LocallyVisible == visible) return;
         bool changedOwner;

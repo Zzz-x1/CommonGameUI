@@ -243,6 +243,51 @@ public sealed class ReceiverOperationTests
         Assert.True(group.IsVisible && child.IsVisible && display.Visible && display.Interactive);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RegisteredTabPagesRejectIndependentVisibilityChanges(bool show)
+    {
+        await using var ui = new UIContext(_host, _loader, _host);
+        var tabs = new TabContainerNode();
+        await tabs.AttachAsync(ui.Root, "Tabs");
+        var first = new UINode();
+        var second = new UINode();
+        await tabs.BindAsync("Map", first);
+        await tabs.BindAsync("Tasks", second);
+        var initial = tabs.SwitchAsync("Map");
+        _host.Tick();
+        await initial;
+
+        var selected = show ? first.ShowAsync() : first.HideAsync();
+        var inactive = show ? second.ShowAsync() : second.HideAsync();
+        Assert.False(selected.IsCompleted || inactive.IsCompleted);
+        _host.Tick();
+        Assert.Throws<InvalidOperationException>(selected.GetResult);
+        Assert.Throws<InvalidOperationException>(inactive.GetResult);
+        Assert.Same(first, tabs.Current);
+        Assert.True(first.IsVisible && first.IsInteractive);
+        Assert.False(second.IsVisible || second.IsInteractive);
+
+        var marker = new UINode();
+        await marker.AttachAsync(first, "Marker", initiallyVisible: true);
+        var hideMarker = marker.HideAsync();
+        _host.Tick();
+        hideMarker.GetResult();
+        Assert.False(marker.IsVisible || marker.IsInteractive);
+        Assert.True(first.IsVisible && first.IsInteractive);
+        var change = tabs.SwitchAsync("Tasks");
+        _host.Tick();
+        await change;
+        Assert.Same(second, tabs.Current);
+        Assert.True(second.IsVisible && second.IsInteractive);
+        var hide = tabs.HideAsync();
+        _host.Tick();
+        await hide;
+        Assert.Null(tabs.Current);
+        Assert.False(second.IsVisible || second.IsInteractive);
+    }
+
     [Fact]
     public async Task NestedTabCannotBeDestroyedIndependently()
     {

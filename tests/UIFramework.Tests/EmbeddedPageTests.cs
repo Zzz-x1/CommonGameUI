@@ -284,6 +284,40 @@ public sealed class EmbeddedPageTests
         Assert.True(head.Visible && head.Interactive);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmbeddedTabPagesRejectIndependentVisibilityChanges(bool show)
+    {
+        await using var ui = await Create();
+        var open = stack.PushAsync(bag);
+        host.Tick();
+        open.GetResult();
+        var first = Assert.IsType<Equipment>(Assert.Single(view.Tabs.Children));
+        Switch("Materials");
+        var second = view.Tabs.GetChild("Materials");
+
+        var inactive = show ? first.ShowAsync() : first.HideAsync();
+        var selected = show ? second.ShowAsync() : second.HideAsync();
+        Assert.False(inactive.IsCompleted || selected.IsCompleted);
+        host.Tick();
+        Assert.Throws<InvalidOperationException>(inactive.GetResult);
+        Assert.Throws<InvalidOperationException>(selected.GetResult);
+        Assert.Equal("Materials", view.Tabs.CurrentName);
+        Assert.False(first.IsVisible || first.IsInteractive || equipment.Visible || equipment.Interactive);
+        Assert.True(second.IsVisible && second.IsInteractive && materials.Visible && materials.Interactive);
+
+        Switch("Equipment");
+        Assert.Equal("Equipment", view.Tabs.CurrentName);
+        Assert.True(head.Visible && head.Interactive);
+        Assert.False(materials.Visible || materials.Interactive);
+        var hide = view.Tabs.HideAsync();
+        host.Tick();
+        hide.GetResult();
+        Assert.Null(view.Tabs.CurrentName);
+        Assert.False(first.IsVisible || first.IsInteractive || equipment.Visible || equipment.Interactive);
+    }
+
     [Fact]
     public async Task PendingSwitchKeepsCommittedSelectionAndClosePreventsLateApply()
     {
