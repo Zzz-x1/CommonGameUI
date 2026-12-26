@@ -57,6 +57,19 @@ internal sealed partial class UIKernel
         return false;
     }
 
+    private static WindowRef? FailedDialogClose(Slot slot)
+    {
+        // A dialog-owned close can join a return. The return's target is the
+        // surviving destination, never the dialog that requested removal.
+        for (var call = slot.Closures; call != null; call = call.Next)
+        {
+            if (slot.Window!.Action == WindowAction.PopTo && call.Target == slot.Window.Opening) continue;
+            if (!call.Token.CanBeCanceled && call.Target is { Published: true, Dialog.Settled: true })
+                return call.Target;
+        }
+        return null;
+    }
+
     private void WatchClose(Slot slot, CloseRequest request)
     {
         if (!request.Token.CanBeCanceled || request.Token.IsCancellationRequested) return;

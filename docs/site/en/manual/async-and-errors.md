@@ -71,7 +71,7 @@ await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 
 - Conflicting requests in a container run in submission order. Independent containers can progress separately. Each request waits for its own outcome and required cleanup.
 - Requesting the active operation’s container or an ancestor from its lifecycle still fails. Initializing and awaiting child containers is allowed.
-- Requests canceled in the queue never start. If the last request is withdrawn during an exit, let playback stop and the window recover. Disposing a parent still cleans up its subtree.
+- Requests canceled in the queue never start. Withdrawing the last ordinary close request during exit allows the window to recover unless [required dialog cleanup](modals-and-dialogs.md#when-an-answer-takes-effect) remains. Disposing a parent still cleans up its subtree.
 - When a registered page exits, the framework cancels active and queued requests in its child containers. It waits for child animations to stop writing and clean up before playing the exit. New child requests during that interval are cancelled. Reopening a cached page preserves the last committed tab.
 - [Transition effects](transitions.md) are optional. If an effect fails or cancels itself, the framework logs the original exception. Other effects and the window operation continue.
 - If window loading, required layout or native state changes fail, the framework attempts to restore the previous state and propagates the original error. Unsafe visibility, input or order restoration blocks further affected operations and requires explicit disposal.

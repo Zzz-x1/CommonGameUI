@@ -93,7 +93,7 @@ Captures the current Panel/Stack/Modal opening and waits for closure including c
 
 ## UINode / `UINode<TArgs>`
 
-Ordinary nodes start hidden. To show one on attachment, pass `initiallyVisible: true` to `AttachAsync`. Whether its controls can accept new actions also depends on activity, input locks and modal ownership. See [IsInteractive](../manual/input-and-focus.md).
+Ordinary nodes start hidden. To show one on attachment, pass `initiallyVisible: true` to `AttachAsync`. Framework input bindings check activity, input locks and modal ownership. Check the owning View yourself in native handlers. See [IsInteractive](../manual/input-and-focus.md).
 
 Context is unavailable before attach. Framework controls state properties; null Transition inherits. AddLifecycle registers before attach or during initialization before handlers start; a collection item factory's configure callback is the latter. Registering after handlers start fails. RemoveLifecycle can unsubscribe while idle and Ready, but initialized behaviors still receive disposal. Attach does not reparent.
 
@@ -239,7 +239,7 @@ Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = 
 
 ### `ModalContainerNode`
 
-Layered modals; lower windows remain visible and only the top receives input. See the [Modal guide](../manual/modals-and-dialogs.md) for single-window menu history and result waiting.
+Lower modals remain visible. The top modal owns framework input. See the [Modal guide](../manual/modals-and-dialogs.md) for single-window menu history and result waiting.
 
 **Typed windows**
 
@@ -274,11 +274,11 @@ Task CloseCurrentAsync(bool playAnimation, CancellationToken cancellationToken =
 Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IDialogNode<TResult>
 ```
 
-`CloseCurrentAsync` closes the top modal according to its cache policy. If it owned input, the lower modal regains input and focus. An input owner in another container keeps input and focus. Closing the last modal leaves the container empty. An empty container throws `InvalidOperationException`. Transition, cancellation, result waiting and cleanup follow the same behavior as `CloseAsync`.
+`CloseCurrentAsync` closes the top modal according to its cache policy. If it owned input, the lower modal regains input and the adapter attempts to restore focus. An input owner in another container keeps input and focus. Closing the last modal leaves the container empty. An empty container throws `InvalidOperationException`. Transition, cancellation, result waiting and cleanup follow the same behavior as `CloseAsync`.
 
 ### `DialogNode<TResult>`
 
-Answer once; the caller receives it after closure/cleanup.
+Call `Complete` on the UI thread. Registered and typed dialogs follow the [same answer and cancellation rules](../manual/modals-and-dialogs.md#when-an-answer-takes-effect). An already canceled caller token wins. Otherwise the first valid answer takes effect immediately. Later cancellation and duplicate answers cannot change it. `ShowDialogAsync` delivers the outcome after closure and required cleanup. If either fails, the caller receives the original exception.
 
 ```csharp
 void Complete(TResult result)

@@ -1241,7 +1241,7 @@ internal sealed partial class UIKernel(UIContext ui)
                 }
                 try
                 {
-                    var release = slot.Window.Cleanup(slot.Published);
+                    var release = slot.Window.Cleanup(slot.Published, slot.Published ? null : FailedDialogClose(slot));
                     if (release.IsCompleted) release.GetAwaiter().GetResult();
                     else
                     {

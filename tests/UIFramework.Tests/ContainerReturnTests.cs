@@ -377,18 +377,29 @@ public class ContainerReturnTests
     });
     public sealed class ResultDialog : DialogNode<bool> { }
 
-    [Fact] public Task CompletedDialogPropagatesExternalCloseFailureWithoutAutoClosingAgain() => FrameTest.Run(async () =>
+    [Fact]
+    public Task FailedExitRetiresSettledDialogAndRestoresPreviousOwner()
     {
-        var (ui, _) = Create(); await using var scope = ui; var modals = await Attach<ModalContainerNode>(ui);
-        var target = await modals.OpenAsync<CounterView>(); var result = modals.ShowDialogAsync<BoolDialog, bool>();
-        FrameTest.Tick();
-        var dialog = (BoolDialog)modals.Current!; var error = new IOException("exit failed");
-        dialog.ExitFailure = error; dialog.Complete(true);
-        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => modals.CloseToAsync(target)));
-        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => result));
-        Assert.Same(dialog, modals.Current); Assert.True(dialog.IsInteractive);
-        dialog.ExitFailure = null; await modals.CloseToAsync(target);
-    });
+        return FrameTest.Run(async () =>
+        {
+            var (ui, _) = Create();
+            await using var scope = ui;
+            var modals = await Attach<ModalContainerNode>(ui);
+            var target = await modals.OpenAsync<CounterView>();
+            var result = modals.ShowDialogAsync<BoolDialog, bool>();
+            FrameTest.Tick();
+            var dialog = Assert.IsType<BoolDialog>(modals.Current);
+            var error = new IOException("exit failed");
+            dialog.ExitFailure = error;
+            dialog.Complete(true);
+            Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => modals.CloseToAsync(target)));
+            Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => result));
+            Assert.Same(target, modals.Current);
+            Assert.Same(target, ui.InputOwner);
+            Assert.True(target.IsInteractive);
+            Assert.Equal(NodeState.Disposed, dialog.State);
+        });
+    }
 
     [Fact] public Task DirectExternalCloseCancelsWaitingDialogWithoutDoubleClose() => FrameTest.Run(async () =>
     {

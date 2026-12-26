@@ -250,15 +250,16 @@ public class UINode : IUINode
                     _initializedExtensions.Add(extension);
                     extension.BeforeInitialize(this);
                 }
-                await OnInitializeAsync(token);
+                await new UIContext.CleanupTask(Context.Host, OnInitializeAsync(token));
                 // Snapshot registration: behaviors added afterwards have missed their initialization.
                 _handlersStarted = true;
                 foreach (var handler in _handlers)
                 {
                     _initializedHandlers.Add(handler);
-                    await handler.InitializeAsync(Owner, token);
+                    await new UIContext.CleanupTask(Context.Host, handler.InitializeAsync(Owner, token));
                 }
-                foreach (var extension in _initializedExtensions) await extension.AfterInitializeAsync(this, token);
+                foreach (var extension in _initializedExtensions)
+                    await new UIContext.CleanupTask(Context.Host, extension.AfterInitializeAsync(this, token));
                 token.ThrowIfCancellationRequested();
                 State = NodeState.Ready;
                 SetLocalState(initiallyVisible ?? InitiallyVisible, initiallyVisible ?? InitiallyVisible);
@@ -301,15 +302,17 @@ public class UINode : IUINode
 
     internal Task PrepareEnterAsync(LifecycleContext context, CancellationToken token) => RunAsync("Entering", async ct =>
     {
-        await OnEnteringAsync(context, ct);
-        foreach (var handler in _handlers) await handler.EnteringAsync(context, ct);
+        await new UIContext.CleanupTask(Context.Host, OnEnteringAsync(context, ct));
+        foreach (var handler in _handlers)
+            await new UIContext.CleanupTask(Context.Host, handler.EnteringAsync(context, ct));
         ct.ThrowIfCancellationRequested();
     }, token);
 
     internal Task PrepareExitAsync(LifecycleContext context, CancellationToken token) => RunAsync("Exiting", async ct =>
     {
-        await OnExitingAsync(context, ct);
-        foreach (var handler in _handlers) await handler.ExitingAsync(context, ct);
+        await new UIContext.CleanupTask(Context.Host, OnExitingAsync(context, ct));
+        foreach (var handler in _handlers)
+            await new UIContext.CleanupTask(Context.Host, handler.ExitingAsync(context, ct));
         ct.ThrowIfCancellationRequested();
     }, token);
 

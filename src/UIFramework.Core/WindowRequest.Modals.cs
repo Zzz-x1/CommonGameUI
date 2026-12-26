@@ -36,7 +36,7 @@ internal sealed partial class WindowRequest
     }
 
     // Explicit returns already own the suffix. Only the surviving prefix can
-    // contribute additional expired dialogs or a destination.
+    // contribute additional settled dialogs or a destination.
     private WindowRef? ResolveModal(int returning)
     {
         var history = Owner.Openings;
@@ -44,7 +44,7 @@ internal sealed partial class WindowRequest
         for (int i = history.Count - returning - 1; i >= 0; i--)
         {
             var entry = history[i];
-            if (entry.Dialog?.Expired != true)
+            if (entry.Dialog?.PendingRemoval != true)
             {
                 destination ??= entry;
                 continue;

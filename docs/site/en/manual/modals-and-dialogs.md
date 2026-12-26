@@ -1,12 +1,12 @@
 # ModalContainerNode: modals and result dialogs
 
-Use modals to block background input during a purchase or quit confirmation. In the container that owns input, the top modal receives input and **lower modals retain their instances and remain visible**.
+During a purchase or quit confirmation, the top modal owns framework input. **Lower modals retain their instances and remain visible.** For direct engine events, [check the owning View](input-and-focus.md#native-events-and-custom-handlers) before acting. The engine and project control keyboard and controller navigation and native focus.
 
 Use `await` to let the parent panel finish showing or the tab finish switching before opening a modal. Opening fails with `InvalidOperationException` if the container's `IsActive` is `false` or another modal container owns input. `EnqueueDialogAsync` checks when the request reaches the front of the queue.
 
 ## Closing a dialog after it loses input
 
-Hiding the shop, covering it with another page or switching tabs keeps the purchase dialog open and releases input. Returning to the shop restores input and focus to the same dialog. If another modal owns input, the purchase dialog waits until that modal closes. Canceling a hide or switch preserves the original focus.
+Hiding the shop, covering it with another page or switching tabs keeps the purchase dialog open and releases input. Returning to the shop lets the same dialog receive input again. If another modal owns input, the purchase dialog waits until that modal closes. Canceling a hide or switch preserves the original focus.
 
 You can call `CloseAsync` on the top of the shop's modal stack even while the shop is hidden or another container owns input. Cancellation, expiry and disposal still follow the normal lifecycle. Cleanup never shows a hidden shop or takes input or focus from another modal.
 
@@ -42,7 +42,7 @@ var confirm = new UIFramework.Window<ConfirmView, string, bool>("res://Confirm.t
 bool reset = await modals.ShowDialogAsync(confirm, "Restore defaults?", cancellationToken: token);
 ```
 
-A button callback on the current dialog can still call `Complete` while holding its own `protect: this` lock. The first accepted answer owns this opening. Escape answers `false` here. Backdrop clicks leave the question open. `Cancel()`, closing an unanswered window or cancellation before an answer produces `OperationCanceledException` after cleanup. Later cancellation leaves an accepted answer intact. If closing or required cleanup fails, the caller receives the original error. Multiple callers may await the same operation. A second direct request for the same Single question fails independently.
+In this example Escape answers `false`, the close button calls `Cancel()` and backdrop clicks leave the question open. The dialog’s button callback can call `Complete` while holding its own `protect: this` lock. Multiple callers may await the same operation. A second direct request for the same typed Single question fails independently.
 
 Use `EnqueueDialogAsync` for an unrelated invitation. Each call has its own answer. Waiting requests reserve no view or input and may expire individually. Cancelling a covered question removes only that opening. Even during final validation, the framework revokes child operations and waits for child pages to stop writing before recycling the dialog or delivering its result. The upper window’s exit plays only once. Cancelling that return still lets the expired invitation close independently. If a native write fails during independent removal, the framework disposes the expired view and reports the original exception to the caller. The next invitation waits until the container is empty, cleanup has completed and direct waiters have resumed. A reward opened immediately by a close waiter therefore appears first.
 
@@ -51,13 +51,28 @@ var answer = modals.EnqueueDialogAsync(confirm, invite.Message, cancellationToke
 bool accepted = await answer;
 ```
 
-Use `var page = await modals.OpenAsync(Views.Settings)` for a regular modal. To return to a lower Single opening use `await modals.CloseToAsync(page)`. Only the top can close itself. Each close request can be withdrawn independently before the final commit check. Route Escape through `modals.RequestDismiss(DismissSource.Escape)` and stop processing when it returns `true`. See [input protection](input-and-focus.md).
+Use `var page = await modals.OpenAsync(Views.Settings)` for a regular modal. To return to a lower Single opening use `await modals.CloseToAsync(page)`. Only the top can close itself. Each ordinary close request can be withdrawn independently before the final commit check. Route Escape through `modals.RequestDismiss(DismissSource.Escape)` and stop processing when it returns `true`. See [input protection](input-and-focus.md).
 
 Suppose A, B and C are open with C on top. You request `CloseToAsync(a)`, then `b.CloseAsync()` and `c.CloseAsync()`. Cancel only the return to A before the final check and both B and C still close. Cancel the close of B as well and only C closes, revealing the original B. The container must be active when a new modal is scheduled to open.
 
+## When an answer takes effect
+
+Both typed `ShowDialogAsync(window, ...)` and registered `ShowDialogAsync<T, TResult>(...)` follow the same rule. **The first valid answer or cancellation decides the outcome for this opening.** Call `Complete(value)` on the UI thread. It checks the caller’s token and records an accepted answer immediately, before any posted callback runs. Further answers for that opening are ignored.
+
+| Events in order | What the caller receives after cleanup |
+| --- | --- |
+| The room token is already canceled when the player confirms | `OperationCanceledException`, even if the cancellation callback is still pending |
+| The player confirms, then the room token is canceled before the next tick or during exit | `true` |
+| The dialog accepts `Complete(false)`, then a second click calls `Complete(true)` | `false` |
+| A typed dialog calls `Cancel()`, or an unanswered dialog closes | `OperationCanceledException` |
+
+The kernel queues the close for that exact opening. You do not need to call `CloseAsync` after answering. If a close is underway, cleanup runs once. Canceling a separate `CloseAsync` request cannot withdraw the required cleanup. Reopening a cached View starts a fresh question.
+
+`ShowDialogAsync` waits for the close and required cleanup. If either fails, the original error reaches the caller even when cancellation won. The framework processes external cancellation on the host’s UI thread, including on hosts without a synchronization context.
+
 ## Registered windows with transitions
 
-The remaining examples use the registered API and its own session and focus rules. Keep each open stack on one API. For a registered return, pass `playAnimation` explicitly.
+The remaining examples use the registered API. Keep each open stack on one API. For a registered return, pass `playAnimation` explicitly.
 
 Use [Stack](stacks.md) for one current window with stepwise history. Combine one Modal shell with an internal Stack when you need both a backdrop and history, as shown below.
 
@@ -108,7 +123,7 @@ await modals.CloseCurrentAsync(playAnimation: true); // AdvancedGraphics → Gra
 await modals.CloseCurrentAsync(playAnimation: true); // Graphics → Settings
 ```
 
-Each call awaits the exit animation and release according to the cache policy. If the closing modal owned input, the lower modal regains input and focus. Closing the last modal leaves the container empty. Calling this method on an empty container throws. Normal closure does not replay the lower window's entry animation.
+Each call awaits the exit animation and release according to the cache policy. If the closing modal owned input, the lower modal regains input and the adapter attempts to restore focus. Closing the last modal leaves the container empty. Calling this method on an empty container throws. Normal closure does not replay the lower window's entry animation.
 
 ## One window with multiple menu levels: Modal + Stack
 
@@ -205,19 +220,19 @@ var same = await modals.OpenAsync<BattlePassWindow>();
 
 Identity is per container and registered type. When the request runs, it reuses an instance already on top. A lower instance follows `CloseToAsync`: close upper modals and restore the original instance, input and focus. Its initialization and entry animation do not repeat. Open Single instances reject new creation arguments; use business methods to update content. Register `windowMode: WindowInstanceMode.Multiple` for independent modals.
 
-Repeated ShowDialogAsync calls share an open Single dialog's result session, without starting another session. Cancellation cleanup by any caller closes that shared session. Use Multiple for independent confirmation flows. KeepAlive reuses closed instances; it does not deduplicate open ones.
+Repeated calls to registered `ShowDialogAsync<T, TResult>` without new arguments share the open Single dialog’s session. If a participating caller cancels before the dialog accepts an answer, the shared question is canceled. Use Multiple for independent questions.
 
 ## Behavior and boundaries
 
 - `OpenAsync` follows Single/Multiple registration. New modals layer over existing ones; there is no automatic hide-previous-layer option.
 - `CloseCurrentAsync` closes the top without an instance argument; `CloseAsync` explicitly closes the current top instance. `CloseToAsync` requires a live instance in the same container; the current target completes without changes.
-- Lower windows retain their display and state but receive no input. Restoration does not replay entry lifecycle or animation.
-- `Complete` is allowed once while interactive. Closing an unanswered dialog cancels its waiter rather than returning false.
+- Lower windows retain their display and state but cannot trigger framework-bound actions. Restoration does not replay entry lifecycle or animation.
+- Call `Complete` while the dialog is interactive. A second answer for the same opening has no effect.
 - Configure `DismissRequested` for backdrop dismissal. The project handles Esc and its Back action.
 - Independent Modal containers cannot own input simultaneously. Put related modals in the same container.
 
 [Container selection](concepts.md#choose-by-the-flow) · [Stack history](stacks.md) · [Input and focus](input-and-focus.md) · [Async shutdown](async-and-errors.md)
 
-KeepAlive enables [closed-instance caching](resources.md#closed-instance-caching); backdrops still follow normal release rules, and a first opening or cache reopening starts a new Dialog result session; repeated Single opens share the current session.
+`KeepAlive` enables [closed-instance caching](resources.md#closed-instance-caching). Backdrops follow the normal release rules. An earlier close cannot remove a reopened dialog.
 
-Duplicate `CloseAsync` calls for one opening share execution. If all requests are canceled before the final commit check, the original window remains open. Closing an already successfully closed instance succeeds; failed closure preserves the original error. `ShowDialogAsync` does not hold the container queue while waiting for an answer. See [operation coordination](async-and-errors.md).
+Ordinary `CloseAsync` requests for one opening share a single exit. If all are withdrawn before the final commit check and the dialog has no required cleanup, the window stays open. Closing an already closed instance succeeds. A failed close preserves the original error. `ShowDialogAsync` releases the container queue while waiting for an answer. See [operation coordination](async-and-errors.md).

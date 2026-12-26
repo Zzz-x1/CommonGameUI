@@ -1,12 +1,12 @@
 # ModalContainerNode：模态与结果弹窗
 
-购买确认、退出确认等弹窗可以暂时阻止背景操作。在持有输入的容器中，栈顶弹窗接收输入，**下层弹窗保留实例并保持可见**。
+购买确认或退出确认期间，栈顶弹窗持有框架输入，**下层弹窗保留实例并保持可见**。直接处理引擎事件时，请在操作前[检查所属 View](input-and-focus.md#原生事件与自定义处理)。键盘与手柄导航、原生焦点由引擎和项目管理。
 
 先用 `await` 等待父面板显示或所属 Tab 切换完成，再打开弹窗。如果容器的 `IsActive` 为 `false`，或其他 Modal 容器已占用输入，打开操作以 `InvalidOperationException` 失败。`EnqueueDialogAsync` 在轮到该请求时检查。
 
 ## 失去输入后如何关闭弹窗
 
-隐藏商店、切到其他页面或 Tab 时，购买确认框保留实例并交还输入。回到商店时，原确认框恢复输入与焦点。若其他弹窗已占用输入，原确认框等到该弹窗关闭后再恢复。取消隐藏或切换会保留原焦点。
+隐藏商店、切到其他页面或 Tab 时，购买确认框保留实例并交还输入。回到商店时，原确认框可重新接收输入。若其他弹窗已占用输入，原确认框等到该弹窗关闭后再恢复。取消隐藏或切换会保留原焦点。
 
 即使商店隐藏或其他容器持有输入，也可调用 `CloseAsync` 关闭商店弹窗栈的栈顶。已有弹窗的取消、过期和销毁照常处理。清理不会显示商店或抢走其他弹窗的输入与焦点。
 
@@ -42,7 +42,7 @@ var confirm = new UIFramework.Window<ConfirmView, string, bool>("res://Confirm.t
 bool reset = await modals.ShowDialogAsync(confirm, "Restore defaults?", cancellationToken: token);
 ```
 
-使用 `protect: this` 时，当前弹窗的按钮回调仍可调用 `Complete` 作答。首次受理的答案属于本次打开。示例中 Esc 返回正常结果 `false`，点击遮罩继续等待。`Cancel()`、未作答就关闭或作答前取消都会在清理后以 `OperationCanceledException` 结束。作答后取消不会撤销答案。关闭操作或必要清理失败时交付原始异常。同一个操作可重复等待。重复直接发起同一单实例问题时，只拒绝新请求。
+示例中 Esc 返回正常结果 `false`，关闭按钮调用 `Cancel()`，点击遮罩继续等待。使用 `protect: this` 时，当前弹窗的按钮回调仍可调用 `Complete` 作答。同一个操作可重复等待。重复直接发起同一强类型单实例问题时，只拒绝新请求。
 
 独立邀请用 `EnqueueDialogAsync`，每次调用独享答案。尚未显示的请求不创建窗口，不占输入，可分别过期。已显示的邀请在被覆盖时取消，单独移除该层。即使在最终校验期间才收到取消，框架也会先撤销相关子操作，等子页停写后再回收弹窗并交付结果。等待期间不重播上层退场。即使取消上层返回，过期邀请仍会独立移除。若单独移除时原生写入失败，框架销毁过期实例，等待方收到原始异常。容器清空、清理结束并恢复直接等待者后才复核队首。因此详情关闭后直接打开奖励，奖励会先于排队邀请出现。
 
@@ -51,13 +51,28 @@ var answer = modals.EnqueueDialogAsync(confirm, invite.Message, cancellationToke
 bool accepted = await answer;
 ```
 
-普通弹窗使用 `var page = await modals.OpenAsync(Views.Settings)`。返回下层单实例须明确调用 `await modals.CloseToAsync(page)`。只有栈顶可以自关。最终复核通过前，每条关闭请求可独立撤回。宿主将 Esc 交给 `modals.RequestDismiss(DismissSource.Escape)`，返回 `true` 后停止分发。参见[输入保护](input-and-focus.md)。
+普通弹窗使用 `var page = await modals.OpenAsync(Views.Settings)`。返回下层单实例须明确调用 `await modals.CloseToAsync(page)`。只有栈顶可以自关。最终复核通过前，每条普通关闭请求可独立撤回。宿主将 Esc 交给 `modals.RequestDismiss(DismissSource.Escape)`，返回 `true` 后停止分发。参见[输入保护](input-and-focus.md)。
 
 假设从底到顶依次是 A、B、C。请求 `CloseToAsync(a)` 后，又请求 `b.CloseAsync()` 和 `c.CloseAsync()`。若在最终复核前只撤回返回 A 的请求，B 和 C 仍然关闭。若同时撤回关闭 B 的请求，则只关闭 C，回到原来的 B。新弹窗轮到执行时，容器必须处于激活状态。
 
+## 答案何时生效
+
+强类型 `ShowDialogAsync(window, ...)` 和注册式 `ShowDialogAsync<T, TResult>(...)` 遵循同一规则。**本次打开以首次有效作答或取消为准。** 在 UI 线程调用 `Complete(value)` 时，框架当场检查调用方令牌并记下有效答案，无需等待异步回调。结果确定后忽略本次打开的重复作答。
+
+| 事件顺序 | 清理成功后调用方收到的结果 |
+| --- | --- |
+| 玩家确认时，房间令牌已取消 | 即使取消回调仍在排队，也收到 `OperationCanceledException` |
+| 先确认，在下一次内核推进前或退场中取消房间令牌 | `true` |
+| 先接受 `Complete(false)`，第二次点击调用 `Complete(true)` | `false` |
+| 强类型弹窗调用 `Cancel()`，或未作答的弹窗关闭 | `OperationCanceledException` |
+
+内核按本次打开身份排队关闭，作答后无需再调用 `CloseAsync`。若已有关闭正在进行，只清理一次。撤回单独发起的 `CloseAsync` 请求不会中断必要清理。缓存实例重开时开始新的提问。
+
+`ShowDialogAsync` 等待关闭和必要清理。任一步失败时，即使此前已确定取消，调用方也会收到原始错误。即使宿主没有同步上下文，框架也在宿主的 UI 线程处理外部取消。
+
 ## 带转场的注册式窗口
 
-以下示例使用注册式接口及其原有会话与焦点规则。同一已打开的弹窗栈只使用一套接口。注册式返回显式传入 `playAnimation`。
+以下示例使用注册式接口。同一已打开的弹窗栈只使用一套接口。注册式返回显式传入 `playAnimation`。
 
 只显示一个窗口、按历史逐级返回的菜单，用 [Stack](stacks.md)。需要同时具备遮罩和历史时，组合一个 Modal 外壳与内部 Stack，见下例。
 
@@ -108,7 +123,7 @@ await modals.CloseCurrentAsync(playAnimation: true); // AdvancedGraphics → Gra
 await modals.CloseCurrentAsync(playAnimation: true); // Graphics → Settings
 ```
 
-每次关闭都会等待退出动画，再按注册策略销毁或缓存。若关闭的弹窗持有输入，下层弹窗恢复输入与焦点。关闭最后一层后容器为空。空容器调用此方法直接报错。正常关闭不重播下层窗口的入场动画。
+每次关闭都会等待退出动画，再按注册策略销毁或缓存。若关闭的弹窗持有输入，下层弹窗恢复输入，适配器尝试恢复焦点。关闭最后一层后容器为空。空容器调用此方法直接报错。正常关闭不重播下层窗口的入场动画。
 
 ## 单窗口多级菜单：Modal + Stack
 
@@ -205,19 +220,19 @@ var same = await modals.OpenAsync<BattlePassWindow>();
 
 同一容器按注册类型去重。请求轮到执行时，目标已在顶层则沿用当前实例。位于下层时按 `CloseToAsync` 关闭上层，恢复原实例、输入与焦点。不会重新初始化或重播目标入场。已打开 Single 不接受新的创建参数；内容更新使用业务方法。需要独立弹窗时注册 `windowMode: WindowInstanceMode.Multiple`。
 
-重复 ShowDialogAsync 共享已打开 Single 的同一结果会话，而不是创建新会话；任一调用取消后的关闭会结束这个共享会话。需要彼此独立的确认流程时使用 Multiple。KeepAlive 只复用已关闭实例，不负责去重。
+注册式 `ShowDialogAsync<T, TResult>` 重复调用时若没有传入新参数，沿用已打开 Single 弹窗的结果会话。任一参与方在作答前取消都会取消这次共同提问。需要彼此独立的确认流程时使用 Multiple。
 
 ## 行为与边界
 
 - `OpenAsync` 遵守 Single／Multiple；新弹窗叠加显示，没有“自动隐藏上一层”的选项。
 - `CloseCurrentAsync` 关闭顶层，无需实例参数；`CloseAsync` 用于显式关闭当前顶层实例。`CloseToAsync` 目标必须是同一容器中存活的实例；当前目标正常完成。
-- 下层窗口保留显示和状态，但不接受输入；恢复时不重播进入生命周期和动画。
-- `Complete` 只能在可交互时调用一次。未回答就外部关闭会取消等待任务，不自动返回 false。
+- 下层窗口保留显示和状态，无法触发框架绑定的操作。恢复时不重播进入生命周期和动画。
+- 在弹窗可交互时调用 `Complete`，本次打开的重复作答无效。
 - 遮罩点击关闭通过 `DismissRequested` 配置；Esc 和项目返回入口由项目处理。
 - 独立 Modal 容器不能同时拥有输入。相关弹窗放在同一个容器中。
 
 [容器选择](concepts.md#按流程选择容器) · [Stack 历史](stacks.md) · [输入与焦点](input-and-focus.md) · [异步关闭](async-and-errors.md)
 
-KeepAlive 支持[关闭后缓存](resources.md#关闭后缓存)；遮罩仍按原规则释放，Dialog 首次打开或缓存重开使用新结果会话，重复 Single 打开共享当前会话。
+`KeepAlive` 支持[关闭后缓存](resources.md#关闭后缓存)。遮罩仍按原规则释放。旧关闭请求不会移除重开的弹窗。
 
-同一次打开的多个 `CloseAsync` 共用一次退场。若在最终复核通过前全部取消，恢复原窗口。已正常关闭的实例再次 Close 成功，关闭失败仍传播原错误。`ShowDialogAsync` 等待答案期间不占容器队列，其他弹窗可以正常打开。详见[操作协调](async-and-errors.md)。
+同一次打开的多个普通 `CloseAsync` 请求共用一次退场。若在最终复核通过前全部撤回，且没有必须执行的弹窗清理，原窗口保持打开。已正常关闭的实例再次关闭成功，关闭失败仍传播原错误。`ShowDialogAsync` 等待答案期间不占容器队列。详见[操作协调](async-and-errors.md)。

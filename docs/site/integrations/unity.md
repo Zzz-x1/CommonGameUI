@@ -17,10 +17,16 @@ var inventory = await pages.PushAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
 
+## 原生按钮事件
+
+用 uGUI Navigation 和 EventSystem 配置键盘与手柄导航、选择初始控件并恢复焦点。直接向背景按钮发送 Submit 仍可能触发原生监听。
+
+强类型 View 优先使用 `BindClick("Content/Sell", SellItem)`。若直接通过 `button.onClick.AddListener(OnSellRequested)` 订阅事件，请自行管理订阅，在回调中[检查所属 View](../manual/input-and-focus.md#原生事件与自定义处理)。所属 View 销毁时要解除监听。
+
 ## 生命周期与动画
 
 - Create 配置隐藏且跨场景存活的帧泵；用 BindLifetime 绑定场景或 GameObject，详见[生命周期](../manual/lifecycle.md)。
-- 输入门保留按钮的业务 interactable；键盘导航由 EventSystem 配置。
+- 输入保护保留按钮的业务 `interactable` 设置。
 - 支持 Timeline／PlayableDirector 和非循环 legacy AnimationClip，均按未缩放时间播放。
 - Resources 请求不可直接取消；释放框架引用不立即清空引擎缓存。
 

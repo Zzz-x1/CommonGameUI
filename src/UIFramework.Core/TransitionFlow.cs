@@ -73,7 +73,8 @@ internal static class TransitionFlow
             if (_run == null || token.IsCancellationRequested) return;
             try
             {
-                await (_run.PlayAsync(token) ?? throw new InvalidOperationException("Transition returned no task."));
+                var playback = _run.PlayAsync(token) ?? throw new InvalidOperationException("Transition returned no task.");
+                await new UIContext.CleanupTask(Node.Context.Host, playback);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception error) { Fail(error, "Play transition"); }
@@ -175,7 +176,7 @@ internal static class TransitionFlow
                 if (container.Queue?.JointPending != true) exit?.Node.Node.StageVisibility(false);
                 if (accompanyingAnimation != null)
                 {
-                    await accompanyingAnimation(token);
+                    await new UIContext.CleanupTask(container.Context.Host, accompanyingAnimation(token));
                     await container.ResumeOnFrame();
                 }
                 token.ThrowIfCancellationRequested();
@@ -227,7 +228,7 @@ internal static class TransitionFlow
         async Task AccompanyAsync()
         {
             if (accompanyingAnimation == null || token.IsCancellationRequested) return;
-            try { await accompanyingAnimation(token); }
+            try { await new UIContext.CleanupTask(container.Context.Host, accompanyingAnimation(token)); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception error)
             {

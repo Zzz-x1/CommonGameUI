@@ -16,6 +16,12 @@ var inventory = await windows.OpenAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
 
+## Native button events
+
+Configure focus neighbors and Tab order for keyboard and controller navigation. Select or restore the intended control with `GrabFocus()`. If Tab reaches a background button, Enter can still trigger its native signal or toggle its state.
+
+In a typed View, prefer `BindClick("Content/Sell", SellItem)`. If you subscribe directly with `button.Pressed += OnSellRequested`, manage the subscription yourself and [check the owning View](../manual/input-and-focus.md#native-events-and-custom-handlers) in the handler. Remove the listener when the owning View is disposed.
+
 ## Key points
 
 - Use `ui.BindLifetime(sceneRoot)` for a scene, or `node.BindLifetime(owner)` for a node; see [Lifecycle](../manual/lifecycle.md).

@@ -695,6 +695,7 @@ public partial class ModalContainerNode : ContainerNode
         internal IUIBackdrop? Backdrop;
         // The outcome is shared with result waiters, including failed close attempts.
         public TaskCompletionSource<Exception?>? CloseAttempt;
+        internal Task? DialogClose;
     }
     private readonly List<ModalRecord> _modals = new();
     private ReturnFocus _loadingFocus;
@@ -1060,8 +1061,9 @@ public partial class ModalContainerNode : ContainerNode
         {
             if (failure != null)
                 foreach (var record in removed)
-                    if (!record.Ended && !(record.Node is IDialogResult dialog && dialog.HasResult))
-                        record.CloseAttempt = null; // A restored, unanswered dialog can still complete normally later.
+                    if (!record.Ended && (failure is OperationCanceledException && token.IsCancellationRequested ||
+                        record.Node is not IDialogResult { Settled: true }))
+                        record.CloseAttempt = null; // Only a withdrawn close or an unanswered question may retry.
             outcome.SetResult(failure);
         }
     }
@@ -1072,13 +1074,21 @@ public partial class ModalContainerNode : ContainerNode
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
-    private Task CloseDialogOpeningAsync(ModalRecord record, bool playAnimation, CancellationToken token)
+    private Task CloseDialogOpeningAsync(ModalRecord record, bool playAnimation)
     {
-        if (record.CloseAttempt != null) return AwaitCloseAsync(record);
+        if (record.CloseAttempt != null && (record.Ended || record.CloseAttempt.Task.IsCompleted))
+            return AwaitCloseAsync(record);
         if (record.EndTask != null) return record.EndTask;
         RequireOpening(record.Node, record);
+        // Join a live request through the kernel so withdrawing that caller
+        // cannot stop playback still required for this specific opening.
         return CloseInstanceAsync(record.Node.Owner, async (node, ct) =>
         {
+            if (record.CloseAttempt != null)
+            {
+                await AwaitCloseAsync(record);
+                return;
+            }
             if (node == CurrentNode)
             {
                 await CloseRangeAsync(_modals.Count - 1, LifecycleReason.Close, playAnimation, ct);
@@ -1096,7 +1106,7 @@ public partial class ModalContainerNode : ContainerNode
                 throw;
             }
             await ReleaseBackdropAsync(record);
-        }, token).AsTask();
+        }, default).AsTask();
     }
 
     public async Task<TResult> ShowDialogAsync<T, TResult>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default)
@@ -1106,19 +1116,34 @@ public partial class ModalContainerNode : ContainerNode
         Task<TResult> waiting = null!;
         var node = await OpenCoreAsync<T>(args, playAnimation, cancellationToken, (owner, sessionRecord) =>
         { record = sessionRecord; waiting = owner.WaitForResultAsync(cancellationToken); });
-        TResult result;
         try
         {
-            result = await waiting;
+            await new UIContext.CleanupTask(Context.Host, waiting);
+            return waiting.GetAwaiter().GetResult();
         }
-        catch (Exception ex)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
-            if (ex is not OperationCanceledException) Context.Report(ex, $"Dialog {node.Name}");
-            await Context.CleanupAsync(ex, () => CloseDialogOpeningAsync(record, playAnimation, default));
+            Context.Report(error, $"Dialog {node.Name}");
             throw;
         }
-        await CloseDialogOpeningAsync(record, playAnimation, cancellationToken);
-        return result;
+        finally
+        {
+            // Once settled, the framework owns the close, including when the caller
+            // cancelled. A failed close must reach the caller before any outcome.
+            record.DialogClose ??= FinishDialogAsync(record, playAnimation);
+            await new UIContext.CleanupTask(Context.Host, record.DialogClose);
+        }
+    }
+
+    private async Task FinishDialogAsync(ModalRecord record, bool playAnimation)
+    {
+        try { await new UIContext.CleanupTask(Context.Host, CloseDialogOpeningAsync(record, playAnimation)); }
+        catch (Exception failure)
+        {
+            if (!record.Ended && record.Node.Presentation == record)
+                await Context.CleanupAsync(failure, () => record.Node.DisposeAsync().AsTask());
+            throw;
+        }
     }
 
     protected override void OnChildRemoved(UINode child)
@@ -1168,7 +1193,7 @@ public partial class ModalContainerNode : ContainerNode
         if (release != null)
         {
             if (first != null) await Context.CleanupAsync(first, async () => await release.DisposeAsync());
-            else await release.DisposeAsync();
+            else await new UIContext.CleanupTask(Context.Host, release.DisposeAsync().AsTask());
         }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
@@ -1176,50 +1201,63 @@ public partial class ModalContainerNode : ContainerNode
 
 internal interface IDialogResult
 {
-    bool HasResult { get; }
+    bool Settled { get; }
     void BeginSession();
     void EndSession();
 }
 
 public class DialogNode<TResult> : UINode, IDialogResult, IDialogNode<TResult>
 {
-    public DialogNode() { }
-    protected DialogNode(IUINode owner) : base(owner) { }
     private sealed class Session
     {
         internal readonly TaskCompletionSource<TResult> Result = new();
-        internal readonly TaskCompletionSource<bool> Closed = new();
-        internal bool Completed;
+        // A registered single can have several callers. Check the tokens at
+        // acceptance even when the host has not pumped a worker cancellation yet.
+        internal List<CancellationToken>? Tokens;
+        internal bool Settled => Result.Task.IsCompleted || Tokens?.Exists(static token => token.IsCancellationRequested) == true;
     }
-    private Session _session = new();
-    bool IDialogResult.HasResult => _session.Completed;
-    void IDialogResult.BeginSession() => _session = new Session();
-    void IDialogResult.EndSession() { var session = _session; session.Closed.TrySetResult(true); }
+
+    private Session? _session = new();
+
+    public DialogNode() { }
+    protected DialogNode(IUINode owner) : base(owner) { }
+
+    bool IDialogResult.Settled => _session?.Settled != false;
+
+    void IDialogResult.BeginSession()
+    {
+        _session = new Session();
+    }
+
+    void IDialogResult.EndSession()
+    {
+        var session = _session;
+        _session = null;
+        session?.Result.TrySetCanceled();
+    }
 
     public void Complete(TResult result)
     {
         try
         {
-            Context.Host.VerifyAccess(); Context.VerifyMutation();
+            Context.Host.VerifyAccess();
+            if (_session is not { Settled: false } session) return;
+            Context.VerifyMutation();
             if (State != NodeState.Ready || !IsInteractive) throw new InvalidOperationException("Dialog is not active.");
-            var session = _session;
-            if (session.Completed) throw new InvalidOperationException("Dialog already completed.");
-            session.Completed = true;
-            Context.Post(() => session.Result.SetResult(result));
+            session.Result.SetResult(result);
         }
         catch (Exception ex) { Context.Report(ex, $"CompleteDialog {Name}"); throw; }
     }
 
     public async Task<TResult> WaitForResultAsync(CancellationToken token)
     {
-        var session = _session;
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, Lifetime);
-        var canceled = new TaskCompletionSource<bool>();
-        using var registration = linked.Token.Register(() => canceled.TrySetResult(true));
-        await Task.WhenAny(session.Result.Task, session.Closed.Task, canceled.Task);
-        token.ThrowIfCancellationRequested();
-        if (session.Completed) return await session.Result.Task;
-        linked.Token.ThrowIfCancellationRequested();
-        throw new OperationCanceledException("Dialog closed without a result.");
+        VerifyAccess();
+        var session = _session ?? throw new OperationCanceledException("Dialog already closed.");
+        if (!token.CanBeCanceled || session.Result.Task.IsCompleted)
+            return await session.Result.Task;
+
+        (session.Tokens ??= new()).Add(token);
+        using var registration = ((IUIFrameHost)Context.Host).RegisterCancellation(token, () => session.Result.TrySetCanceled(token));
+        return await session.Result.Task;
     }
 }

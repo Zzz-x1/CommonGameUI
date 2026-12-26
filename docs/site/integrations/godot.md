@@ -16,6 +16,12 @@ var inventory = await windows.OpenAsync<InventoryView>();
 Button close = inventory.GetControl<Button>("Content/Close");
 ```
 
+## 原生按钮事件
+
+为键盘和手柄配置焦点邻居及 Tab 顺序。通过 `GrabFocus()` 选择或恢复目标控件。若 Tab 移到背景按钮，Enter 仍可能触发原生信号或改变选中状态。
+
+强类型 View 优先使用 `BindClick("Content/Sell", SellItem)`。若直接通过 `button.Pressed += OnSellRequested` 订阅事件，请自行管理订阅，在回调中[检查所属 View](../manual/input-and-focus.md#原生事件与自定义处理)。所属 View 销毁时要解除监听。
+
 ## 要点
 
 - 用 `ui.BindLifetime(sceneRoot)` 绑定场景，或 `node.BindLifetime(owner)` 绑定节点，见[生命周期](../manual/lifecycle.md)。

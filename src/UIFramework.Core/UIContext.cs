@@ -43,12 +43,6 @@ public sealed class UIContext : IAsyncDisposable
         }
     }
 
-    private readonly SynchronizationContext? _synchronization = SynchronizationContext.Current;
-    internal void Post(Action action)
-    {
-        if (_synchronization != null) _synchronization.Post(_ => action(), null);
-        else ThreadPool.QueueUserWorkItem(_ => action());
-    }
     private sealed class Registration(Func<IUINode>? factory, string? resource, WindowInstanceMode windowMode, Action<IUINode>? configure, NodeCacheMode cacheMode)
     {
         public Func<IUINode>? Factory { get; } = factory;

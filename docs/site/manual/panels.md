@@ -111,6 +111,6 @@ CompareView 继承 `UINode<ItemArgs>`，每张卡接收自己的装备 ID。
 - TryGet 包含隐藏项；多个匹配实例会报歧义。
 - 已隐藏再 Hide、已显示再 Show 正常完成，不重播生命周期或动画；其他容器的节点仍报错。窗口数量上限由项目控制。
 - 同一次打开的多个关闭请求共用一次退场。每条请求可独立取消。全部在最终复核通过前取消时恢复原窗口。正常关闭后再次请求关闭原引用仍成功。关闭失败会传播原始错误。
-- 多级菜单的自动隐藏和逐级返回使用 [Stack](stacks.md)；阻挡背景输入的确认窗口使用 [Modal](modals-and-dialogs.md)。Panel 不自动恢复“上一个窗口”的输入或焦点。
+- 多级菜单的自动隐藏和逐级返回使用 [Stack](stacks.md)；需要拦截背景页框架绑定操作的确认窗口使用 [Modal](modals-and-dialogs.md)。Panel 不自动恢复“上一个窗口”的输入或焦点。
 
 [容器选择](concepts.md#按流程选择容器) · [资源](resources.md) · [游戏场景](../samples/game-ui-recipes.md)
