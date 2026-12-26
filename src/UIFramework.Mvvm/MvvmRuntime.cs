@@ -214,8 +214,13 @@ public sealed partial class MvvmRuntime : IAsyncDisposable
                 if (assets is IViewModelAssetPolicy sourcePolicy) sourcePolicy.ValidateInstance(source, shared);
                 value = assets.Clone(source);
             }
-            else value = _factories.TryGetValue(requestedType, out var factory) ? factory() : assets?.CanCreate(requestedType) == true ? assets.CreateInstance(requestedType) : Activator.CreateInstance(requestedType)
-                ?? throw new InvalidOperationException("VM factory returned null.");
+            else if (_factories.TryGetValue(requestedType, out var factory))
+                value = factory();
+            else if (assets?.CanCreate(requestedType) == true)
+                value = assets.CreateInstance(requestedType);
+            else
+                value = MvvmModule.CreateDefault(requestedType);
+            if (value == null) throw new InvalidOperationException("VM factory returned null.");
             if (assets is IViewModelAssetPolicy instancePolicy) instancePolicy.ValidateInstance(value, shared);
             var adapter = assets?.IsAsset(value) == true ? assets : null;
             if (shared) _owned.Add((value, adapter)); else own(value, adapter);

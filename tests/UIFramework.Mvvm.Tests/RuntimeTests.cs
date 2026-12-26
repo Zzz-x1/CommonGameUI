@@ -38,6 +38,30 @@ public class ClosingVm : IDisposable, IAsyncDisposable
 
 public class RuntimeTests
 {
+    [ViewModel]
+    private sealed class InventoryVm
+    {
+        internal static readonly IOException Failure = new("Failed to load inventory");
+
+        public InventoryVm()
+        {
+            throw Failure;
+        }
+
+        public InventoryVm(int count)
+        {
+            Count = count;
+        }
+
+        public int Count { get; }
+    }
+
+    [ViewModel]
+    private sealed class OrderVm(int id)
+    {
+        public int Id { get; } = id;
+    }
+
     private sealed class DisposingNode(Action disposing) : UINode
     {
         protected override Task OnDisposeAsync()
@@ -1123,6 +1147,47 @@ public class RuntimeTests
             Assert.Equal(1, vm.Disposals);
             Assert.Empty(host.Errors);
         });
+    }
+
+    [Fact]
+    public async Task ViewModelConstructorFailureKeepsIdentityAndAllowsFactoryRetry()
+    {
+        await using var ui = new UIContext(new Host(), new Loader());
+        var node = await Node(ui, "Shop");
+
+        var error = Record.Exception(() => node.CreateViewModel<InventoryVm>("Inventory"));
+        Assert.Same(InventoryVm.Failure, error);
+
+        ui.GetMvvm().RegisterFactory(static () => new InventoryVm(7));
+        Assert.Equal(7, node.CreateViewModel<InventoryVm>("Inventory").Count);
+    }
+
+    [Fact]
+    public async Task ViewModelWithArgumentsRequiresAnExplicitFactory()
+    {
+        await using var ui = new UIContext(new Host(), new Loader());
+        var node = await Node(ui, "Shop");
+        var error = Assert.Throws<InvalidOperationException>(() => node.CreateViewModel<OrderVm>("Order"));
+        Assert.Contains(nameof(OrderVm), error.Message);
+        Assert.Contains("RegisterFactory", error.Message);
+
+        ui.GetMvvm().RegisterFactory(static () => new OrderVm(42));
+        Assert.Equal(42, node.CreateViewModel<OrderVm>("Order").Id);
+    }
+
+    [Fact]
+    public async Task ViewModelCreationUsesTheDefiningAssemblyAndHonorsTemplatePriority()
+    {
+        await using var ui = Context(new MvvmRuntime(), assets: new Assets());
+        var node = await Node(ui, "Shop");
+        var wallet = node.CreateViewModel<ProviderFixture.WalletVm>("Wallet");
+        Assert.NotSame(wallet, node.CreateViewModel<ProviderFixture.WalletVm>("OtherWallet"));
+
+        ui.GetMvvm().RegisterFactory(static () => new OwnedVm { Gold = 1 });
+        var template = new OwnedVm { Gold = 9 };
+        var clone = node.CreateViewModel<OwnedVm>("Player", template);
+        Assert.NotSame(template, clone);
+        Assert.Equal(9, clone.Gold);
     }
 
     [Fact] public async Task ContextAutomaticallyInitializesAndReleasesMvvm()

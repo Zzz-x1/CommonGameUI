@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 
 namespace UIFramework.Mvvm;
@@ -9,6 +10,21 @@ public static class MvvmModule
     internal static readonly ConditionalWeakTable<UIContext, ContextService> Contexts = new();
     private static readonly ConditionalWeakTable<MvvmRuntime, RuntimeLease> Leases = new();
     private static readonly Dictionary<Type, Func<IGlobalViewModelProvider>> GlobalFactories = new();
+    private static readonly Dictionary<Type, Func<object>> DefaultFactories = new();
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static void RegisterDefaultFactory(Type type, Func<object> factory)
+    {
+        DefaultFactories.TryAdd(type, factory);
+    }
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static object CreateDefault(Type type)
+    {
+        if (DefaultFactories.TryGetValue(type, out var factory)) return factory();
+        throw new InvalidOperationException($"No default constructor factory for '{type.FullName}'. Use a woven [ViewModel] class with a public parameterless constructor or call RegisterFactory.");
+    }
+
     public static void RegisterGlobalFactory(Type type, Func<IGlobalViewModelProvider> factory)
     {
         lock (GlobalFactories) GlobalFactories.TryAdd(type, factory);

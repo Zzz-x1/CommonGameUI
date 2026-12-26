@@ -34,7 +34,9 @@ void FlushBindings();
 ValueTask DisposeAsync();
 ```
 
-Factories create fresh instances with project-provided constructor dependencies. Shared assets are cached by original asset identity across Contexts. Runtime disposal cancels and awaits tasks, then releases owned VMs. `Manual` VMs are never automatically destroyed.
+`CreateViewModel<T>` and the editor’s Create Instance mode follow engine asset rules. A supplied template is cloned. Without a template, a factory registered on the current Runtime takes precedence over the engine adapter. For plain C# VMs and Godot `Resource` VMs, the default generated factory calls the public parameterless constructor directly. Constructor exceptions propagate unchanged. Use `RegisterFactory` to supply constructor arguments.
+
+Shared assets are cached by original asset identity across Contexts. Runtime disposal cancels and awaits tasks, then releases owned VMs. Projects release their own `Manual` VMs.
 
 Engine frame observers call `ObserveTasks`, which rethrows completed failures unchanged. `WhenIdleAsync` waits for observed tasks and deferred release created while they run. Projects must also await their UI operations and finish cleanup before exiting.
 

@@ -34,7 +34,9 @@ void FlushBindings();
 ValueTask DisposeAsync();
 ```
 
-工厂创建新实例，构造依赖由项目传入。共享资产按原始资产身份缓存，跨 Context 共用；Runtime 关闭取消、等待任务并释放拥有的 VM。`Manual` VM 不自动销毁。
+`CreateViewModel<T>` 和编辑器的 Create Instance 遵守引擎资产规则。有模板时克隆模板。无模板时优先使用当前 Runtime 的 `RegisterFactory`，再由支持该类型的引擎适配器创建。普通 C# VM 和 Godot `Resource` 默认通过织入的工厂直接调用公开无参构造。构造异常原样传播。需要构造参数时，使用 `RegisterFactory`。
+
+共享资产按原始资产身份缓存，跨 Context 共用。Runtime 关闭时取消并等待任务，释放拥有的 VM。`Manual` VM 由项目释放。
 
 `ObserveTasks` 由引擎帧观察器调用，完成的失败原样抛出。`WhenIdleAsync` 等待已观察任务及执行期间产生的延迟释放。项目也应等待自己启动的 UI 操作，退出前完成清理。
 

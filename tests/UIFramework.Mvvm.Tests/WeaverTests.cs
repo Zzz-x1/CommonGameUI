@@ -72,6 +72,32 @@ public class WeaverTests
     }
 
     [Fact]
+    public void ViewModelOnlyAssemblyRegistersOneDirectConstructorAcrossReweaving()
+    {
+        using var module = Compile("""
+            [ViewModel] public abstract class BaseVm { public BaseVm() { } }
+            [ViewModel] public class Item : BaseVm { }
+            namespace UnityEngine { public class ScriptableObject { } }
+            [ViewModel] public class Asset : UnityEngine.ScriptableObject { }
+            [ViewModel] public class PrivateCtor { private PrivateCtor() { } }
+            [ViewModel] public class WithArgs { public WithArgs(int id) { } }
+            [ViewModel] public struct Args { }
+            """);
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            weaver.Process();
+            weaver.Process();
+            Assert.False(weaver.Changed);
+            var register = Assert.IsType<MethodDefinition>(weaver.Registration);
+            var factory = Assert.Single(register.Body.Instructions, i => i.OpCode == OpCodes.Ldftn);
+            var body = ((MethodDefinition)factory.Operand).Body.Instructions;
+            var creation = Assert.Single(body, i => i.OpCode == OpCodes.Newobj);
+            Assert.Equal("Item", ((MethodReference)creation.Operand).DeclaringType.Name);
+        }
+    }
+
+    [Fact]
     public void UnusedProviderAssemblyIsRegisteredExactlyOnceAfterReweaving()
     {
         using var library = ModuleDefinition.ReadModule(typeof(ProviderFixture.WalletVm).Assembly.Location);
@@ -195,6 +221,7 @@ public class WeaverTests
         var weaver = Weaver(module, out var runtime); using (runtime)
         {
             Assert.Equal(2, weaver.Process()); Assert.Equal(0, weaver.Process());
+            Assert.Null(weaver.Registration);
             Assert.Empty(module.Types.Single(type => type.FullName == "UIFramework.Mvvm.Unity.GlobalViewModel").Interfaces);
             Assert.Contains(module.Types.Single(type => type.Name == "Base").Interfaces, item => item.InterfaceType.FullName == typeof(IMvvmObject).FullName);
             Assert.NotEmpty(module.Types.Single(type => type.Name == "Base").Methods.Single(method => method.Name == "__mvvmOriginal_set_Gold").DebugInformation.SequencePoints);
