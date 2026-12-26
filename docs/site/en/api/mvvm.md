@@ -167,6 +167,8 @@ Use `ObservableCollection<T>` for live inserts, removals and moves. Assets expos
 
 Custom controls implement `IListViewport`. To support saved bindings, implement `ISerializedListViewport.GetRowBindings(IUINode row)` and return the physical row’s `IViewBindingSlots`. `ListViewState.IsPreview` identifies editor preview.
 
+In Godot, `ViewportSize` measures the space available along the scrolling axis after subtracting the theme’s `panel` margins. With `DrawFocusBorder` enabled, the larger of the `panel` and `focus` margins applies on each edge. Layout, seeking and manual scrolling use this same range. Set `Padding` only for additional spacing inside the list.
+
 - `TryGetItemView<TKey>(key, out row, out long version)` finds a ready row including the buffer. Use the exact key type. Omit the version for synchronous reads.
 - `ForEachVisibleItem(Action<IUINode, int>)` visits ready visible rows in index order after reconciliation.
 - `ScrollToTop()` and `ScrollToBottom()` schedule a position. `ScrollToAsync<TKey>(key, cancellationToken)` returns Task&lt;bool&gt;. The task returns false if the collection changes identity, the item is missing, removed or replaced, or a new request supersedes this one. Token cancellation cancels the task. Target creation errors fault it.

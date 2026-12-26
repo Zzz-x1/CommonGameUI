@@ -167,6 +167,8 @@ Godot `MvvmBindings` 保存具名来源和绑定配置，Unity 仅保存绑定�
 
 自定义控件实现 `IListViewport`。如需支持序列化配置，实现 `ISerializedListViewport.GetRowBindings(IUINode row)` 返回物理行的 `IViewBindingSlots`。通过 `ListViewState.IsPreview` 识别编辑器预览。
 
+Godot 的 `ViewportSize` 是沿滚动方向可显示内容的长度。它扣除主题的 `panel` 边距。启用 `DrawFocusBorder` 时，每侧取 `panel` 与 `focus` 较大的边距。布局、定位和手动滚动共用这一范围。只有需要额外留白时才设置 `Padding`。
+
 - `TryGetItemView<TKey>(key, out row, out long version)` 查询就绪行，包含缓冲区。键类型须与绑定一致。同步读取可省略代次。
 - `ForEachVisibleItem(Action<IUINode, int>)` 按索引顺序访问核对后实际可见的就绪行。
 - `ScrollToTop()` 和 `ScrollToBottom()` 提交定位请求。`ScrollToAsync<TKey>(key, cancellationToken)` 返回 Task&lt;bool&gt;。更换集合、目标缺失、目标被移除或替换、请求被取代时返回 false。令牌取消会取消任务，目标创建失败会使任务抛出异常。

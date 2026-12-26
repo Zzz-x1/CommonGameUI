@@ -40,11 +40,24 @@ public partial class ListView : ScrollContainer, ISerializedListViewport
 
     private Control _content = null!;
     private ScrollBar _bar = null!;
+    private Vector2? _themeMargins;
+    private bool _drawFocusBorder;
 
     public ListViewState State { get; } = new();
     public ListLayout Layout => new(CellSize.X, CellSize.Y, Lanes, Horizontal, Spacing.X, Spacing.Y,
         Padding.X, Padding.Y, Padding.Z, Padding.W, Buffer, Budget);
-    public float ViewportSize => Horizontal ? Size.X : Size.Y;
+
+    public float ViewportSize
+    {
+        get
+        {
+            if (_drawFocusBorder != DrawFocusBorder)
+                _themeMargins = null;
+            var margins = _themeMargins ??= MeasureMargins();
+            return Math.Max(0f, Horizontal ? Size.X - margins.X : Size.Y - margins.Y);
+        }
+    }
+
     public float Offset
     {
         get => (float)Bar.Value;
@@ -75,20 +88,54 @@ public partial class ListView : ScrollContainer, ISerializedListViewport
         _ = Content;
         _bar = Bar;
         _bar.ValueChanged += Scrolled;
+        _bar.Changed += RangeChanged;
         Resized += State.Invalidate;
     }
 
     public override void _Notification(int what)
     {
+        if (what == NotificationThemeChanged)
+        {
+            _themeMargins = null;
+            State.Invalidate();
+        }
+
         // Reparenting a cached window exits and re-enters the tree without a second _Ready.
         // The viewport, its native subscriptions and its bound rows have one shared lifetime.
         if (what != NotificationPredelete) return;
         if (_bar != null)
         {
             Resized -= State.Invalidate;
-            if (GodotObject.IsInstanceValid(_bar)) _bar.ValueChanged -= Scrolled;
+            if (GodotObject.IsInstanceValid(_bar))
+            {
+                _bar.ValueChanged -= Scrolled;
+                _bar.Changed -= RangeChanged;
+            }
         }
         State.Dispose();
+    }
+
+    private Vector2 MeasureMargins()
+    {
+        // ScrollContainer reserves the larger of the panel and focus margins on each side.
+        _drawFocusBorder = DrawFocusBorder;
+        var panel = GetThemeStylebox("panel");
+        var focus = _drawFocusBorder ? GetThemeStylebox("focus") : null;
+
+        float Margin(Side side)
+        {
+            float value = panel.GetMargin(side);
+            return focus == null ? value : Math.Max(value, focus.GetMargin(side));
+        }
+
+        return new Vector2(Margin(Side.Left) + Margin(Side.Right),
+            Margin(Side.Top) + Margin(Side.Bottom));
+    }
+
+    private void RangeChanged()
+    {
+        // Toggling the focus border can resize the page without changing the theme or offset.
+        if (_drawFocusBorder != DrawFocusBorder) State.Invalidate();
     }
 
     private void Scrolled(double value)
@@ -102,8 +149,9 @@ public partial class ListView : ScrollContainer, ISerializedListViewport
         // Godot normally updates the scrollbar on a deferred layout pass. A simultaneous
         // ScrollTo request must clamp against the new content size immediately.
         var bar = Bar;
-        bar.MaxValue = Math.Max(ViewportSize, extent);
-        bar.Page = ViewportSize;
+        float page = ViewportSize;
+        bar.MaxValue = Math.Max(page, extent);
+        bar.Page = page;
     }
 
     IViewBindingSlots ISerializedListViewport.GetRowBindings(IUINode row)
