@@ -10,7 +10,7 @@ When a shop opens a purchase dialog, the shop can remain active while its `IsInt
 
 ## Typed window buttons
 
-Bind once in `OnCreate`. Use `BindClick("Sort", Sort)` for a synchronous action and `BindClick("Close", () => Self.CloseAsync())` for a direct `UIOperation`. A method returning `Task` can await business work and then await its own close. The close completes independently of the callback.
+Bind once in `OnCreate`. Use `BindClick("Sort", Sort)` for a synchronous action and `BindClick("Close", () => this.CloseAsync())` for a direct `UIOperation`. A method returning `Task` can await business work and then await its own close. The close completes independently of the callback.
 
 By default an asynchronous action blocks repeats on its own button. To protect the whole page, bind `BindClick("Equip", EquipAsync, protect: this)`. A separate card remains interactive. A completed callback releases only its own protection. Keep all UI access and UI operation awaits on the host UI thread. Return background data through the host before touching a View.
 
@@ -33,7 +33,7 @@ private async Task TryCloseAsync()
     var lifetime = OpenLifetime;
     if (_dirty && !await _modals.ShowDialogAsync(Views.Confirm, "Discard changes?", lifetime))
         return;
-    if (!lifetime.IsCancellationRequested) await Self.CloseAsync();
+    if (!lifetime.IsCancellationRequested) await this.CloseAsync();
 }
 ```
 

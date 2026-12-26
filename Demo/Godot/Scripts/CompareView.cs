@@ -12,7 +12,7 @@ public sealed partial class CompareView : WindowView<CompareArgs>
 
     protected override void OnCreate()
     {
-        BindClick("Card/Close", CloseAsync);
+        BindClick("Card/Close", CloseCardAsync);
         var args = this.ArgsSource();
         Bind.Apply(this.GetControl<Control>("Card"), args.Item, args.Position, ShowCard);
     }
@@ -26,9 +26,9 @@ public sealed partial class CompareView : WindowView<CompareArgs>
         card.GetNode<Label>("Info").Text = $"{item.Name}\n属性 +{item.Power}\n持有 {DemoApp.Instance.Store.State.Inventory[item.Id]}";
     }
 
-    private async Task CloseAsync()
+    private async Task CloseCardAsync()
     {
-        await Self.CloseAsync();
+        await this.CloseAsync();
         if (DemoApp.Instance.Shell.Pages.Current is ItemDetailsView item)
             item.Refresh();
     }

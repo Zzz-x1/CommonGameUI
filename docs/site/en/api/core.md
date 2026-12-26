@@ -57,7 +57,7 @@ IUINode GetNode(Type businessType);
 
 ## Window and node operations
 
-`WindowRef` represents one opening. `HideAsync` and `ShowAsync` preserve a Panel opening. `CloseAsync` ends it and applies its cache policy. In a View, bind the button with `BindClick("Close", () => Self.CloseAsync())` to resolve the current opening at click time.
+`WindowRef` identifies one opening. Inside a View, `this.CloseAsync()` targets the opening current when the method is called. The kernel keeps that target while the request waits. A Panel window also supports `this.HideAsync()` and `this.ShowAsync()` without ending the opening. Bind `BindClick("Close", () => this.CloseAsync())` once in `OnCreate`.
 
 ```csharp
 UIOperation CloseAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)

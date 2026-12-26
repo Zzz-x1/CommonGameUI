@@ -8,6 +8,11 @@ public sealed class ReceiverOperationTests
     {
         internal int Closes;
 
+        internal UIOperation ClickClose()
+        {
+            return this.CloseAsync();
+        }
+
         protected override void OnClose()
         {
             Closes++;
@@ -51,7 +56,7 @@ public sealed class ReceiverOperationTests
     }
 
     [Fact]
-    public async Task ReceiverRemainsBoundToOneOpeningAcrossContainers()
+    public async Task ReusedViewTargetsItsCurrentOpeningWhileCapturedSelfStaysWithTheOriginal()
     {
         await using var ui = new UIContext(_host, _loader, _host);
         var left = new PanelContainerNode();
@@ -61,9 +66,9 @@ public sealed class ReceiverOperationTests
         var definition = new Window<Room>("Room", cacheMode: NodeCacheMode.KeepAlive);
         var first = left.OpenAsync(definition);
         _host.Tick();
-        var original = first.GetResult();
-        var room = original.View;
-        var closing = room.Self.CloseAsync();
+        var room = first.GetResult().View;
+        var original = room.Self;
+        var closing = room.ClickClose();
         Assert.True(room.IsInteractive);
         _host.Tick();
         closing.GetResult();
@@ -81,6 +86,15 @@ public sealed class ReceiverOperationTests
         Assert.True(room.IsInteractive);
         Assert.Same(current, room.Self);
         Assert.Equal(1, room.Closes);
+        var hide = room.HideAsync();
+        _host.Tick();
+        hide.GetResult();
+        Assert.False(room.IsVisible || room.IsInteractive);
+        var show = room.ShowAsync();
+        _host.Tick();
+        show.GetResult();
+        Assert.True(room.IsVisible && room.IsInteractive);
+        Assert.Same(current, room.Self);
         var destroy = current.View.DestroyAsync();
         Assert.Equal(NodeState.Ready, room.State);
         _host.Tick();

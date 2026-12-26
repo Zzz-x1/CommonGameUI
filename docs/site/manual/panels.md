@@ -12,7 +12,7 @@ Unity 在仓库根目录运行 `dotnet build src/UIFramework.Generators -c Relea
 
 在实现了 `IUIFrameHost` 的宿主中，用普通 C# View 和资源路径定义单实例窗口。下面的 `windows` 是已挂接的 Panel。资源根提供显示控件，项目无需生成器或 MVVM。
 
-用 `UI.Create` 创建上下文时，Unity 和 Godot 会自动推进窗口操作。Unity 传入 Resources 下的 Prefab 路径，Godot 传入场景路径（如 `res://Item.tscn`）。在 `OnCreate()` 中调用 `BindClick("Close", () => Self.CloseAsync())` 即可连接根控件下名为 Close 的按钮。显示根应为 Unity 的 RectTransform 或 Godot 的 Control，无需挂载业务脚本。
+用 `UI.Create` 创建上下文时，Unity 和 Godot 会自动推进窗口操作。Unity 传入 Resources 下的 Prefab 路径，Godot 传入场景路径（如 `res://Item.tscn`）。在 `OnCreate()` 中调用 `BindClick("Close", () => this.CloseAsync())` 即可连接根控件下名为 Close 的按钮。显示根应为 Unity 的 RectTransform 或 Godot 的 Control，无需挂载业务脚本。
 
 ```csharp
 public sealed class SettingsView : WindowView { }
@@ -43,7 +43,7 @@ await item.CloseAsync();
 
 首次打开依次执行 `OnCreate()`、写入 `Parameters`、`OnSetArgs` 和 `OnOpen()`。无参页跳过参数交付。两个同步回调都返回后，才应用 `Prepare(load, apply)` 的结果。有入场动画时，框架先用本次参数刷新进入页的绑定，再准备布局并播放动画。播放成功后提交窗口，按输入保护状态开放交互。需要显示成功后的状态时使用 `OnEntered`。
 
-同一 Panel 按 View 类型复用当前打开。第二次传参只触发 `OnSetArgs`，保留 `Self` 和 `OpenLifetime`。更新失败或取消会还原 `Parameters`，业务已写入的控件不会自动还原。可通过 `item.View` 访问打开的实例。真正关闭后引用失效，令牌取消，再执行一次 `OnClose()`。窗口内可在 `OnCreate` 中用 `BindClick(button, () => Self.CloseAsync())` 绑定 `IWindowButton`。针对同一次打开的多个关闭请求各自取得结果。若在最终复核通过前全部撤回，原窗口和 `Self` 仍然有效。
+同一 Panel 按 View 类型复用当前打开。第二次传参只触发 `OnSetArgs`，保留 `Self` 和 `OpenLifetime`。更新失败或取消会还原 `Parameters`，业务已写入的控件不会自动还原。可通过 `item.View` 访问打开的实例。真正关闭后引用失效，令牌取消，再执行一次 `OnClose()`。窗口内可在 `OnCreate` 中用 `BindClick(button, () => this.CloseAsync())` 绑定 `IWindowButton`。针对同一次打开的多个关闭请求各自取得结果。若在最终复核通过前全部撤回，原窗口和 `Self` 仍然有效。
 
 ## 同时对比两件装备
 

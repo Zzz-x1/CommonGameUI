@@ -57,7 +57,7 @@ IUINode GetNode(Type businessType);
 
 ## 窗口和节点操作
 
-`WindowRef` 表示一次打开。Panel 窗口隐藏和显示时保留这次打开，关闭时按策略销毁或缓存。在 View 中使用 `BindClick("Close", () => Self.CloseAsync())`，点击时读取当前打开的身份。
+`WindowRef` 标识一次打开。View 内默认用 `this.CloseAsync()`，调用时就确定当前打开的身份，内核执行时仍沿用该身份。Panel 窗口还可以使用 `this.HideAsync()` 和 `this.ShowAsync()`，显隐保留这次打开。在 `OnCreate` 中用 `BindClick("Close", () => this.CloseAsync())` 绑定一次即可。
 
 ```csharp
 UIOperation CloseAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)

@@ -23,9 +23,9 @@ public sealed class GoalDetails : WindowView<ModalArgs>
     protected override void OnCreate()
     {
         var leave = CreateInputGroup();
-        BindClick("Center/Close", () => Self.CloseAsync(), protect: leave);
-        BindClick("Center/Cancel", () => Self.CloseAsync(), protect: leave);
-        BindDismiss(async _ => await Self.CloseAsync(), protect: leave);
+        BindClick("Center/Close", () => this.CloseAsync(), protect: leave);
+        BindClick("Center/Cancel", () => this.CloseAsync(), protect: leave);
+        BindDismiss(_ => this.CloseAsync().AsTask(), protect: leave);
         BindClick("Center/Confirm", ClaimAsync);
     }
 
@@ -53,7 +53,7 @@ public sealed class GoalDetails : WindowView<ModalArgs>
     private async Task ClaimAsync()
     {
         App.Store.ClaimGoal(Parameters.Kind == "Achievements", Parameters.Id);
-        await Self.CloseAsync();
+        await this.CloseAsync();
         await App.Modals.OpenAsync(Reward);
     }
 
@@ -84,8 +84,8 @@ public sealed class GoalReward : WindowView
     {
         this.GetControl<Label>("Center/Result").Text = "目标奖励已领取";
         PresentationView.ShowCards(this, new RewardEntry[] { new("金币", "compass", 200), new("经验手记", Catalog.Item("mat6").Icon, 2) });
-        BindClick("Center/Close", () => Self.CloseAsync());
-        BindDismiss(async _ => await Self.CloseAsync());
+        BindClick("Center/Close", () => this.CloseAsync());
+        BindDismiss(_ => this.CloseAsync().AsTask());
     }
 
     protected override void OnActivated(StateChangeContext context)

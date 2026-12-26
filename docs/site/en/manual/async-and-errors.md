@@ -25,7 +25,15 @@ await ui.DisposeAsync();
 
 The framework changes state and invokes lifecycle callbacks on the host's UI thread. External tasks can finish on a worker. After success, failure or cancellation, the framework uses the host to resume on the UI thread before handling the result, cleaning up or invoking the next callback.
 
-If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. For example, switch back after a background save before calling `Self.CloseAsync()`.
+If your own async method resumes on a worker after `await`, switch back to the UI thread before accessing controls, bound view models or framework APIs. Use `this.CloseAsync()` to close the opening current at the time of the call.
+
+If a save must close only the window that started it, capture `Self` before the first `await`. Here the game’s save operation resumes on the UI thread. If the cached View has reopened, the saved handle cannot close its new opening.
+
+```csharp
+var opening = Self;
+await SaveAsync();
+await opening.CloseAsync();
+```
 
 ## Open a page and continue after it closes
 

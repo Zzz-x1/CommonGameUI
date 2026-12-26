@@ -12,7 +12,7 @@ For Unity run `dotnet build src/UIFramework.Generators -c Release -p:UnityProjec
 
 On a host that implements `IUIFrameHost`, define each single-instance window with a plain C# View and a resource path. Here `windows` is an attached Panel. The resource supplies the controls. No generator or MVVM package is required.
 
-The Unity and Godot adapters drive window operations automatically when you use `UI.Create`. Use a Resources prefab path on Unity or a scene path such as `res://Item.tscn` on Godot. In `OnCreate()`, call `BindClick("Close", () => Self.CloseAsync())` to bind a child button named Close. The root needs a Unity RectTransform or a Godot Control. No business script is required on the root.
+The Unity and Godot adapters drive window operations automatically when you use `UI.Create`. Use a Resources prefab path on Unity or a scene path such as `res://Item.tscn` on Godot. In `OnCreate()`, call `BindClick("Close", () => this.CloseAsync())` to bind a child button named Close. The root needs a Unity RectTransform or a Godot Control. No business script is required on the root.
 
 ```csharp
 public sealed class SettingsView : WindowView { }
@@ -43,7 +43,7 @@ await item.CloseAsync();
 
 A new instance runs `OnCreate()`. The framework writes `Parameters`, calls `OnSetArgs`, then calls `OnOpen()`. A parameterless View skips argument delivery. Results registered with `Prepare(load, apply)` apply only after both callbacks return. For animated entry, the framework refreshes the entering page’s bindings with this delivery, prepares layout and plays the animation. Successful playback commits the window and enables interaction subject to input protection. Use `OnEntered` for work that requires successful entry.
 
-Within one Panel, opening the same View type again with arguments calls only `OnSetArgs`. It preserves `Self` and `OpenLifetime`. Failure or cancellation restores `Parameters`. The framework cannot undo business code that already changed controls. Access the live instance through `item.View`. Closing invalidates the reference, cancels the token and calls `OnClose()` once. Bind an `IWindowButton` with `BindClick(button, () => Self.CloseAsync())` in `OnCreate`. Each close request has its own result. If all callers cancel before the final commit check, the window and `Self` remain valid.
+Within one Panel, opening the same View type again with arguments calls only `OnSetArgs`. It preserves `Self` and `OpenLifetime`. Failure or cancellation restores `Parameters`. The framework cannot undo business code that already changed controls. Access the live instance through `item.View`. Closing invalidates the reference, cancels the token and calls `OnClose()` once. Bind an `IWindowButton` with `BindClick(button, () => this.CloseAsync())` in `OnCreate`. Each close request has its own result. If all callers cancel before the final commit check, the window and `Self` remain valid.
 
 ## Compare two items
 

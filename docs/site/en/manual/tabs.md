@@ -17,7 +17,7 @@ public sealed class InventoryView : WindowView
         tabs.BindView<MaterialsView>("Materials");
         BindClick("MaterialsButton", () => tabs.SwitchAsync("Materials"));
         BindClick("EquipmentButton", () => tabs.SwitchAsync("Equipment"));
-        BindClick("Back", () => Self.CloseAsync());
+        BindClick("Back", () => this.CloseAsync());
     }
 }
 
