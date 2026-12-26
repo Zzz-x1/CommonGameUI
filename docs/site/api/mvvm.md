@@ -161,7 +161,9 @@ Godot `MvvmBindings` 保存具名来源和绑定配置，Unity 仅保存绑定�
 
 ## ListView
 
-`Binder.Items(list, source, key, setup)` 返回 IDisposable。传入类型为 `ObservableCollection<T>` 的生成属性、返回唯一非空键的函数及 `Action<IUINode, BindingSource<T>>`。每个视口同时只绑定一次。T 是借用的引用。释放绑定时销毁行，暂停时断开观察并保留行池，隐藏时推迟显示更新。
+`Binder.Items(list, source, key, setup)` 返回 `IDisposable`。传入类型为 `ObservableCollection<T>` 的生成属性、返回唯一非空键的函数及 `Action<IUINode, BindingSource<T>>`。每个视口同时只绑定一次。列表借用条目 VM。隐藏时推迟刷新，休眠时断开观察并保留行池。
+
+需要提前解绑时调用返回值的 `Dispose()`。销毁视口或所属节点也会解绑并释放行。旧句柄不再持有视口、数据源或条目，重复释放不会影响后续绑定。
 
 序列化 Collection 绑定也指向该控件。`BindingRule.ItemKey` 指定行 VM 上稳定、唯一且非空的键成员名，默认为 `Id`。列表为行提供 `Item`，行内绑定路径可直接使用父级来源名。`GetViewModel` 仍按当前节点和全局来源查找。见[列表配置](../manual/mvvm-editor.md#命令与集合配置)。
 

@@ -14,6 +14,16 @@ internal interface IListRow
 
 internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where T : class where TKey : notnull
 {
+    private sealed class Subscription : IDisposable
+    {
+        internal IListBinding? Binding;
+
+        public void Dispose()
+        {
+            Binding?.Connection.Dispose();
+        }
+    }
+
     private sealed class Row(ListBinding<T, TKey> owner) : IListRow
     {
         internal readonly BindingSource<T> Source = new();
@@ -57,6 +67,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private int _remainingBudget;
     private readonly UIFrameClock? _clock;
     private readonly Action _fillBuffer;
+    private Subscription? _subscription;
     private bool _bufferQueued;
     private Seek? _seek;
     private bool? _end;
@@ -87,6 +98,15 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _setup = setup;
         _serializedSource = serializedSource;
         _index = new(key);
+    }
+
+    internal IDisposable Bind(BindingScope.BindingMember source)
+    {
+        // A caller can keep the handle after the viewport or owning node disconnects.
+        var subscription = new Subscription { Binding = this };
+        _subscription = subscription;
+        _scope.Connect([source], BindingUpdateTiming.EndOfFrame, Update, list: this);
+        return subscription;
     }
 
     public void SourceChanged()
@@ -612,6 +632,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
 
     public void Disconnect()
     {
+        if (_subscription != null) _subscription.Binding = null;
         _view.State.Binding = null;
         _view.State.IsPreview = false;
         Exception? first = null;

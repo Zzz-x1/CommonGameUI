@@ -4149,6 +4149,8 @@ public bool CanBuy => Player.Gold >= Total;
 
 ### 47.14 统一列表控件
 
+**绑定句柄。** `Binder.Items` 返回的 `IDisposable` 只控制本次绑定。主动解绑、视口销毁和所属节点销毁共用断开入口。断开时清空句柄对绑定的引用，避免业务保留旧句柄时连带保留 VM、视口、行和节点。旧句柄不能解绑后续接入的列表。
+
 **集合绑定整合。** 一次绑定连接一个数据来源和一个显示控件。来源中的 VM 由业务持有，列表只借用当前条目。删除 `BindCollection`、`ICollectionTarget`、`CollectionTargetBase`、`CollectionItemContext`、`ICollectionItemFactory`、`CollectionSourceMapping` 及旧的集合订阅实现。代码使用 `Binder.Items`，编辑器的 Collection 行指定 `ListView`、集合路径和条目键（默认 `Id`）。两者共用 `ListBinding` 的键索引、可见范围、行池、等待和释放。序列化路径通过生成的访问器读取，无需反射。对 A → B → A 的来源变更，只允许当前绑定更新控件，第一次 A 的迟到结果无法再增加一行。
 
 每个原生列表使用一个可复用行模板。行配置一次，换绑时刷新保留来源 `Item` 及其命令参数。父来源沿用原名。不同商品的角标、按钮或详情区由行内控件根据数据切换。确需自定义行创建与布局时，实现 `IListViewport`。带序列化行配置的视口实现 `ISerializedListViewport`。旧场景需重新指定列表目标和模板，迁移步骤见[操作指南](site/manual/mvvm.md#列表迁移)。

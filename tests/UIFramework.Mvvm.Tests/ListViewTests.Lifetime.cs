@@ -1,11 +1,19 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.Runtime.CompilerServices;
 using Xunit;
 
 namespace UIFramework.Mvvm.Tests;
 
 public sealed partial class ListViewTests
 {
+    public enum ReleaseBy
+    {
+        Caller,
+        Viewport,
+        Page
+    }
+
     private sealed class Shop : UINode
     {
         internal readonly View View = new();
@@ -43,6 +51,58 @@ public sealed partial class ListViewTests
             var saved = CollectionChanged;
             return () => saved?.Invoke(this, new(NotifyCollectionChangedAction.Reset));
         }
+    }
+
+    [Fact]
+    public async Task DisposedHandleCannotDisconnectAReboundList()
+    {
+        await using var ui = Context();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
+        var view = new View();
+        var previous = view.Bind(page, Data(1));
+        view.State.Dispose();
+        var catalog = Data(1);
+        using var current = view.Bind(page, catalog);
+        previous.Dispose();
+        catalog.Items[0].Count = 42;
+        ui.GetMvvm().FlushBindings();
+        Assert.Equal(42, view.Get(0).Count);
+    }
+
+    [Theory]
+    [InlineData(ReleaseBy.Caller)]
+    [InlineData(ReleaseBy.Viewport)]
+    [InlineData(ReleaseBy.Page)]
+    public async Task RetainingTheHandleDoesNotRetainDisposedListObjects(ReleaseBy release)
+    {
+        await using var ui = Context();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "Shop", initiallyVisible: true);
+        var (handle, references) = BindList(page, release);
+        if (release == ReleaseBy.Page) await page.DisposeAsync();
+        ui.GetMvvm().FlushBindings();
+        await ui.GetMvvm().WhenIdleAsync();
+        Assert.Empty(page.Children);
+        Assert.Equal(0, ui.GetMvvm().SubscriptionCount);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.All(references, reference => Assert.False(reference.IsAlive));
+        GC.KeepAlive(handle);
+        GC.KeepAlive(page);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (IDisposable Handle, WeakReference[] References) BindList(IUINode page, ReleaseBy release)
+    {
+        var view = new View();
+        var catalog = Data(2);
+        var handle = view.Bind(page, catalog);
+        WeakReference[] references = [new(view), new(catalog), new(catalog.Items), new(catalog.Items[0]), new(view.Get(0))];
+        if (release == ReleaseBy.Viewport) view.State.Dispose();
+        if (release == ReleaseBy.Caller) handle.Dispose();
+        return (handle, references);
     }
 
     [Fact]
