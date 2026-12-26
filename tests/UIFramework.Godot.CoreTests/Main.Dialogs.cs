@@ -113,7 +113,16 @@ public partial class Main
         var children = await parent.CreateContainerAsync<PanelContainerNode>("Children");
         var child = (await children.OpenAsync(window)).View;
         var childButton = child.GetControl<Button>("Close");
+        var scroll = new ScrollContainer();
+        child.GetRoot().AddChild(scroll);
+        var horizontal = scroll.GetHScrollBar();
+        var vertical = scroll.GetVScrollBar();
+        horizontal.MouseFilter = MouseFilterEnum.Pass;
+        vertical.MouseFilter = MouseFilterEnum.Stop;
+        vertical.FocusMode = FocusModeEnum.Click;
         childButton.EmitSignal(BaseButton.SignalName.Pressed);
+        Check(horizontal.MouseFilter == MouseFilterEnum.Ignore && vertical.MouseFilter == MouseFilterEnum.Ignore
+            && vertical.FocusMode == FocusModeEnum.None, "Page lock must protect internal scrollbars");
         parent.GetControl<Button>("Close").EmitSignal(BaseButton.SignalName.Pressed);
         Check(!child.IsInteractive && !parent.IsInteractive, "Page locks");
         parent.Save.SetResult(true);
@@ -129,6 +138,8 @@ public partial class Main
         child.Save.SetResult(true);
         while (!child.IsInteractive) await host.NextFrameAsync();
         Check(childButton.MouseFilter != MouseFilterEnum.Ignore, "Child unlock");
+        Check(horizontal.MouseFilter == MouseFilterEnum.Pass && vertical.MouseFilter == MouseFilterEnum.Stop
+            && vertical.FocusMode == FocusModeEnum.Click, "Child unlock must restore scrollbar settings");
         Check(_errors.Count == 0, "Nested page input");
     }
 }

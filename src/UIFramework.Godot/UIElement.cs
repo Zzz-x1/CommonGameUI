@@ -147,12 +147,24 @@ public sealed class UIElement : IWindowElement, IEmbeddedPages, IUIResourceNodeP
         VerifyAlive();
         foreach (var control in Enumerate(Control))
         {
-            var state = Defaults.GetValue(control, c => new(c, c.MouseFilter, c.FocusMode));
-            state.Interactive = interactive;
-            state.Apply();
-            // Mouse/focus gating must not overwrite a business-controlled Button.Disabled value.
+            ApplyInput(control, interactive);
+            // GetChildren() skips the internal scrollbars.
+            if (control is ScrollContainer scroll)
+            {
+                ApplyInput(scroll.GetVScrollBar(), interactive);
+                ApplyInput(scroll.GetHScrollBar(), interactive);
+            }
         }
     }
+
+    private static void ApplyInput(Control control, bool interactive)
+    {
+        // Mouse/focus gating must not overwrite a business-controlled Button.Disabled value.
+        var state = Defaults.GetValue(control, c => new(c, c.MouseFilter, c.FocusMode));
+        state.Interactive = interactive;
+        state.Apply();
+    }
+
     public void BringToFront() { if (DisplayWasDestroyed) return; VerifyAlive(); Control.MoveToFront(); }
     public object CaptureOrder() { VerifyAlive(); return Control.GetIndex(); }
     public void RestoreOrder(object order)
