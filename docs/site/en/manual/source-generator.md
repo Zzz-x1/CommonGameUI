@@ -39,7 +39,9 @@ namespace Game.UI
 - Import UIFramework.Generated for registration and the node namespace for typed calls.
 - Do not manually register an automatically registered type again.
 - Qualify GeneratedUICalls or use generic APIs when same-named nodes make calls ambiguous.
-- Calls forward arguments, playAnimation and cancellationToken. The Unity workflow is not integrated.
+- In Unity, follow the [window generator setup](panels.md). Use the project reference above in Godot.
+- Generated methods for parameterized nodes require the business argument. For `ShopView : UINode<bool>`, `windows.OpenShopViewAsync(false)` passes `false` to the view. To skip the animation, use `windows.OpenShopViewAsync(false, playAnimation: false)`.
+- Use `windows.OpenAsync<ShopView>()` to retrieve an already open single-instance Panel. Supply the argument when creating or reopening a closed window.
 
 ## Generated signatures
 

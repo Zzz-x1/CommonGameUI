@@ -161,7 +161,9 @@ Related: [Getting started](../manual/mvvm.md) · [GUI](../manual/mvvm-editor.md)
 
 ## ListView
 
-`Binder.Items(list, source, key, setup)` returns an IDisposable. Supply a generated property of type `ObservableCollection<T>`, a unique non-null key and an `Action<IUINode, BindingSource<T>>`. One binding owns the viewport. T is a borrowed reference. Dispose to release the rows. Pausing detaches observers and keeps the pool. Hiding defers display updates.
+`Binder.Items(list, source, key, setup)` returns an `IDisposable`. Supply a generated property of type `ObservableCollection<T>`, a unique non-null key and an `Action<IUINode, BindingSource<T>>`. One binding owns the viewport and borrows the item VMs. Hiding defers updates. Dormancy detaches observers and keeps the row pool.
+
+Call `Dispose()` on the returned handle to unbind early. Destroying the viewport or its owner also disconnects the binding and releases the rows. The old handle no longer holds the viewport, source or items. Disposing it again leaves a new binding intact.
 
 For saved Collection bindings, target the same control and set `BindingRule.ItemKey` to the name of a stable, unique, non-null VM member. The default is `Id`. The list supplies `Item` to the row. Row paths can reference parent sources by name. `GetViewModel` still checks the current node and global providers. See [Configuring a list](../manual/mvvm-editor.md#commands-and-collections).
 

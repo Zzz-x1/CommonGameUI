@@ -39,7 +39,9 @@ namespace Game.UI
 - 注册导入 UIFramework.Generated；类型化调用导入节点业务命名空间。
 - 已自动注册的类型不要再手写注册。
 - 同名节点调用歧义时，限定 GeneratedUICalls 或使用核心泛型 API。
-- 生成调用透传参数、playAnimation 和 cancellationToken；Unity 工作流尚未接入。
+- Unity 使用[窗口生成器安装步骤](panels.md)，Godot 使用上面的项目引用。
+- 参数化节点的生成方法必须传入业务参数。例如 `ShopView : UINode<bool>` 的 `windows.OpenShopViewAsync(false)` 将 `false` 交给窗口。关闭本次动画可写 `windows.OpenShopViewAsync(false, playAnimation: false)`。
+- 取回已经打开的参数化单实例 Panel 时，使用 `windows.OpenAsync<ShopView>()`。首次创建和关闭后重开仍需传参。
 
 ## 生成的签名
 

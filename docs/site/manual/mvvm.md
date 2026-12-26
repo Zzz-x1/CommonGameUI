@@ -72,7 +72,9 @@ Unity uGUI 的 `Toggle`、`InputField` 和 Godot 的 `CheckButton`、`LineEdit` 
 
 强类型输入默认使用 `Immediate`，每次编辑独立提交。写入后抛错仍会回显已生效的值，传播原始异常。显示时同步触发的编辑不会再次写回。普通展示使用 `EndOfFrame` 按声明顺序合并刷新，已经刷过的绑定再次变化时留到下一帧。即时回调引起的变化分轮处理，连续 128 轮仍有工作会报错。
 
-**升级已有 VM。** 命令资格必须是带 `[FieldNotify]` 的公开 `bool` 属性，并声明依赖，例如 `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`。通知属性可以直接继承，只读计算属性可重写并重新声明依赖。Weaver 拒绝隐藏通知属性或重写可写通知属性。自定义写入逻辑可放入基类 setter 或显式提交。
+**升级已有 VM。** 命令资格必须是带 `[FieldNotify]` 的公开 `bool` 属性，并声明依赖，例如 `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`。重写只读计算属性时，重新声明的依赖会完全替换基类依赖。Weaver 拒绝隐藏通知属性或重写可写通知属性。自定义写入逻辑可放入基类 setter 或显式提交。
+
+**选择绑定属性。** 物品 ID 可用 `public int Id { get; init; }`，绑定只能读取它。需要编辑的值使用公开的 `set`。返回引用、指针或 `Span<T>` 等仅限栈上使用的值无法绑定。可用普通属性公开数值或文本。将不支持的类型显式用于通知、命令参数或转换器会导致构建失败。
 
 ## 安装
 
@@ -419,6 +421,8 @@ this.Bind("Settings.Volume", slider.Bindable().Value, BindingMode.TwoWay);
 Godot 的声明方式相同。内置 `Range.Value` 绑定以 `float` 读写，回显调用 `SetValueNoSignal`。Godot Demo 为 `Godot.Range` 追加 `[BindProperty(nameof(Godot.Range.MinValue))]`，代码入口为 `slider.Bindable().MinValue()`，GUI 成员名为 `MinValue`。
 
 ### 构建与注册
+
+Godot 和 .NET 项目用 `BaseOutputPath` 或 `dotnet build --artifacts-path` 更改输出目录时，MSBuild 会自动使用本次构建的 Weaver，无需配置工具路径。
 
 Roslyn 生成可补全的 C# 入口及强类型属性 Provider，Cecil 织入 VM 访问和 Provider 的注册入口。两者都是构建工具。Unity 的 MVVM UPM 包内含标记为 `RoslynAnalyzer` 的生成器。Godot／.NET 在入口项目和声明 VM、标记参数结构体、适配或 Provider 的类库中导入 `build/UIFramework.Mvvm.targets`。类库作为随项目复制的引用交付，启动和预览时会自动注册。共用参数的项目请参阅[程序集迁移步骤](../api/mvvm.md#生成的绑定成员)。
 
