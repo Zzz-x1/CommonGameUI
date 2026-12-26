@@ -124,10 +124,6 @@ public sealed class UIResourceGenerator : IIncrementalGenerator
                             .Append(" container, ").Append(argumentDeclaration).Append("bool playAnimation = true, global::System.Threading.CancellationToken cancellationToken = default) => container.")
                             .Append(pair.Method).Append("Async<").Append(type).Append(">(")
                             .Append(argumentCall).Append(", playAnimation, cancellationToken);\n");
-                        if (pair.Container == "PanelContainerNode" && argumentType != null)
-                            source.Append("public static global::System.Threading.Tasks.Task<").Append(type).Append("> Open")
-                                .Append(suffix).Append("Async(this global::UIFramework.PanelContainerNode container, bool playAnimation = true, global::System.Threading.CancellationToken cancellationToken = default) => container.OpenAsync<")
-                                .Append(type).Append(">(null, playAnimation, cancellationToken);\n");
                     }
                     foreach (var baseType in node.Symbol.AllInterfaces)
                         if (baseType.OriginalDefinition.ToDisplayString() == "UIFramework.IDialogNode<TResult>")

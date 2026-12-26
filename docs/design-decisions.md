@@ -767,7 +767,7 @@ static UIOperation CloseAsync(this IUINode node, bool playAnimation = true, Canc
 
 TryGet 是明确的存在性查询，false 表示正常的“不存在”，不是异常兜底。多实例集合仍可用 Children，具体对象已有 Id，不新增句柄或全局查询系统。查询不能返回正在初始化/准备进入、尚未提交的新实例，也不能返回已从管理表移除但正在清理的实例。
 
-参数明确作为 **创建参数**，不兼任刷新：非 null args 只用于新建，已有单实例时再次提供直接报错，不能忽略、自动比较、覆盖 Parameters 或隐式重跑业务方法。省略 args 或传 null 可重开已创建的参数化单实例，但首次创建缺少必需参数仍报错。V5 将核心 Open 统一为上述签名，生成器继续提供具体参数类型的创建入口及省略业务参数的重开入口。后续数据更新由业务 View 的普通方法/模型订阅负责；需要可等待更新时由业务明确提供异步方法。
+注册式 Panel 将非 null 的 args 作为**创建参数**。已有单实例时再次提供参数直接报错。可用核心泛型入口省略 args 取回已打开的单实例。新建或从关闭缓存重开时仍校验参数。参数化节点的生成方法要求传入业务参数，详见第 10 节。后续数据更新由业务 View 的普通方法或模型订阅负责。
 
 ```csharp
 var inventory = await windows.OpenAsync<InventoryView>();
@@ -831,7 +831,7 @@ Demo 复用现有界面：使用可隐藏恢复的单实例背包窗口外壳，
 
 ### 8.10 V3 交付与验证记录（2026-10-02）
 
-已完成用户选择的 1、2、3：注册控制 Single/Multiple；窗口已提交实例查询、重复打开、隐藏恢复与关闭；实例目标 PopTo，以及共享的单步返回实现。旧 Panel 默认每次新建已迁移为默认 Single；比较窗口和原多实例测试明确配置 Multiple。生成器支持属性 WindowMode 和参数化窗口的无参重开调用，核心、Demo 与编译测试同步迁移，无兼容入口。
+已完成注册控制 Single/Multiple、已提交实例查询、重复打开、隐藏恢复与关闭、按实例 PopTo 和单步返回。Panel 默认 Single，比较窗口和多实例测试明确配置 Multiple。生成器支持属性 WindowMode。
 
 Demo 的背包窗口外壳、内嵌背包 Tab、详情、物品手记组成实际游戏 UI 流程：重复打开不重建，收起再打开恢复当前历史及页面选择，从手记直接回到原背包。窗口释放和再次创建通过自测验证；普通界面不增加技术清理按钮。仍不含 Gameplay，不新增 4—9 或此前暂缓的机制。
 
@@ -1222,7 +1222,7 @@ Task SwitchAsync(string name, bool playAnimation = true,
 // Show/Hide/Close 同样采用 (node, playAnimation = true, cancellationToken = default)。
 ```
 
-Panel Open 统一为一个核心签名，省略 args 或显式传 null 都表示没有创建参数；已有参数化 Single 可因此重开，新建参数化节点仍校验参数类型。非 null 参数仍只能用于新建。生成器保留具体业务参数的类型化创建入口及无需业务参数的重开入口，都调用同一核心方法。CancellationToken 使用命名参数，避免被 object args 误解释；动画开关也建议使用命名参数。旧版本文档中的无参核心重载说明由此契约取代。
+注册式 Panel 的核心 `OpenAsync<T>` 在省略 args 或显式传 null 时取回已打开的 Single。首次打开和从关闭缓存复用时仍需传入节点要求的参数。生成器为参数化节点只提供带业务参数的签名，防止 `bool args` 与 `bool playAnimation` 产生重载歧义。例如 `OpenShopViewAsync(false)` 将 `false` 作为业务参数，`OpenAsync<ShopView>(playAnimation: false)` 可恢复已隐藏的单实例。
 
 `false` 仅取消该次操作的框架转场表现：不调用动画选择函数、不创建/播放节点动画执行对象、不进行只为动画服务的临时排序。模态遮罩同样即时达到所需显隐状态；必要创建/重排/释放仍执行。IUIBackdrop 的 ShowAsync/HideAsync 也接收相同开关，由后端显式即时设置最终表现，不利用 Restore 冒充正常进入/退出，Restore 继续表达失败恢复。
 

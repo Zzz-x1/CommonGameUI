@@ -87,6 +87,8 @@ public class GeneratorTests
             public class ExampleView : UINode<string> { }
             [UIResource("res://dashboard.tscn")]
             public class DashboardView : UINode { }
+            [UIResource("res://shop.tscn")]
+            public class ShopView : UINode<bool> { }
             [UIResource("res://confirm.tscn")]
             public class ConfirmView : DialogNode<bool> { }
             [UIResource("res://purchase.tscn")]
@@ -100,7 +102,7 @@ public class GeneratorTests
                 public static async System.Threading.Tasks.Task Run(PanelContainerNode windows)
                 {
                     await windows.OpenExampleViewAsync("creation");
-                    await windows.OpenExampleViewAsync();
+                    await windows.OpenShopViewAsync(false);
                     await windows.OpenDashboardViewAsync();
                 }
                 public static async System.Threading.Tasks.Task Verify(UIContext ui,
@@ -109,6 +111,9 @@ public class GeneratorTests
                 {
                     ui.RegisterGeneratedUI();
                     await windows.OpenDashboardViewAsync(playAnimation: false, cancellationToken: token);
+                    var shop = await windows.OpenShopViewAsync(true, playAnimation: false);
+                    var reopened = await windows.OpenAsync<ShopView>(playAnimation: false);
+                    if (!shop.Parameters || !ReferenceEquals(shop, reopened)) throw new System.Exception("Boolean argument lost");
                     var item = await windows.OpenExampleViewAsync("typed creation", false, token);
                     if (item.Parameters != "typed creation") throw new System.Exception("Creation argument lost");
                     var page = await pages.PushExampleViewAsync("typed page", false, token);
@@ -148,7 +153,8 @@ public class GeneratorTests
         Assert.Contains("NodeCacheMode)0", generated);
         Assert.Contains("WindowInstanceMode)0", generated);
         Assert.Contains("OpenAsync<global::Game.DashboardView>(null, playAnimation, cancellationToken)", generated);
-        Assert.Contains("OpenAsync<global::Game.ExampleView>(null, playAnimation, cancellationToken)", generated);
+        Assert.DoesNotContain("OpenAsync<global::Game.ExampleView>(null, playAnimation, cancellationToken)", generated);
+        Assert.DoesNotContain("OpenAsync<global::Game.ShopView>(null, playAnimation, cancellationToken)", generated);
         Assert.DoesNotContain("System.Reflection", generated);
         Assert.DoesNotContain("TabContainerNode", generated);
         using var stream = new MemoryStream();
