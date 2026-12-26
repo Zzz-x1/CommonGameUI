@@ -32,7 +32,7 @@ public sealed partial class ViewModelWeaver
                         throw new InvalidOperationException("Dependency requires a ViewModel: " + segment.FullName);
                     scope = new List<PropertyDefinition>();
                     for (var current = model; current != null && IsViewModel(current); current = current.BaseType?.Resolve())
-                        scope.AddRange(current.Properties.Where(p => p.GetMethod?.IsPublic == true && !p.GetMethod.IsStatic && !p.HasParameters));
+                        scope.AddRange(BindingProperties(current));
                 }
             }
             visiting.Remove(property);
@@ -46,7 +46,10 @@ public sealed partial class ViewModelWeaver
         var paths = properties.SelectMany(p => DeclaredDependencies(p).Distinct()
             .Where(path => path.Contains('.')).Select(path => (Target: p.Name, Path: path))).ToArray();
         var updates = new Dictionary<string, List<Action<ILProcessor>>>();
-        if (paths.Length == 0) return updates;
+        // An override may remove the final nested path. Replace the inherited observer even then.
+        if (paths.Length == 0 && !type.BaseType.Resolve().Interfaces.Any(
+            item => item.InterfaceType.FullName == Prefix + "IMvvmDependencies"))
+            return updates;
         type.Interfaces.Add(new InterfaceImplementation(RuntimeType("IMvvmDependencies")));
         var method = new MethodDefinition("__mvvmObserve", MethodAttributes.Private | MethodAttributes.Virtual |
             MethodAttributes.NewSlot | MethodAttributes.Final, _module.TypeSystem.Void);
@@ -92,8 +95,11 @@ public sealed partial class ViewModelWeaver
         il.Emit(OpCodes.Ret);
         test.Emit(OpCodes.Ldc_I4_0);
         test.Emit(OpCodes.Ret);
-        test.Append(found);
-        test.Emit(OpCodes.Ret);
+        if (paths.Length != 0)
+        {
+            test.Append(found);
+            test.Emit(OpCodes.Ret);
+        }
         return updates;
     }
 }

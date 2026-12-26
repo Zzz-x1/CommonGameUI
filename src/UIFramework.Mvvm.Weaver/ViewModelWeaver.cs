@@ -59,7 +59,9 @@ public sealed partial class ViewModelWeaver
         for (int index = 0; index < methods.Length; index++)
         {
             var method = methods[index];
-            if (!method.IsPublic || !method.IsStatic || method.HasGenericParameters || method.Parameters.Count != 1 || method.ReturnType.FullName == "System.Void") throw new InvalidOperationException("Converter must be public static TOut Convert(TIn): " + method.FullName);
+            if (!method.IsPublic || !method.IsStatic || method.HasGenericParameters || method.Parameters.Count != 1 ||
+                !CanPassAsObject(method.Parameters[0].ParameterType) || !CanPassAsObject(method.ReturnType))
+                throw new InvalidOperationException("Converter requires public static TOut Convert(TIn) with object-compatible types: " + method.FullName);
             var call = new MethodDefinition("Convert_" + index, MethodAttributes.Private | MethodAttributes.Static, _module.TypeSystem.Object); call.Parameters.Add(new ParameterDefinition(_module.TypeSystem.Object)); provider.Methods.Add(call);
             var body = call.Body.GetILProcessor(); body.Emit(OpCodes.Ldarg_0); Unbox(body, method.Parameters[0].ParameterType); body.Emit(OpCodes.Call, method); Box(body, method.ReturnType); body.Emit(OpCodes.Ret);
             il.Emit(OpCodes.Dup); il.Emit(OpCodes.Ldc_I4, index); il.Emit(OpCodes.Ldstr, method.DeclaringType.FullName + "." + method.Name);
@@ -78,6 +80,35 @@ public sealed partial class ViewModelWeaver
     }
     private static IEnumerable<TypeDefinition> Types(IEnumerable<TypeDefinition> types)
     { foreach (var type in types) { yield return type; foreach (var nested in Types(type.NestedTypes)) yield return nested; } }
+    private static bool CanPassAsObject(TypeReference type)
+    {
+        while (type is IModifierType modifier)
+            type = modifier.ElementType;
+        if (type.MetadataType is MetadataType.Void or MetadataType.ByReference or MetadataType.Pointer
+            or MetadataType.FunctionPointer or MetadataType.TypedByReference)
+            return false;
+        return !type.IsValueType || type.IsPrimitive || !type.Resolve().CustomAttributes.Any(
+            attribute => attribute.AttributeType.FullName == "System.Runtime.CompilerServices.IsByRefLikeAttribute");
+    }
+
+    private static IEnumerable<PropertyDefinition> BindingProperties(TypeDefinition type)
+    {
+        foreach (var property in type.Properties)
+        {
+            if (property.GetMethod is { IsPublic: true, IsStatic: false } && !property.HasParameters &&
+                CanPassAsObject(property.PropertyType))
+                yield return property;
+            else if (Attribute(property, "FieldNotifyAttribute"))
+                throw new InvalidOperationException("Invalid FieldNotify property: " + property.FullName);
+        }
+    }
+
+    private static bool CanWrite(PropertyDefinition property)
+    {
+        return property.SetMethod is { IsPublic: true } setter &&
+            setter.ReturnType is not RequiredModifierType { ModifierType.FullName: "System.Runtime.CompilerServices.IsExternalInit" };
+    }
+
     private bool Weave(TypeDefinition type)
     {
         if (Attribute(type, "WovenViewModelAttribute")) return false;
@@ -85,15 +116,14 @@ public sealed partial class ViewModelWeaver
         TypeDefinition? parent = type.BaseType?.Resolve();
         bool inherited = parent != null && IsViewModel(parent);
         if (inherited && parent!.Module == _module) Weave(parent);
-        var properties = type.Properties.Where(p => p.GetMethod?.IsPublic == true && !p.GetMethod.IsStatic && !p.HasParameters).ToList();
+        var properties = BindingProperties(type).ToList();
         var commands = type.Methods.Where(m => Attribute(m, "CommandAttribute")).ToList();
         if (inherited)
         {
             for (var baseType = parent; baseType != null && IsViewModel(baseType); baseType = baseType.BaseType?.Resolve())
             {
-                foreach (var property in baseType.Properties)
+                foreach (var property in BindingProperties(baseType))
                 {
-                    if (property.GetMethod?.IsPublic != true || property.GetMethod.IsStatic || property.HasParameters) continue;
                     var derived = properties.FirstOrDefault(p => p.Name == property.Name);
                     if (derived == null) properties.Add(property);
                     else if (Attribute(property, "FieldNotifyAttribute"))
@@ -128,10 +158,6 @@ public sealed partial class ViewModelWeaver
             type.Interfaces.Add(new InterfaceImplementation(RuntimeType("IMvvmObject")));
             Event(type, field, listeners, true); Event(type, field, listeners, false);
         }
-        foreach (var property in type.Properties.Where(p => Attribute(p, "FieldNotifyAttribute")))
-        {
-            if (property.GetMethod?.IsPublic != true || property.GetMethod.IsStatic || property.HasParameters || property.PropertyType.IsByReference || property.PropertyType.IsPointer) throw new InvalidOperationException("Invalid FieldNotify property: " + property.FullName);
-        }
         ValidateDependencies(properties);
         Notify(type, properties, events, inherited);
         Dispatch(type, "Read", properties, commands, inherited);
@@ -156,7 +182,8 @@ public sealed partial class ViewModelWeaver
         var getType = new MethodReference("GetTypeFromHandle", typeClass, typeClass) { HasThis = false };
         getType.Parameters.Add(new ParameterDefinition(new TypeReference("System", "RuntimeTypeHandle", _module, _module.TypeSystem.CoreLibrary, true)));
         int index = 0;
-        foreach (var property in properties) Emit(property.Name, property.PropertyType, 0, Attribute(property, "FieldNotifyAttribute"), property.SetMethod?.IsPublic == true);
+        foreach (var property in properties)
+            Emit(property.Name, property.PropertyType, 0, Attribute(property, "FieldNotifyAttribute"), CanWrite(property));
         foreach (var command in commands)
             Emit(command.Name, command.Parameters.FirstOrDefault(p => p.ParameterType.FullName != "System.Threading.CancellationToken")?.ParameterType ?? _module.TypeSystem.Void, 1, false, false, Condition(command));
         il.Emit(OpCodes.Ret);
@@ -332,7 +359,7 @@ public sealed partial class ViewModelWeaver
         type.Methods.Add(method); var il = method.Body.GetILProcessor();
         if (name is "Read" or "Write")
         {
-            foreach (var property in properties.Where(p => name == "Read" || p.SetMethod?.IsPublic == true))
+            foreach (var property in properties.Where(p => name == "Read" || CanWrite(p)))
             {
                 var next = Compare(il, property.Name);
                 il.Emit(OpCodes.Ldarg_0);
@@ -347,7 +374,9 @@ public sealed partial class ViewModelWeaver
             if (!command.IsPublic || command.IsStatic || command.HasGenericParameters || (command.ReturnType.FullName != "System.Void" && command.ReturnType.FullName != "System.Threading.Tasks.Task")) throw new InvalidOperationException("Unsupported command: " + command.FullName);
             if (command.CustomAttributes.Any(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.AsyncStateMachineAttribute") && command.ReturnType.FullName == "System.Void") throw new InvalidOperationException("async void commands are forbidden.");
             if (command.Parameters.Count(p => p.ParameterType.FullName != "System.Threading.CancellationToken") > 1) throw new InvalidOperationException("Command takes at most one business parameter.");
-            if (command.Parameters.Count(p => p.ParameterType.FullName == "System.Threading.CancellationToken") > 1 || command.Parameters.Any(p => p.ParameterType.IsByReference || p.ParameterType.IsPointer)) throw new InvalidOperationException("Unsupported command parameters: " + command.FullName);
+            if (command.Parameters.Count(p => p.ParameterType.FullName == "System.Threading.CancellationToken") > 1 ||
+                command.Parameters.Any(p => !CanPassAsObject(p.ParameterType)))
+                throw new InvalidOperationException("Unsupported command parameters: " + command.FullName);
             var next = Compare(il, command.Name);
             if (name == "CanExecute")
             {

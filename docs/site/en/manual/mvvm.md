@@ -72,7 +72,9 @@ For Unity uGUI `Toggle` and `InputField`, or Godot `CheckButton` and `LineEdit`,
 
 Typed input defaults to `Immediate`. Repeated edits are separate commits. An edit that fails after a write still displays the accepted value and propagates the original error. A synchronous edit caused by displaying a value is ignored. For display work, `EndOfFrame` coalesces updates in declaration order. If a callback changes a binding already visited, its next display runs on the next frame. Immediate feedback runs in rounds and raises an error after 128 rounds without settling.
 
-**Upgrading existing VMs.** A command guard must be a public `bool` property with `[FieldNotify]`. Declare its inputs, for example `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`. Inherit a notifying property directly or override a read-only computed property and redeclare its dependencies. The Weaver rejects hiding a notifying property and overriding a writable one. Move custom write logic into the base setter or an explicit commit.
+**Upgrading existing VMs.** A command guard must be a public `bool` property with `[FieldNotify]`. Declare its inputs, for example `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`. When you override a read-only computed property, its declared dependencies replace all dependencies of the base property. The Weaver rejects hiding a notifying property and overriding a writable one. Move custom write logic into the base setter or an explicit commit.
+
+**Choosing properties.** Bindings can read an item ID declared as `public int Id { get; init; }`. Use a public `set` for editable values. Properties that return by reference, pointers and stack-only types such as `Span<T>` are unavailable for binding. Expose a number or text instead. Using an unsupported type explicitly in a notification, command parameter or converter fails the build.
 
 ## Install
 

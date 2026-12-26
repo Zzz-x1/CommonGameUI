@@ -72,7 +72,9 @@ Unity uGUI 的 `Toggle`、`InputField` 和 Godot 的 `CheckButton`、`LineEdit` 
 
 强类型输入默认使用 `Immediate`，每次编辑独立提交。写入后抛错仍会回显已生效的值，传播原始异常。显示时同步触发的编辑不会再次写回。普通展示使用 `EndOfFrame` 按声明顺序合并刷新，已经刷过的绑定再次变化时留到下一帧。即时回调引起的变化分轮处理，连续 128 轮仍有工作会报错。
 
-**升级已有 VM。** 命令资格必须是带 `[FieldNotify]` 的公开 `bool` 属性，并声明依赖，例如 `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`。通知属性可以直接继承，只读计算属性可重写并重新声明依赖。Weaver 拒绝隐藏通知属性或重写可写通知属性。自定义写入逻辑可放入基类 setter 或显式提交。
+**升级已有 VM。** 命令资格必须是带 `[FieldNotify]` 的公开 `bool` 属性，并声明依赖，例如 `[FieldNotify(nameof(Gold))] public bool CanBuy => Gold >= 100;`。重写只读计算属性时，重新声明的依赖会完全替换基类依赖。Weaver 拒绝隐藏通知属性或重写可写通知属性。自定义写入逻辑可放入基类 setter 或显式提交。
+
+**选择绑定属性。** 物品 ID 可用 `public int Id { get; init; }`，绑定只能读取它。需要编辑的值使用公开的 `set`。返回引用、指针或 `Span<T>` 等仅限栈上使用的值无法绑定。可用普通属性公开数值或文本。将不支持的类型显式用于通知、命令参数或转换器会导致构建失败。
 
 ## 安装
 

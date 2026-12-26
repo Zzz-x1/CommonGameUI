@@ -140,6 +140,23 @@ public class WeaverTests
     }
 
     [Theory]
+    [InlineData("[FieldNotify] public ReadOnlySpan<byte> Bytes => default;")]
+    [InlineData("[Command] public void ReadBytes(Span<byte> bytes) { }")]
+    [InlineData("[Converter] public static ReadOnlySpan<byte> GetBytes(int id) => default;")]
+    [InlineData("[Converter] public static int CountBytes(ReadOnlySpan<byte> bytes) => bytes.Length;")]
+    public void ExplicitStackOnlyBindingsFailWithTheOffendingMember(string member)
+    {
+        using var module = Compile($"[ViewModel] public class Data {{ {member} }}");
+        var weaver = Weaver(module, out var runtime);
+        using (runtime)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => weaver.Process());
+            Assert.Contains("Data::", error.Message);
+            Assert.Contains("Bytes", error.Message);
+        }
+    }
+
+    [Theory]
     [InlineData("""[ViewModel] public class Vm { [FieldNotify] public Vm[] Players {get;set;} [FieldNotify] public int Gold {get;set;} [FieldNotify("Players.Gold")] public int X => 0; }""")]
     [InlineData("""[ViewModel] public class Vm { [FieldNotify] public Vm Next {get;set;} [FieldNotify("Next.Missing")] public int X => 1; }""")]
     [InlineData("""[ViewModel] public class Vm { [FieldNotify] public int Count {get;set;} [FieldNotify("Count.Value")] public int X => 1; }""")]

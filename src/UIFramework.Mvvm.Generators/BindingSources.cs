@@ -130,11 +130,11 @@ public sealed partial class ControlAdapterGenerator
                 }
                 var value = member switch
                 {
-                    IPropertySymbol { IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public } property => property.Type,
+                    IPropertySymbol { IsIndexer: false, RefKind: RefKind.None, GetMethod.DeclaredAccessibility: Accessibility.Public } property => property.Type,
                     IFieldSymbol { DeclaredAccessibility: Accessibility.Public } field when args => field.Type,
                     _ => null
                 };
-                if (value == null || value.IsRefLikeType || value.TypeKind == TypeKind.Pointer) continue;
+                if (value == null || value.IsRefLikeType || value.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer) continue;
                 members.Add(member.Name);
                 var read = args
                     ? $"{Qualified}ArgumentSelector.Read(v, static a => a.@{member.Name})"

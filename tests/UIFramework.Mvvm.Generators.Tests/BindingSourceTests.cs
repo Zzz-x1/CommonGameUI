@@ -106,6 +106,28 @@ public sealed class BindingSourceTests
     }
 
     [Fact]
+    public void GeneratedSourcesExcludeStackOnlyMembersAndReadInitProperties()
+    {
+        const string source = """
+            using System;
+            using UIFramework.Mvvm;
+            [ViewModel]
+            public class InventoryVm
+            {
+                private int _slot;
+                public ref int Slot => ref _slot;
+                public ref readonly int Preview => ref _slot;
+                public ReadOnlySpan<byte> Bytes => default;
+                public int Id { get; init; }
+            }
+            """;
+        var result = Generate("Inventory", new[] { source });
+        Assert.Empty(result.Errors);
+        var members = result.Output.GetTypeByMetadataName("InventoryVmSource")!.GetMembers().OfType<IPropertySymbol>();
+        Assert.Equal("Id", Assert.Single(members).Name);
+    }
+
+    [Fact]
     public void GlobalViewModelAndInheritedMembersMatchWovenSurface()
     {
         const string source = """
