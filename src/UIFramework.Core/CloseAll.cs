@@ -4,25 +4,25 @@ namespace UIFramework;
 
 public partial class PanelContainerNode
 {
-    public UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+    public UIOperation CloseAllAsync()
     {
-        return CloseAll(cancellationToken);
+        return CloseAll();
     }
 }
 
 public partial class StackContainerNode
 {
-    public UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+    public UIOperation CloseAllAsync()
     {
-        return CloseAll(cancellationToken);
+        return CloseAll();
     }
 }
 
 public partial class ModalContainerNode
 {
-    public UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+    public UIOperation CloseAllAsync()
     {
-        return CloseAll(cancellationToken);
+        return CloseAll();
     }
 
     internal void CancelInvitations(List<UIOperation> delivery)
@@ -38,16 +38,16 @@ public partial class ModalContainerNode
 
 public abstract partial class ContainerNode
 {
-    internal UIOperation CloseAll(CancellationToken token)
+    internal UIOperation CloseAll()
     {
         VerifyWindowHost();
         var kernel = Context.Kernel;
-        if (!UsesRegisteredWindows) return kernel.CloseAll(this, token);
-        if (Top == null && !kernel.HasWindowRequests(this)) return CloseAllRegistered(token);
+        if (!UsesRegisteredWindows) return kernel.CloseAll(this);
+        if (Top == null && !kernel.HasWindowRequests(this)) return CloseAllRegistered();
 
-        var joint = new JointClose(Operations, token);
-        var registered = CloseAllRegistered(joint.Token, joint);
-        var typed = kernel.CloseAll(this, joint.Token, joint);
+        var joint = new JointClose(Operations);
+        var registered = CloseAllRegistered(joint);
+        var typed = kernel.CloseAll(this, joint);
         joint.Observe(registered);
         joint.Observe(typed);
         return joint.Result;
@@ -56,9 +56,9 @@ public abstract partial class ContainerNode
 
 // A single clear can have both typed and registered targets. Only those
 // two parts of the clear share a commit and report a single outcome.
-internal sealed class JointClose(ContainerOperations queue, CancellationToken token)
+internal sealed class JointClose(ContainerOperations queue)
 {
-    private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(token, default);
+    private readonly CancellationTokenSource _stop = new();
     private int _remaining = 2;
     internal readonly UIOperation Result = new(), Prepared = new();
     internal readonly ContainerOperations Queue = queue;

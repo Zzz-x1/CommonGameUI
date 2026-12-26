@@ -149,17 +149,14 @@ public sealed class RegisteredBulkCloseTests
         Assert.Null(resources.Focus);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EmptyModalClearAllowsLaterRegisteredOpen(bool cancel)
+    [Fact]
+    public async Task EmptyModalClearAllowsLaterRegisteredOpen()
     {
         await using var ui = await Create();
-        var clear = modals.CloseAllAsync(new CancellationToken(cancel));
+        var clear = modals.CloseAllAsync();
         var opening = modals.OpenAsync<Result>();
         AdvanceFrames();
-        if (cancel) Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
-        else clear.GetResult();
+        clear.GetResult();
         Assert.True(opening.IsCompletedSuccessfully);
         Assert.Same(await opening, ui.InputOwner);
         Assert.True(Assert.Single(modals.Children).IsInteractive);
@@ -413,25 +410,31 @@ public sealed class RegisteredBulkCloseTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task CanceledClearDoesNotCancelEitherLaterOpen(bool noticeFirst)
+    public async Task ClearCutsOffEarlierOpensAndKeepsBothLaterWindows(bool noticeFirst)
     {
         await using var ui = await Create();
         var menu = Commit(panels.OpenAsync<Screen>());
-        var clear = panels.CloseAllAsync(new CancellationToken(true));
+        var earlierTyped = panels.OpenAsync(new Window<Typed>("Inventory"));
+        var earlierRegistered = panels.OpenAsync<Screen>();
+        var clear = panels.CloseAllAsync();
         var (result, notice) = OpenResultAndNotice(noticeFirst);
+        Assert.False(earlierTyped.IsCompleted || earlierRegistered.IsCompleted || clear.IsCompleted);
+        Assert.True(menu.IsInteractive);
+        Assert.Same(menu, Assert.Single(panels.Children));
         AdvanceFrames();
-        Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
+        Assert.ThrowsAny<OperationCanceledException>(() => earlierTyped.GetResult());
+        Assert.True(earlierRegistered.IsCanceled);
+        clear.GetResult();
+        Assert.Equal(1, menu.ExitNotifications);
         Assert.True(result.IsCompletedSuccessfully && notice.IsCompletedSuccessfully);
-        Assert.Equal(3, panels.Children.Count);
-        Assert.Equal(0, menu.ExitNotifications);
+        Assert.Equal(new[] { "Notice", "Result" }, panels.Children.Select(child => child.Name).Order());
         Assert.All(panels.Children, view => Assert.True(view.IsInteractive));
     }
 
     [Theory]
-    [InlineData(Outcome.Success)]
-    [InlineData(Outcome.Failure)]
-    [InlineData(Outcome.Canceled)]
-    public async Task MixedClearCommitsOrRestoresBothKindsOfWindowTogether(Outcome outcome)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MixedClearCommitsOrRestoresBothKindsOfWindowTogether(bool failExit)
     {
         await using var ui = await Create();
         var registered = Commit(panels.OpenAsync<Screen>());
@@ -440,26 +443,20 @@ public sealed class RegisteredBulkCloseTests
         var typed = first.GetResult().View;
         var exit = new TaskCompletionSource<bool>();
         registered.ExitPreparation = exit.Task;
-        using var stop = new CancellationTokenSource();
-        var clear = panels.CloseAllAsync(stop.Token);
+        var clear = panels.CloseAllAsync();
         var later = panels.OpenAsync<Result>();
         host.Tick();
         var waiting = !clear.IsCompleted && typed.IsVisible && registered.IsVisible &&
             typed.Closed == 0 && registered.ExitNotifications == 0;
         var failure = new IOException("Exit failed");
-        if (outcome == Outcome.Canceled)
-        {
-            stop.Cancel();
-            host.Tick();
-        }
-        if (outcome == Outcome.Failure) exit.SetException(failure);
+        if (failExit) exit.SetException(failure);
         else exit.SetResult(true);
         AdvanceFrames();
 
         Assert.True(waiting);
         Assert.True(later.IsCompletedSuccessfully);
         Assert.True((await later).IsInteractive);
-        if (outcome == Outcome.Success)
+        if (!failExit)
         {
             clear.GetResult();
             Assert.Equal(1, registered.ExitNotifications);
@@ -468,8 +465,7 @@ public sealed class RegisteredBulkCloseTests
         }
         else
         {
-            if (outcome == Outcome.Canceled) Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
-            else Assert.Same(failure, Assert.Throws<IOException>(clear.GetResult));
+            Assert.Same(failure, Assert.Throws<IOException>(clear.GetResult));
             Assert.True(registered.IsInteractive && typed.IsInteractive);
             Assert.Equal(0, registered.ExitNotifications + typed.Closed);
             Assert.Equal(3, panels.Children.Count);
@@ -505,6 +501,31 @@ public sealed class RegisteredBulkCloseTests
         Assert.True((await later).IsInteractive);
         Assert.Equal(2, panels.Children.Count);
         Assert.DoesNotContain(host.Errors, error => error is NullReferenceException);
+    }
+
+    [Fact]
+    public async Task MixedClearReleasesEveryTargetAndReportsBothCleanupFailures()
+    {
+        await using var ui = await Create();
+        var hidden = Commit(panels.OpenAsync<Screen>());
+        var hide = hidden.HideAsync();
+        host.Tick();
+        hide.GetResult();
+        var active = Commit(panels.OpenAsync<Screen>());
+        var opening = panels.OpenAsync(new Window<Typed>("Inventory"));
+        host.Tick();
+        var typed = opening.GetResult().View;
+        var registeredFailure = active.DisposeFailure = new IOException("Menu cleanup failed");
+        var typedFailure = ((MemoryElement)typed.Element!).DisposeFailure = new IOException("Inventory cleanup failed");
+        var clear = panels.CloseAllAsync();
+        AdvanceFrames();
+        var error = Assert.Throws<IOException>(clear.GetResult);
+        Assert.Contains(error, new[] { registeredFailure, typedFailure });
+        Assert.Same(error == registeredFailure ? typedFailure : registeredFailure,
+            Assert.Single(UIFailure.GetSecondaryExceptions(error)));
+        Assert.Empty(panels.Children);
+        Assert.Equal(1, typed.Closed);
+        Assert.All(resources.Loaded, display => Assert.Equal(1, display.Disposals));
     }
 
     [Theory]

@@ -7,10 +7,10 @@ internal sealed partial class UIKernel
         internal readonly JointClose Joint = joint;
     }
 
-    internal UIOperation CloseAll(ContainerNode owner, CancellationToken token, JointClose? joint = null)
+    internal UIOperation CloseAll(ContainerNode owner, JointClose? joint = null)
     {
         var result = joint == null ? new UIOperation() : new MixedClear(joint);
-        Enqueue(new WindowRequest(owner, WindowAction.CloseAll), result, token);
+        Enqueue(new WindowRequest(owner, WindowAction.CloseAll), result, joint?.Token ?? default);
         return result;
     }
 

@@ -744,7 +744,7 @@ public class CardView : UINode<CardArgs> { /* 业务实现 */ }
 // 公开签名；泛型方法约束 where T : UINode。
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default);
 bool TryGet<T>(out T? node);
-UIOperation CloseAllAsync(CancellationToken cancellationToken = default);
+UIOperation CloseAllAsync();
 
 // IUINode 扩展方法
 static UIOperation HideAsync(this IUINode node, bool playAnimation = true, CancellationToken cancellationToken = default);
@@ -4458,9 +4458,11 @@ var reveal = Transitions.Async(
 
 **View 内默认操作当前打开。** `this.CloseAsync()`、`this.HideAsync()` 和 `this.ShowAsync()` 在调用时确定目标，排队期间不会改指向复用后的窗口。显隐仅适用于独立显示的 Panel 窗口。`this.DestroyAsync()` 仍按节点归属释放独立节点，执行前校验打开身份，内嵌节点只能随所属实例一起释放。需要跨等待保留原目标时，在等待前保存 `var opening = Self`。
 
-**清空范围。** `CloseAllAsync()` 保留目标 Panel、Stack 或 Modal。内核按受理顺序取消该容器中排在清空之前、尚未提交的打开请求，并一次提交所有已打开窗口的关闭，包括隐藏窗口。Panel 混用强类型和注册式窗口时，两类窗口一起提交或回滚。清空请求等待自身目标的必要清理。
+**清空请求。** Panel、Stack 和 Modal 仅提供无参数的 `UIOperation CloseAllAsync()`。调用时只入队，调用方不能撤回。UI 线程上的内核负责执行，容器销毁或上下文关闭仍按生命周期规则终止未完成的工作，失败时向等待方传递原始异常。
 
-**比赛结束。** HUD 在独立层。菜单所在的 Panel 可在同一帧依次提交清空、打开结算页和打开通知三个请求。
+**清空范围。** 保留目标容器。内核按受理顺序取消该容器中排在清空之前、尚未提交的打开请求，并一次提交所有已打开窗口的关闭，包括隐藏窗口。Panel 混用强类型和注册式窗口时，两类窗口一起提交或回滚。清空请求等待自身目标的必要清理。
+
+**比赛结束。** HUD 在独立层。玩家点击背包时，HUD 的 `BindClick` 提交并观察 `panels.OpenAsync(Views.Inventory)`。同帧收到比赛结束事件后，游戏继续提交以下三个请求。
 
 ```csharp
 var clear = panels.CloseAllAsync();
@@ -4469,7 +4471,7 @@ var notify = panels.OpenAsync<NotificationView>();
 await Task.WhenAll(clear.AsTask(), showResult.AsTask(), notify);
 ```
 
-后受理的打开请求各自执行。内核不会因请求相邻而配对、关联取消令牌、互等清理或共享结果。仍按既有规则调度冲突操作、提交就绪批次和恢复输入。清空无需等结算页加载。清空成功后，只保留打开成功的窗口。结算页失败或取消时通知仍可打开，两者都失败则 Panel 为空。取消清空也不会连带取消后续打开。`Task.WhenAll` 仅供调用方等待三个结果。
+清空会取消此前尚未提交的背包请求。后受理的结算页和通知各自执行，可分别取消。内核不会因请求相邻而配对、关联取消令牌、互等清理或共享结果。仍按既有规则调度冲突操作、提交就绪批次和恢复输入。清空无需等结算页加载。清空成功后，只保留打开成功的窗口。结算页失败或取消时通知仍可打开，两者都失败则 Panel 为空。`Task.WhenAll` 仅供调用方等待三个结果。
 
 **匹配成功。** 游戏先在独立的常驻 Modal 打开加载页，等待 `screens.CloseAllAsync()` 清理房间、背包和详情。切换场景按游戏需求执行。战斗初始化和战斗 UI 就绪后才关闭加载页。业务负责失败时提供重试或返回。
 

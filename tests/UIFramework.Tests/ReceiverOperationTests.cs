@@ -51,7 +51,13 @@ public sealed class ReceiverOperationTests
     public void ContainersExposeOnlyNavigationAndBulkTargets()
     {
         foreach (var type in new[] { typeof(PanelContainerNode), typeof(StackContainerNode), typeof(ModalContainerNode) })
-            Assert.DoesNotContain(type.GetMethods(), method => method.Name is "CloseAsync" or "ShowAsync" or "HideAsync");
+        {
+            var methods = type.GetMethods();
+            Assert.DoesNotContain(methods, method => method.Name is "CloseAsync" or "ShowAsync" or "HideAsync" or "CloseAll");
+            var clear = Assert.Single(methods, method => method.Name == "CloseAllAsync");
+            Assert.Empty(clear.GetParameters());
+            Assert.Equal(typeof(UIOperation), clear.ReturnType);
+        }
         Assert.True(typeof(IAsyncDisposable).IsAssignableFrom(typeof(IUINode)));
     }
 

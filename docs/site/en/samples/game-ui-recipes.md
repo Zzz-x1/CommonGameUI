@@ -64,15 +64,22 @@ Retain selected for restoration. Disable Fold/Close controls outside the mount d
 
 ## Close match menus and open results
 
-Keep the HUD on a separate layer below the `overlays` Modal. Submit both requests in the same frame and use `Task.WhenAll` to observe both outcomes.
+Keep the HUD on a separate layer. In its `OnCreate()`, bind the inventory button to a Panel. The binding observes the open request, including cancellation.
 
 ```csharp
-var clear = overlays.CloseAllAsync();
-var showResult = overlays.OpenAsync(Views.Result, result);
-await Task.WhenAll(clear.AsTask(), showResult.AsTask());
+BindClick("Inventory", () => panels.OpenAsync(Views.Inventory));
 ```
 
-The clear can finish while the result is still loading. If the result fails or is canceled, menus that already closed stay closed. Canceling the clear does not cancel the open request. The HUD can regain input between the two operations. If the match has ended, disable gameplay actions in the game’s match-end handler.
+Suppose the player clicks Inventory just before the match ends. In the same frame, the match-end handler queues a clear, opens the result and shows a registered notification.
+
+```csharp
+var clear = panels.CloseAllAsync();
+var showResult = panels.OpenAsync(Views.Result, result);
+var notify = panels.OpenAsync<NotificationView>();
+await Task.WhenAll(clear.AsTask(), showResult.AsTask(), notify);
+```
+
+The kernel cancels the pending inventory open. The caller cannot cancel the clear. It can finish while the result is loading. The result and notification can each succeed, fail or be canceled independently. If both opens fail after a successful clear, the Panel stays empty. `Task.WhenAll` lets the game observe all three outcomes.
 
 ## Start a match while inventory is open
 

@@ -210,6 +210,41 @@ public sealed class RegisteredSchedulingTests
         Assert.All(resources.Loaded, display => Assert.False(display.Interactive));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClearStopsEarlierPushPlaybackBeforeTheNextPush(bool typed)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var stack = new StackContainerNode();
+        await stack.AttachAsync(ui.Root, "Pages", new MemoryElement());
+        var animation = new Animation();
+        ui.Register(() => new Page { Transition = animation }, "Inventory");
+        ui.Register(() => new CounterView(), "Result");
+        Task earlier = typed
+            ? stack.PushAsync(new Window<TypedPage>("Inventory"), transition: animation).AsTask()
+            : stack.PushAsync<Page>();
+        host.Tick();
+        Assert.Equal(1, animation.Starts);
+        var clear = stack.CloseAllAsync();
+        Task later = typed
+            ? stack.PushAsync(new Window<TypedPage>("Result")).AsTask()
+            : stack.PushAsync<CounterView>();
+        Assert.False(animation.Playback.IsCancellationRequested);
+        host.Tick();
+        var stopping = animation.Playback.IsCancellationRequested && !clear.IsCompleted && !later.IsCompleted;
+        animation.End.SetResult(true);
+        for (int i = 0; i < 4; i++)
+            host.Tick();
+        Assert.True(stopping);
+        Assert.True(earlier.IsCanceled);
+        Assert.Equal(1, animation.Restores);
+        clear.GetResult();
+        Assert.True(later.IsCompletedSuccessfully);
+        Assert.True(Assert.Single(stack.History).IsInteractive);
+        Assert.Equal(1, resources.Loaded[0].Disposals);
+    }
+
     [Fact]
     public async Task NoSideEffectsUntilFrameAndShutdownNeedsNoFurtherTick()
     {

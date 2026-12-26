@@ -260,7 +260,7 @@ public sealed class CloseAllTests
     }
 
     [Fact]
-    public async Task CancelingClearLeavesBothPanelsIntactAndAllowsLaterOpen()
+    public async Task CancelingALaterOpenCannotStopAnExitInProgress()
     {
         await using var ui = await Create();
         var first = Commit(panels.OpenAsync(menu)).View;
@@ -268,19 +268,50 @@ public sealed class CloseAllTests
         var playback = new TaskCompletionSource<bool>();
         second.Transition = Transitions.Async(context => playback.Task.WaitAsync(context.CancellationToken));
         using var stop = new CancellationTokenSource();
-        var clear = panels.CloseAllAsync(stop.Token);
-        var result = panels.OpenAsync(menu);
+        var clear = panels.CloseAllAsync();
+        var result = panels.OpenAsync(menu, stop.Token);
+        Assert.True(first.IsInteractive && second.IsInteractive);
         host.Tick();
         Assert.False(first.IsInteractive || second.IsInteractive || clear.IsCompleted);
         stop.Cancel();
         host.Tick();
-        playback.TrySetResult(true);
+        var stillClosing = !clear.IsCompleted && first.Closes + second.Closes == 0;
+        playback.SetResult(true);
         host.Tick();
         host.Tick();
-        Assert.ThrowsAny<OperationCanceledException>(clear.GetResult);
-        Assert.True(first.IsInteractive && second.IsInteractive && result.GetResult().View.IsInteractive);
-        Assert.Equal(0, first.Closes + second.Closes);
-        Assert.Equal(3, panels.Children.Count);
+        Assert.True(stillClosing);
+        Assert.ThrowsAny<OperationCanceledException>(() => result.GetResult());
+        clear.GetResult();
+        Assert.Equal(1, first.Closes);
+        Assert.Equal(1, second.Closes);
+        Assert.Empty(panels.Children);
+    }
+
+    [Fact]
+    public async Task ShutdownStopsModalClearPlaybackAndReleasesTheWindowOnce()
+    {
+        var ui = await Create();
+        var old = Commit(modals.OpenAsync(menu)).View;
+        var display = (MemoryElement)old.Element!;
+        var playback = new TaskCompletionSource<bool>();
+        CancellationToken animation = default;
+        old.Transition = Transitions.Async(context =>
+        {
+            animation = context.CancellationToken;
+            return playback.Task;
+        });
+        var clear = modals.CloseAllAsync();
+        host.Tick();
+        var shutdown = ui.DisposeAsync();
+        var stopping = animation.IsCancellationRequested && !clear.IsCompleted && !shutdown.IsCompleted;
+        playback.SetResult(true);
+        host.Pump();
+        Assert.True(stopping);
+        Assert.True(shutdown.IsCompleted);
+        await shutdown;
+        Assert.Throws<ObjectDisposedException>(clear.GetResult);
+        Assert.Equal(1, old.Closes);
+        Assert.Equal(1, display.Disposals);
     }
 
     [Fact]

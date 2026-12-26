@@ -76,7 +76,7 @@ static UIOperation DestroyAsync(this IUINode node, CancellationToken cancellatio
 
 独立节点的 `HideAsync()` 和 `ShowAsync()` 在内核调度时更新可见性和输入资格。只有 Panel 窗口支持单独的显隐转场，Stack 和 Modal 窗口由导航操作控制显示。
 
-`CloseAllAsync()` 保留目标 Panel、Stack 或 Modal。它取消该容器中先前尚未提交的打开请求，一次提交所有已打开窗口的关闭，包括隐藏窗口。即使同帧提交，后续打开请求也各自取消、各自返回结果。见[比赛流程示例](../samples/game-ui-recipes.md#比赛结束时关闭菜单并打开结算页)。
+`CloseAllAsync()` 无参数，调用时只入队，调用方无法撤回。目标 Panel、Stack 或 Modal 保持挂载。它取消该容器中先前尚未提交的打开请求，一次提交所有已打开窗口的关闭，包括隐藏窗口。即使同帧提交，后续打开请求也各自取消、各自返回结果。见[比赛流程示例](../samples/game-ui-recipes.md#比赛结束时关闭菜单并打开结算页)。
 
 可直接等待 `UIOperation`。回调要求任务时，`operation.AsTask()` 返回 `Task` 或 `Task<T>` 并保留原操作结果。
 
@@ -185,7 +185,7 @@ IUITransition? DefaultTransition { get; set; }
 独立窗口；隐藏保留，关闭按注册策略销毁或缓存；没有返回历史。场景与代码见 [Panel 指南](../manual/panels.md)。
 
 ```csharp
-UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
@@ -197,7 +197,7 @@ bool TryGet<T>(out T? node) where T : class, IUINode
 单窗口历史；隐藏被覆盖窗口，返回恢复原实例；最后一项可 Pop 至空栈。场景与代码见 [Stack 指南](../manual/stacks.md)。
 
 ```csharp
-UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation PopAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
@@ -242,7 +242,7 @@ Task HideAsync(bool playAnimation = true, CancellationToken cancellationToken = 
 **强类型窗口**
 
 ```csharp
-UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<TResult> ShowDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)

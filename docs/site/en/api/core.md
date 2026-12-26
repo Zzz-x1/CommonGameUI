@@ -76,7 +76,7 @@ static UIOperation DestroyAsync(this IUINode node, CancellationToken cancellatio
 
 For a standalone node, `HideAsync()` and `ShowAsync()` change visibility and input eligibility when the kernel processes the request. Only Panel windows support individual visibility transitions. A Stack or Modal controls visibility through navigation.
 
-`CloseAllAsync()` retains the target Panel, Stack or Modal. It cancels earlier pending opens in that container and closes all its open windows, including hidden ones, in one commit. Later opens have independent results and cancellation, even in the same frame. See [match flow examples](../samples/game-ui-recipes.md#close-match-menus-and-open-results).
+`CloseAllAsync()` takes no arguments and queues a clear that callers cannot cancel. It retains the target Panel, Stack or Modal. It cancels earlier pending opens in that container and closes all its open windows, including hidden ones, in one commit. Later opens have independent results and cancellation, even in the same frame. See [match flow examples](../samples/game-ui-recipes.md#close-match-menus-and-open-results).
 
 Await a `UIOperation` directly. When a callback requires a task, `operation.AsTask()` returns `Task` or `Task<T>` and preserves the operation’s result.
 
@@ -185,7 +185,7 @@ IUITransition? DefaultTransition { get; set; }
 Independent windows; hide retains, while close destroys or caches according to registration. No return history. See the [Panel guide](../manual/panels.md) for scenarios and code.
 
 ```csharp
-UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 Task<T> OpenAsync<T>(object? args = null, bool playAnimation = true, CancellationToken cancellationToken = default) where T : class, IUINode
@@ -197,7 +197,7 @@ bool TryGet<T>(out T? node) where T : class, IUINode
 One current window with history; covered windows are hidden and Back restores their instances. Popping the last item leaves an empty stack. See the [Stack guide](../manual/stacks.md).
 
 ```csharp
-UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> PushAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> PushAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation PopAsync(CancellationToken cancellationToken = default, IUITransition? transition = null)
@@ -242,7 +242,7 @@ Layered modals; lower windows remain visible and only the top receives input. Se
 **Typed windows**
 
 ```csharp
-UIOperation CloseAllAsync(CancellationToken cancellationToken = default)
+UIOperation CloseAllAsync()
 UIOperation<WindowRef<T>> OpenAsync<T>(Window<T> window, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<WindowRef<T>> OpenAsync<T, TArgs>(Window<T, TArgs> window, TArgs args, CancellationToken cancellationToken = default, IUITransition? transition = null)
 UIOperation<TResult> ShowDialogAsync<T, TResult>(Window<T, ValueTuple, TResult> window, CancellationToken cancellationToken = default, IUITransition? transition = null)

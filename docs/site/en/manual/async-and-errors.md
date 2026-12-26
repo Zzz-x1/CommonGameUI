@@ -4,9 +4,11 @@ Await opening, transitions, answers and closure. Registration, queries and confi
 
 ## When requests run
 
-Calling `OpenAsync`, `CloseAsync`, `SwitchAsync` or a return method only queues the request. Even with cached resources the call itself leaves animation, input and the current page untouched. The Unity and Godot adapters advance the kernel on the UI thread. Once per frame the kernel collects requests, starts eligible work in order and protects the affected input. Requests made from callbacks during that update can start on the next frame. Use [button protection](input-and-focus.md) to block repeated actions before then.
+Calling `OpenAsync`, `CloseAsync`, `CloseAllAsync`, `SwitchAsync` or a return method only queues the request. Even with cached resources the call itself leaves animation, input and the current page untouched. The Unity and Godot adapters advance the kernel on the UI thread. Once per frame the kernel collects requests, starts eligible work in order and protects the affected input. Requests made from callbacks during that update can start on the next frame. Use [button protection](input-and-focus.md) to block repeated actions before then.
 
-Each call has its own token and result. If two callers request the same close, the exit plays once. Before the final commit check, either caller can cancel while the other still closes the window. If both cancel, the kernel stops the exit, restores the window and input, and skips `OnClose()`. Cancellation after the check cannot undo the commit. Dropping an awaitable leaves the request active.
+Each call has its own result. Calls to `CloseAsync` can be canceled independently. If two callers request the same close, the exit plays once. Before the final commit check, either caller can cancel while the other still closes the window. If both cancel, the kernel stops the exit, restores the window and input, and skips `OnClose()`. Cancellation after the check cannot undo the commit. Dropping an awaitable leaves the request active.
+
+`CloseAllAsync()` takes no cancellation token. Once queued, the caller cannot withdraw the clear. Container disposal or context shutdown can still interrupt it. Await the operation to observe cleanup and any errors.
 
 ## Usage
 

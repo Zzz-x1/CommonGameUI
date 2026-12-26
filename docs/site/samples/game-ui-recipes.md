@@ -64,15 +64,22 @@ await tabs.SwitchAsync(selected);
 
 ## 比赛结束时关闭菜单并打开结算页
 
-把 HUD 放在 `overlays` 模态容器下方的独立层。同一帧提交两个请求，用 `Task.WhenAll` 等待两项操作的结果。
+把 HUD 放在独立层。在 HUD 的 `OnCreate()` 中绑定背包按钮，通过 Panel 打开背包。按钮绑定会观察打开请求的结果，包括取消。
 
 ```csharp
-var clear = overlays.CloseAllAsync();
-var showResult = overlays.OpenAsync(Views.Result, result);
-await Task.WhenAll(clear.AsTask(), showResult.AsTask());
+BindClick("Inventory", () => panels.OpenAsync(Views.Inventory));
 ```
 
-结算页仍在加载时，清空可以先完成。结算页打开失败或取消，已经关闭的菜单仍保持关闭。取消清空不会连带取消打开请求。两项操作之间 HUD 可能恢复输入。比赛结束后不再允许的操作，应由游戏在处理比赛结束事件时禁用。
+玩家刚点击背包就收到比赛结束事件。游戏在同一帧依次请求清空、打开结算页和显示注册式通知。
+
+```csharp
+var clear = panels.CloseAllAsync();
+var showResult = panels.OpenAsync(Views.Result, result);
+var notify = panels.OpenAsync<NotificationView>();
+await Task.WhenAll(clear.AsTask(), showResult.AsTask(), notify);
+```
+
+内核取消尚未提交的背包请求。调用方无法撤回清空。结算页仍在加载时，清空可以先完成。结算页和通知各自打开，可分别取消。清空成功后，如果两页都打开失败，Panel 保持为空。`Task.WhenAll` 让游戏同时观察这三项操作的结果。
 
 ## 查看背包时匹配成功
 

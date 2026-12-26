@@ -14,7 +14,7 @@ public abstract partial class ContainerNode
             token, false, intent: ContainerOperations.Intent.Open);
     }
 
-    internal UIOperation CloseAllRegistered(CancellationToken token, JointClose? joint = null)
+    internal UIOperation CloseAllRegistered(JointClose? joint = null)
     {
         return Operations.EnqueueOperation("CloseAll", ct => ExecuteOperationAsync("CloseAll", async cancellation =>
         {
@@ -31,7 +31,7 @@ public abstract partial class ContainerNode
                     break;
             }
             return true;
-        }, ct, null, false), token, intent: ContainerOperations.Intent.CloseAll, joint: joint);
+        }, ct, null, false), joint?.Token ?? default, intent: ContainerOperations.Intent.CloseAll, joint: joint);
     }
 }
 
