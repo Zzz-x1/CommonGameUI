@@ -44,7 +44,7 @@ namespace UIFramework.Unity
             if (_bindings.Exists(b => ReferenceEquals(b.Node, node) && !b.Intrinsic)) throw new InvalidOperationException("Node already has a lifetime binding.");
             var binding = new LifetimeBinding(this, node, owner, sceneAnchor); _bindings.Add(binding); return binding;
         }
-        internal void BindIntrinsic(CoreNode node, UINode owner)
+        internal void BindIntrinsic(CoreNode node, Component owner)
         {
             if (_bindings.Exists(b => ReferenceEquals(b.Node, node) && b.Intrinsic)) throw new InvalidOperationException("Node already has native lifetime observation.");
             _bindings.Add(new LifetimeBinding(this, node, owner.gameObject, false, owner));

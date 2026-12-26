@@ -74,7 +74,8 @@ var godotLifetime = gameUI.BindLifetime(sceneRoot);
 - A Node binding cleans up its subtree. A Context/Root binding also releases Context resources.
 - Unity hides both its scene anchor and persistent observer in the Hierarchy. Godot adds no scene nodes.
 - Destruction triggers cleanup; disabling, hiding or removing from the hierarchy does not. Godot QueueFree also triggers it.
-- Native scripts automatically bind to their component lifetime; one additional explicit owner binding is allowed. `binding.Dispose()` disconnects it, preserving the node and the supplied engine object.
+- Native scripts track their own components and typed windows track their root controls automatically. Each window also accepts one explicit owner. For a battle HUD on a persistent Unity Canvas, call `var binding = hud.View.BindLifetime(battleScene);` after opening it. If the scene and HUD disappear together, cleanup still runs once.
+- `binding.Dispose()` disconnects only the explicit binding. The node and owner stay alive, and the framework continues tracking the window root.
 - Cleanup starts on a subsequent engine frame. Do not assume Destroy/Free completes it synchronously.
 - `binding.Completion` waits for cleanup, or completes immediately when explicitly disconnected. For normal closure, still await the container operation or DisposeAsync.
 - Binding does not navigate to the main menu. Automatic cleanup plays no exit transition and cancels active operations. Observe all operation tasks started by your project.

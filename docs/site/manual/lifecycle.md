@@ -74,7 +74,8 @@ var godotLifetime = gameUI.BindLifetime(sceneRoot);
 - Node 绑定清理自身及子树；Context／Root 绑定还释放 Context 资源。
 - Unity 的场景管理对象和持续观察对象均隐藏于 Hierarchy。Godot 不增加场景节点。
 - 销毁触发清理；禁用、隐藏或移出层级不触发。Godot QueueFree 也会触发。
-- 原生业务脚本自动绑定所属组件生命周期；还可显式绑定一个其他对象或场景。`binding.Dispose()` 解除绑定，保留节点和传入的引擎对象。
+- 原生业务脚本自动观察自身组件，强类型窗口自动观察根控件。每个窗口还可显式绑定一个所有者。例如在跨场景的 Unity Canvas 上打开战斗 HUD 后，调用 `var binding = hud.View.BindLifetime(battleScene);`。即使场景与 HUD 同时销毁，资源也只释放一次。
+- `binding.Dispose()` 仅解除显式绑定。节点和传入的引擎对象保持原状，框架继续观察窗口根控件。
 - 销毁后在后续引擎帧开始清理，不假定 Destroy／Free 返回时已经完成。
 - `binding.Completion` 等待清理结束；明确解除绑定时立即完成。正常主动关闭仍 await 容器关闭或 DisposeAsync。
 - 绑定不负责切换到主菜单。自动清理不播放退出转场；进行中的操作取消。项目仍须观察自己发起的操作任务。

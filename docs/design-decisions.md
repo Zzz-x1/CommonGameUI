@@ -1776,7 +1776,7 @@ GitHub Actions 的 Documentation 工作流仅在 PR 构建检查和手动 workfl
 
 - Unity：UINode／UIContext.BindLifetime(GameObject) 或 BindLifetime(Scene)。场景绑定创建场景内的生命周期管理 GameObject，HideInHierarchy 隐藏；共享观察与帧泵对象同样隐藏并跨场景存活。管理对象只属于绑定，不改动传入 GameObject 的层级、显隐或所有权。停用和从未激活的对象也能在销毁后完成清理。
 - Godot：UINode／UIContext.BindLifetime(Godot.Node)，场景使用场景根节点。由 SceneTree 帧信号观察，不增加场景节点；禁用、暂停、隐藏或移出树不代表销毁，Free／QueueFree 才触发结束。
-- Node 绑定调用节点的共享 DisposeAsync，清理其子树；Context 或 Root 绑定调用 Context.DisposeAsync，继续归还资源。绑定仅接受已挂载、正在初始化或 Ready 的节点，每个节点同时一个绑定。
+- Node 绑定调用节点的共享 DisposeAsync，清理其子树；Context 或 Root 绑定调用 Context.DisposeAsync，继续归还资源。绑定仅接受已挂载、正在初始化或 Ready 的节点，每个节点同时允许一个显式绑定。Unity 强类型窗口自动观察根 RectTransform，原生业务脚本自动观察自身组件。自动观察独立于显式绑定。销毁窗口根、销毁显式绑定的对象或卸载绑定场景都触发同一次节点清理。解除显式绑定后仍保留自动观察。
 - 返回 UnityLifetimeBinding／GodotLifetimeBinding。Completion 等待实际清理并保持原始失败与取消状态；框架观察同一个 Completion，不遗留无人观察的代理任务。Dispose 仅解除绑定，不关闭节点、不销毁传入对象；Unity 会移除自己创建的场景管理对象。主动节点销毁也会结束绑定。祖先清理过程中解除子绑定不会重复完成任务。
 - 自动结束不播放退场动画；正在进行的框架操作沿用 Lifetime 取消和清理。销毁后的原生表面没有属性可恢复，仅在绑定触发的终结流程中停止写入这些表面；未绑定的外部销毁仍明确报错，已 Dispose 的显示对象仍不能继续操作。不包裹异常，不把业务回调失败降级为成功。
 - 两端帧等待独立于场景对象。GodotUIHost.NextFrameAsync 公开给项目自定义动画；等待后检查取消 token，避免控件释放使信号等待永不完成。Demo 自定义过场已迁移；拥有原生场景的 Demo 节点由引擎释放原生信号与节点绑定 Tween，业务 OnDispose 只清理模型订阅及持有。

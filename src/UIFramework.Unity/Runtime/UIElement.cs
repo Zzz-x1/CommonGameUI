@@ -102,7 +102,7 @@ namespace UIFramework.Unity
         public void BindWindowLifetime(WindowViewBase view)
         {
             VerifyAlive();
-            view.BindLifetime(Rect.gameObject);
+            LifetimeRunner.Get().BindIntrinsic(view, Rect);
         }
 
         public IWindowButton GetButton(string path)
