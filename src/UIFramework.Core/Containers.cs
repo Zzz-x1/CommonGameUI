@@ -320,6 +320,8 @@ public abstract partial class ContainerNode : UINode
         }
         catch (Exception error)
         {
+            if (lifetime.IsCancellationRequested)
+                ContainerOperations.RecordLifetimeCancellation(error);
             await RecoverPresentationAsync(error, outgoing);
             await RecoverPresentationAsync(error, incoming);
             throw;
@@ -635,7 +637,7 @@ public class TabContainerNode : ContainerNode
             await node.AttachNestedAsync(this, name, embeddedElement, cancellationToken);
             _items.Add(name, node);
         }
-        catch (Exception error)
+        catch (Exception error) when (!UIFailure.IsCancellation(error, cancellationToken))
         {
             ReportFailure(error, $"Bind tab {name}");
             throw;
@@ -765,7 +767,11 @@ public partial class ModalContainerNode : ContainerNode
             finally { _dismissPending = false; }
             return true;
         }
-        catch (Exception ex) { Context.Report(ex, "Modal dismiss request"); throw; }
+        catch (Exception ex) when (!UIFailure.IsCancellation(ex, token))
+        {
+            Context.Report(ex, "Modal dismiss request");
+            throw;
+        }
     }
 
     protected override void OnOperationLockChanged(bool locked)

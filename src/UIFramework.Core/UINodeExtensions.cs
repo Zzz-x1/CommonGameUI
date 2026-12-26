@@ -77,6 +77,10 @@ public static class UINodeExtensions
             }
             return session.WaitForCloseAsync(cancellationToken);
         }
-        catch (Exception error) { state.ReportFailure(error, $"Wait for close {node.Name}"); throw; }
+        catch (Exception error) when (!UIFailure.IsCancellation(error, cancellationToken))
+        {
+            state.ReportFailure(error, $"Wait for close {node.Name}");
+            throw;
+        }
     }
 }

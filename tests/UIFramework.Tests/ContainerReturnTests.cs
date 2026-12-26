@@ -268,6 +268,7 @@ public class ContainerReturnTests
                 return;
             }
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => returning);
+            Assert.Empty(host.Errors);
             if (reason == "stack") return;
             Assert.Same(sourceLost ? middle : top, stack.Current);
             Assert.True(stack.Current!.IsInteractive);

@@ -194,6 +194,14 @@ public enum NodeState { Detached, Initializing, Ready, Disposing, Disposed }
 public static class UIFailure
 {
     public const string SecondaryExceptionsKey = "UIFramework.SecondaryExceptions";
+
+    // An exception can carry a token unrelated to this operation.
+    internal static bool IsCancellation(Exception error, CancellationToken token, bool lifetimeEnded = false)
+    {
+        return error is OperationCanceledException && (token.IsCancellationRequested || lifetimeEnded ||
+            error == ContainerOperations.ExecutingRequest?.LifetimeCancellation);
+    }
+
     internal static void AddSecondary(Exception primary, Exception secondary)
     {
         if (ReferenceEquals(primary, secondary)) return;

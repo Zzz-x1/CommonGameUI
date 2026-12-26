@@ -10,6 +10,8 @@ Each call has its own result. Calls to `CloseAsync` can be canceled independentl
 
 `CloseAllAsync()` takes no cancellation token. Once queued, the caller cannot withdraw the clear. Container disposal or context shutdown can still interrupt it. Await the operation to observe cleanup and any errors.
 
+When `CloseAllAsync()` cancels a pending `OpenAsync()`, awaiting the open throws `OperationCanceledException`. The framework skips error logging for normal request cancellation and still reports separate cleanup failures.
+
 ## Usage
 
 Await tasks directly or observe them from the frame entry. Dispose Context before destroying engine mounts.
@@ -73,7 +75,7 @@ await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 - When a registered page exits, the framework cancels active and queued requests in its child containers. It waits for child animations to stop writing and clean up before playing the exit. New child requests during that interval are cancelled. Reopening a cached page preserves the last committed tab.
 - [Transition effects](transitions.md) are optional. If an effect fails or cancels itself, the framework logs the original exception. Other effects and the window operation continue.
 - If window loading, required layout or native state changes fail, the framework attempts to restore the previous state and propagates the original error. Unsafe visibility, input or order restoration blocks further affected operations and requires explicit disposal.
-- Errors in notifications or cleanup after commit preserve the committed state. Use `UIFailure` to inspect secondary cleanup errors. Operation cancellation stays cancellation.
+- Errors in notifications or cleanup after commit preserve the committed state. Use `UIFailure` to inspect secondary cleanup errors.
 - Avoid Wait/Result and unobserved tasks. Frame observers read only completed results.
 - External duplicate Dispose shares its outcome. Lifecycle callbacks cannot dispose their node/ancestors.
 

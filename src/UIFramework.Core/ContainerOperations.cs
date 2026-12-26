@@ -65,6 +65,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         internal IReadOnlyList<PresentationSession>? Removed;
         internal CancellationTokenRegistration Registration;
         internal Exception? Failure;
+        internal OperationCanceledException? LifetimeCancellation;
         internal bool Settled;
         internal abstract Task Completion { get; }
         internal abstract Task InvokeAsync(CancellationToken cancellation);
@@ -80,6 +81,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
             Predecessor = null;
             Caller = null;
             Context = null;
+            LifetimeCancellation = null;
         }
     }
 
@@ -115,6 +117,15 @@ internal sealed class ContainerOperations(ContainerNode owner)
 
     private static readonly AsyncLocal<Request?> Executing = new();
     internal static Request? ExecutingRequest => Executing.Value;
+
+    // The lost participant's lifetime may be shorter than the container's.
+    // Only this cancellation should stay quiet as it reaches the outer request.
+    internal static void RecordLifetimeCancellation(Exception error)
+    {
+        if (error is OperationCanceledException canceled && ExecutingRequest is { } request)
+            request.LifetimeCancellation = canceled;
+    }
+
     private readonly List<Request> _incoming = new();
     private readonly List<Request> _pending = new();
     private readonly List<Request> _members = new();
@@ -286,12 +297,12 @@ internal sealed class ContainerOperations(ContainerNode owner)
         Wake();
     }
 
-    private void Admit(Request request)
+    private bool Admit(Request request)
     {
         // Requests from a child's cancellation callbacks still enter through the
         // next frame, but cannot restart work while the parent is draining it.
         for (UINode? node = owner; node != null; node = node.Parent)
-            if (Departing(node)) throw new OperationCanceledException(request.Token);
+            if (Departing(node)) return false;
         if (request.Token.IsCancellationRequested) _pendingCancellation = true;
         else if (request.Token.CanBeCanceled)
             request.Registration = ((IUIFrameHost)owner.Context.Host).RegisterCancellation(request.Token, Cancel);
@@ -305,6 +316,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
                 throw new InvalidOperationException($"Circular container operation dependency while requesting {request.Operation} on {owner.Name}.");
             caller.Dependencies.Add(request);
         }
+        return true;
     }
 
     private static bool Reaches(Request request, Request target, HashSet<Request> visited)
@@ -326,8 +338,9 @@ internal sealed class ContainerOperations(ContainerNode owner)
                 var request = _pending[i];
                 try
                 {
-                    Admit(request);
-                    if (!request.Token.IsCancellationRequested && request.Kind == Intent.CloseAll)
+                    if (!Admit(request))
+                        Settle(request, new OperationCanceledException(request.Token));
+                    else if (!request.Token.IsCancellationRequested && request.Kind == Intent.CloseAll)
                     {
                         SupersedeOpens(i);
                         i = _pending.IndexOf(request);
@@ -335,7 +348,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
                 }
                 catch (Exception error)
                 {
-                    Reject(request, error);
+                    owner.ReportFailure(error, request.Operation);
+                    Settle(request, error);
+                }
+                if (request.Settled)
+                {
                     _pending.RemoveAt(i);
                     CancelReturns(i--);
                 }
@@ -493,7 +510,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
         catch (Exception error)
         {
             _error = error;
-            owner.ReportFailure(error, request.Operation);
+            if (!UIFailure.IsCancellation(error, token, _stopping || request.Target?.Destroyed == true))
+                owner.ReportFailure(error, request.Operation);
         }
         _finished = true;
         if (_stopping) Finish();
@@ -589,12 +607,6 @@ internal sealed class ContainerOperations(ContainerNode owner)
             if (_finished) Finish();
         }
         finally { _advancing = false; }
-    }
-
-    private void Reject(Request request, Exception error)
-    {
-        owner.ReportFailure(error, request.Operation);
-        Settle(request, error);
     }
 
     private void Settle(Request request, Exception? error)

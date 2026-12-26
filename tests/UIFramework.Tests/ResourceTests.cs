@@ -176,6 +176,7 @@ public class ResourceTests
         await host.ResourceCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await ui.DisposeAsync();
         Assert.Empty(host.Loaded); Assert.Equal(1, Assert.Single(host.Resources).Disposals);
+        Assert.Empty(host.Errors);
     }
 
     [Fact] public async Task ContextDisposesOutstandingPreloadsAndCancelsPendingLoad()
@@ -186,6 +187,7 @@ public class ResourceTests
         await ui.DisposeAsync(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.Equal(1, Assert.Single(host.Resources).Disposals); lease.Dispose(); await ui.DisposeAsync();
         Assert.Equal(1, host.Resources[0].Disposals);
+        Assert.Empty(host.Errors);
     }
 
     [Fact] public async Task LoadFailureIsOriginalSharedAndNotCachedForNextRequest()

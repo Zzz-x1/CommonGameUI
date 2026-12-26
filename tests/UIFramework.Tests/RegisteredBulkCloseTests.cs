@@ -271,6 +271,7 @@ public sealed class RegisteredBulkCloseTests
         clear.GetResult();
         host.Tick();
         Assert.Same(failure, push.Exception!.InnerException);
+        Assert.Same(failure, Assert.Single(host.Errors));
         Assert.Equal(1, page.Exited);
         Assert.Empty(stack.History);
     }
@@ -296,6 +297,7 @@ public sealed class RegisteredBulkCloseTests
         clear.GetResult();
         Assert.Equal(1, screen.Exited);
         Assert.Empty(panels.Children);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]
@@ -342,6 +344,7 @@ public sealed class RegisteredBulkCloseTests
         if (typedResult) Assert.Same(typed!.GetResult().View, replacement);
         else Assert.Same(await registered!, replacement);
         Assert.True(replacement.IsInteractive);
+        Assert.Empty(host.Errors);
     }
 
     private (Task Result, Task Notice) OpenResultAndNotice(bool noticeFirst, CancellationToken token = default)
@@ -429,6 +432,7 @@ public sealed class RegisteredBulkCloseTests
         Assert.True(result.IsCompletedSuccessfully && notice.IsCompletedSuccessfully);
         Assert.Equal(new[] { "Notice", "Result" }, panels.Children.Select(child => child.Name).Order());
         Assert.All(panels.Children, view => Assert.True(view.IsInteractive));
+        Assert.Empty(host.Errors);
     }
 
     [Theory]

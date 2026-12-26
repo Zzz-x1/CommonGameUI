@@ -49,7 +49,8 @@ internal sealed class UIResources
         }
         catch (Exception ex)
         {
-            _context.Report(ex, $"Acquire {path}");
+            if (!UIFailure.IsCancellation(ex, token, _lifetime.IsCancellationRequested))
+                _context.Report(ex, $"Acquire {path}");
             await _context.CleanupAsync(ex, () => { Release(entry); return Task.CompletedTask; });
             throw;
         }

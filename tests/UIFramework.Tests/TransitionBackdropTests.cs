@@ -113,6 +113,7 @@ public class TransitionBackdropTests
         Assert.Equal((true, false, false, 0, "Equipment"),
             (before.IsCancellationRequested, before.IsCompleted, before.IsCached, before.cleanups, tabs.CurrentName));
         Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.Empty(Assert.IsType<TestHost>(ui.Log).Errors);
         Assert.Equal(1, cleanups);
         // Entered counts OnEnteringAsync, which precedes animation.
         Assert.Equal(1, next.Entered);

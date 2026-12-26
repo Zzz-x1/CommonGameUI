@@ -268,7 +268,10 @@ public class UINode : IUINode
         }
         catch (Exception ex)
         {
-            ReportFailure(ex, $"Attach {GetType().Name}/{name} ({Id})");
+            if (_lifetime.IsCancellationRequested)
+                ContainerOperations.RecordLifetimeCancellation(ex);
+            if (!UIFailure.IsCancellation(ex, cancellationToken, _lifetime.IsCancellationRequested))
+                ReportFailure(ex, $"Attach {GetType().Name}/{name} ({Id})");
             // Only clean an attachment established by this call, never an existing node on an invalid reattach.
             if (Parent == parent && State != NodeState.Disposed) await Context.CleanupAsync(ex, () => DisposeOwnedAsync().AsTask());
             throw;
@@ -425,7 +428,11 @@ public class UINode : IUINode
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Lifetime);
             await action(linked.Token);
         }
-        catch (Exception ex) { ReportFailure(ex, $"{operation} {GetType().Name}/{Name} ({Id})"); throw; }
+        catch (Exception ex) when (!UIFailure.IsCancellation(ex, cancellationToken, _lifetime.IsCancellationRequested))
+        {
+            ReportFailure(ex, $"{operation} {GetType().Name}/{Name} ({Id})");
+            throw;
+        }
         finally
         {
             if (acquired) { frame!.Active = false; Executing.Value = previousFrame; Interlocked.Exchange(ref _busy, 0); _idle!.TrySetResult(true); }

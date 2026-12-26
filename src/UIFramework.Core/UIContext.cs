@@ -561,7 +561,11 @@ public sealed class UIContext : IAsyncDisposable
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Root.Lifetime);
             return await _resources.AcquireAsync(registration.Resource, linked.Token);
         }
-        catch (Exception ex) { Report(ex, $"Preload {nodeType.FullName}"); throw; }
+        catch (Exception ex) when (!UIFailure.IsCancellation(ex, cancellationToken, Root.State != NodeState.Ready))
+        {
+            Report(ex, $"Preload {nodeType.FullName}");
+            throw;
+        }
     }
 
     internal async Task<UINode> CreateAsync<T>(UINode parent, object? args, CancellationToken token) where T : class, IUINode
@@ -608,7 +612,8 @@ public sealed class UIContext : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            Report(ex, $"Create {typeof(T).FullName}");
+            if (!UIFailure.IsCancellation(ex, token))
+                Report(ex, $"Create {typeof(T).FullName}");
             await CleanupAsync(ex, async () =>
             {
                 if (node != null && node.State != NodeState.Detached) await node.DisposeAsync();

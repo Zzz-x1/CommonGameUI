@@ -2044,7 +2044,7 @@ Unity 每行 ViewBindingData 仅保存 Source 字符串，不保存 IsGlobal 或
 
 ## 31. 错误与异常日志分离（2026-10-09，已确认）
 
-IUILog 提供同步 Error(string message) 与 Exception(Exception exception, string context)。Error 记录普通错误文本；框架捕获的原始异常统一调用 Exception，保持上下文、去重、附加清理失败及原始异常传播。Unity Error 使用 Debug.LogError，Exception 先记录操作上下文，再使用 Debug.LogException(exception)，不把异常转成普通错误字符串或包装新异常。Godot 与控制台同步实现两种入口，项目日志实现、测试与中英文接口说明同步迁移，不保留旧 Error(Exception, context) 重载。
+IUILog 提供同步 Error(string message) 与 Exception(Exception exception, string context)。Error 记录普通错误文本；框架报告失败时调用 Exception 传递原始异常，保持上下文、去重、附加清理失败及原始异常传播。Unity Error 使用 Debug.LogError，Exception 先记录操作上下文，再使用 Debug.LogException(exception)，不把异常转成普通错误字符串或包装新异常。Godot 与控制台同步实现两种入口，项目日志实现、测试与中英文接口说明同步迁移，不保留旧 Error(Exception, context) 重载。
 
 交付检查：Core／MVVM 生成成功，Unity 实际引用 DLL 已同步且 Core SHA256 与 Release 一致；Godot Demo 重新生成成功，0 警告、0 错误；Unity 批处理编译无 C# 错误。只进行接口迁移、调用点与差异检查及必要程序集交付，不执行全量测试。
 
@@ -4463,6 +4463,8 @@ var reveal = Transitions.Async(
 **清空请求。** Panel、Stack 和 Modal 仅提供无参数的 `UIOperation CloseAllAsync()`。调用时只入队，调用方不能撤回。UI 线程上的内核负责执行，容器销毁或上下文关闭仍按生命周期规则终止未完成的工作，失败时向等待方传递原始异常。
 
 **清空范围。** 保留目标容器。内核按受理顺序取消该容器中排在清空之前、尚未提交的打开请求，并一次提交所有已打开窗口的关闭，包括隐藏窗口。Panel 混用强类型和注册式窗口时，两类窗口一起提交或回滚。清空请求等待自身目标的必要清理。
+
+**取消与日志。** 请求正常响应取消时，等待方通过 `await` 收到 `OperationCanceledException`，框架不为此次取消记录错误。若清理另有失败，仍单独报告。
 
 **比赛结束。** HUD 在独立层。玩家点击背包时，HUD 的 `BindClick` 提交并观察 `panels.OpenAsync(Views.Inventory)`。同帧收到比赛结束事件后，游戏继续提交以下三个请求。
 

@@ -102,6 +102,8 @@ public class WaitForCloseTests
         using var cancel = new CancellationTokenSource(); var waiting = window.WaitForCloseAsync(cancel.Token);
         var other = window.WaitForCloseAsync(); cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => window.WaitForCloseAsync(cancel.Token));
+        Assert.Empty(Assert.IsType<TestHost>(ui.Log).Errors);
         Assert.True(window.IsInteractive); Assert.False(other.IsCompleted);
         await window.CloseAsync(); await other;
     });

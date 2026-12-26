@@ -70,7 +70,7 @@ public sealed class RegisteredSchedulingTests
     {
         protected override Task OnInitializeAsync(CancellationToken token)
         {
-            return initialized;
+            return initialized.WaitAsync(token);
         }
     }
 
@@ -243,6 +243,82 @@ public sealed class RegisteredSchedulingTests
         Assert.True(later.IsCompletedSuccessfully);
         Assert.True(Assert.Single(stack.History).IsInteractive);
         Assert.Equal(1, resources.Loaded[0].Disposals);
+        Assert.Empty(host.Errors);
+    }
+
+    [Theory]
+    [InlineData("caller")]
+    [InlineData("callerWithCleanupFailure")]
+    [InlineData("viewDisposed")]
+    public async Task CancelingAnOpenReportsOnlyActualCleanupFailures(string reason)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels", new MemoryElement());
+        var animation = new Animation();
+        var page = new Page { Transition = animation };
+        ui.Register(() => page, "Inventory");
+        using var stop = new CancellationTokenSource();
+        var opening = panels.OpenAsync<Page>(cancellationToken: stop.Token);
+        host.Tick();
+        var display = Assert.Single(resources.Loaded);
+        if (reason == "callerWithCleanupFailure") display.DisposeFailure = new IOException("Inventory cleanup failed");
+        ValueTask disposal = default;
+        if (reason == "viewDisposed") disposal = page.DisposeAsync();
+        else stop.Cancel();
+        host.Tick();
+        animation.End.SetResult(true);
+        for (int frame = 0; frame < 4; frame++)
+            host.Tick();
+        Assert.True(disposal.IsCompleted);
+        await disposal;
+        Assert.True(animation.Playback.IsCancellationRequested);
+        Assert.True(opening.IsCanceled);
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening);
+        Assert.Equal(1, display.Disposals);
+        Assert.Empty(panels.Children);
+        if (display.DisposeFailure != null)
+        {
+            Assert.Same(display.DisposeFailure, Assert.Single(UIFailure.GetSecondaryExceptions(canceled)));
+            Assert.Same(display.DisposeFailure, Assert.Single(host.Errors));
+        }
+        else Assert.Empty(host.Errors);
+    }
+
+    [Fact]
+    public async Task DisposingAViewDuringInitializationCancelsTheOpenWithoutLogging()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels", new MemoryElement());
+        var view = new PendingTab(new TaskCompletionSource<bool>().Task);
+        ui.Register(() => view, "Inventory");
+        var opening = panels.OpenAsync<PendingTab>();
+        host.Tick();
+        Assert.Equal(NodeState.Initializing, view.State);
+        var disposal = view.DisposeAsync();
+        for (int frame = 0; frame < 4; frame++)
+            host.Tick();
+        Assert.True(disposal.IsCompleted);
+        await disposal;
+        Assert.True(opening.IsCanceled);
+        Assert.Equal(1, Assert.Single(resources.Loaded).Disposals);
+        Assert.Empty(panels.Children);
+        Assert.Empty(host.Errors);
+    }
+
+    [Fact]
+    public async Task UnrelatedCancellationThrownByAViewIsReported()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var panels = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Panels");
+        var failure = new OperationCanceledException(new CancellationToken(true));
+        ui.Register(() => new CounterView { EnterFailure = failure }, "Inventory");
+        var opening = panels.OpenAsync<CounterView>();
+        host.Tick();
+        Assert.Same(failure, await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening));
+        Assert.Same(failure, Assert.Single(host.Errors));
     }
 
     [Fact]
@@ -272,6 +348,7 @@ public sealed class RegisteredSchedulingTests
         await ui.DisposeAsync();
         Assert.True(pending.IsCanceled);
         Assert.Empty(resources.Loaded);
+        Assert.Empty(host.Errors);
     }
 
     [Fact]
