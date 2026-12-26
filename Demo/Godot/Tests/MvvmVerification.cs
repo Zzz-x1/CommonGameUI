@@ -85,6 +85,8 @@ public partial class MvvmVerification : global::Godot.Node
             restoredConfig.Bindings[2].UpdateTiming == BindingUpdateTiming.Immediate, "Binding timing survives scene save and reopen");
         restored.Free(); DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(path));
         view.QueueFree(); template.Dispose(); await VerifyListViewAsync();
+        await VerifyThemedListAsync(horizontal: false);
+        await VerifyThemedListAsync(horizontal: true);
     }
     private void VerifyRangeTargets(HSlider slider)
     {
@@ -139,6 +141,73 @@ public partial class MvvmVerification : global::Godot.Node
             Check(paints.SequenceEqual(new[] { 55, 45, 46 }), "A write from the callback refreshes on the following frame");
         }
         finally { tree.Paused = false; }
+    }
+
+    private async Task VerifyThemedListAsync(bool horizontal)
+    {
+        using var template = new PackedScene();
+        var cell = new Control();
+        Check(template.Pack(cell) == Error.Ok, "Pack the list cell");
+        cell.Free();
+
+        var list = new ListView
+        {
+            RowTemplate = template, Horizontal = horizontal, Buffer = 0,
+            CellSize = new Vector2(16, 16), Size = new Vector2(128, 128)
+        };
+        StyleBoxFlat Margins(float start, float end)
+        {
+            return horizontal
+                ? new StyleBoxFlat { ContentMarginLeft = start, ContentMarginRight = end }
+                : new StyleBoxFlat { ContentMarginTop = start, ContentMarginBottom = end };
+        }
+
+        list.AddThemeStyleboxOverride("panel", Margins(20, 20));
+        AddChild(list);
+        await using var ui = EngineUI.UI.Create(this);
+        var owner = new UINode();
+        await owner.AttachAsync(ui.Root, "Inventory", new EngineUI.UIElement(list, owned: true), initiallyVisible: true);
+        var inventory = new ClientInventoryVm();
+        for (int id = 0; id < 15; id++)
+            inventory.Equipment.Add(new ClientInventoryItemVm { Id = id });
+        using var binding = owner.GetBinder().Items(list, inventory.AsSource().Equipment,
+            key: static item => item.Id, setup: static (_, _) =>
+            {
+            });
+        await NextUIFrameAsync();
+
+        Check(await list.ScrollToAsync(14), "Locate the final inventory item");
+        await NextUIFrameAsync();
+        int axis = horizontal ? 0 : 1;
+        Check(list.TryGetItemView(14, out var last) &&
+            last.GetRoot().GetGlobalRect().End[axis] == list.GetGlobalRect().End[axis] - 20,
+            "The last cell must fit inside the panel after a successful seek");
+
+        var bar = horizontal ? (ScrollBar)list.GetHScrollBar() : list.GetVScrollBar();
+        bar.Value = 0;
+        await NextUIFrameAsync();
+        bar.Value = bar.MaxValue - bar.Page;
+        await NextUIFrameAsync();
+        Check(bar.Value == 152, "Manual scrolling stays at the native bottom");
+
+        list.AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
+        await NextUIFrameAsync();
+        Check(list.ViewportSize == 128 && bar.Value == 112, "Changing the theme updates the visible area");
+        list.Size = new Vector2(144, 144);
+        await NextUIFrameAsync();
+        Check(list.ViewportSize == 144 && bar.Value == 96, "Growing the viewport updates the scroll limit");
+        list.ScrollToTop();
+        list.AddThemeStyleboxOverride("panel", Margins(17, 5));
+        list.AddThemeStyleboxOverride("focus", Margins(3, 22));
+        list.DrawFocusBorder = true;
+        await NextUIFrameAsync();
+        Check(list.ViewportSize == 105 && !list.TryGetItemView(7, out _), "Use the larger margin on each edge");
+        list.DrawFocusBorder = false;
+        await NextUIFrameAsync();
+        Check(list.TryGetItemView(7, out _), "Turning off the border reveals another cell without scrolling");
+        list.DrawFocusBorder = true;
+        await NextUIFrameAsync();
+        Check(!list.TryGetItemView(7, out _), "Turning the border back on recycles the covered cell");
     }
 
     private async Task VerifyListViewAsync()

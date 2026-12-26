@@ -4145,6 +4145,8 @@ public bool CanBuy => Player.Gold >= Total;
 
 **阶段 8 实现。** Unity uGUI 提供 `UIFramework.Mvvm.Unity.ListView`，Godot 提供 `UIFramework.Mvvm.Godot.ListView`。在检查器里指定行预制体或 PackedScene、滚动方向、固定格子尺寸、行列数、间距、内边距及缓冲量。单列、单行和等尺寸网格共用一套接口。小集合自然显示全部内容，大集合只准备视口和缓冲区，无需选择列表类型或配置切换阈值。
 
+**Godot 视口。** 列表按滚动轴的可用尺寸计算行范围、定位和滚动上限。主题的 panel 占用边距。启用 DrawFocusBorder 时，每侧取 panel 与 focus 较大的边距。主题边距按需缓存。主题、焦点边框或控件大小改变时，复用现有刷新流程重新核对可见行，即使滚动偏移保持不变。项目设置的 Padding 仍属于内容布局。
+
 下面以 Unity 物品卡为例。`Items` 是业务持有的 `ObservableCollection<ItemVm>`。`key` 返回集合内唯一且稳定的实例 ID。业务负责筛选、排序以及选择命令的实现。
 
 ```csharp
