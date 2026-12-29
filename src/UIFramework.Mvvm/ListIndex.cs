@@ -14,6 +14,8 @@ internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
         }
     }
 
+    // Keep the boxing null check off the hot path for non-nullable value keys on Mono.
+    private static readonly bool KeyCanBeNull = default(TKey) is null;
     private readonly Func<T, TKey> _key;
     private Snapshot _current = new();
     private Snapshot _next = new();
@@ -65,7 +67,8 @@ internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
             {
                 var item = items[i] ?? throw new InvalidOperationException($"Null list item at index {i}.");
                 var key = _key(item);
-                if (key is null) throw new InvalidOperationException($"Null list key at index {i}.");
+                if (KeyCanBeNull && key is null)
+                    throw new InvalidOperationException($"Null list key at index {i}.");
                 if (!_next.Positions.TryAdd(key, i))
                     throw new InvalidOperationException($"Duplicate list key '{key}' at index {i}.");
                 _next.Rows.Add((item, key));

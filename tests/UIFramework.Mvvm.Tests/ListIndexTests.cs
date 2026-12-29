@@ -56,6 +56,24 @@ public sealed class ListIndexTests
     }
 
     [Fact]
+    public void RebuildingWithIntegerKeysDoesNotAllocateAfterBothSnapshotsAreWarm()
+    {
+        var index = new ListIndex<Item, int>(static item => item.Id);
+        var items = Enumerable.Range(0, 10000).Select(id => new Item(id)).ToArray();
+        index.Reset(items);
+        index.Reset(items);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10; i++)
+            index.Reset(items);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        Assert.True(index.TryFind(0, out var position));
+        Assert.Equal(0, position);
+    }
+
+    [Fact]
     public void RepeatedScrollReadsDoNotRecomputeKeysOrAllocate()
     {
         var reads = 0;
