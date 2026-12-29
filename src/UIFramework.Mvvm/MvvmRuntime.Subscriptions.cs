@@ -7,19 +7,23 @@ public sealed partial class MvvmRuntime
     internal sealed class ModelWatch
     {
         internal readonly MvvmRuntime Runtime;
-        internal readonly IMvvmObject Model;
+        internal IMvvmObject Model = null!;
+        internal readonly PropertyChangedEventHandler Handler;
         internal readonly int[] Heads;
+        internal Delegate[]? Single;
         internal int Count;
+        internal bool Versioned;
 
-        internal ModelWatch(MvvmRuntime runtime, IMvvmObject model, int members)
+        internal ModelWatch(MvvmRuntime runtime, int members)
         {
             Runtime = runtime;
-            Model = model;
+            Handler = Changed;
             Heads = new int[members];
         }
 
         internal bool Observes(string name)
         {
+            if (Count == 0) return false;
             var member = Runtime.Plans.Members(Model)[name];
             if (Heads[member.Id] != 0) return true;
             foreach (int dependent in member.Dependents)
@@ -29,7 +33,8 @@ public sealed partial class MvvmRuntime
 
         internal void Changed(object? sender, PropertyChangedEventArgs args)
         {
-            Deliver(sender, args, MvvmNotifications.LastSubscription);
+            // Generated sources enter Deliver with their original subscription snapshot.
+            if (!Versioned) Deliver(sender, args, MvvmNotifications.LastSubscription);
         }
 
         internal void Deliver(object? sender, PropertyChangedEventArgs args, long snapshot)
@@ -54,6 +59,8 @@ public sealed partial class MvvmRuntime
 
     // Index zero is the null link for heads, neighbours and the free list.
     private readonly Dictionary<IMvvmObject, ModelWatch> _watches = new(ReferenceComparer.Instance);
+    // A generated handler must never be transferred to an ordinary event source.
+    private readonly Dictionary<Type, Stack<ModelWatch>> _idleWatches = new();
     private readonly List<int> _dispatch = new();
     private Edge[] _edges = Array.Empty<Edge>();
     private int _freeEdge, _lastEdge;
@@ -66,7 +73,9 @@ public sealed partial class MvvmRuntime
         var id = members[name].Id;
         if (!_watches.TryGetValue(model, out var watch))
         {
-            watch = new ModelWatch(this, model, members.Count);
+            watch = _idleWatches.TryGetValue(model.GetType(), out var pool) && pool.Count > 0
+                ? pool.Pop() : new ModelWatch(this, members.Count);
+            watch.Model = model;
             _watches.Add(model, watch);
         }
         var index = _freeEdge;
@@ -89,7 +98,7 @@ public sealed partial class MvvmRuntime
         SubscriptionCount++;
         try
         {
-            if (watch.Count == 1) model.PropertyChanged += watch.Changed;
+            if (watch.Count == 1) model.PropertyChanged += watch.Handler;
             else if (edge.Next == 0 && model is IMvvmDependencies dependencies)
                 dependencies.ObserveDependencies();
         }
@@ -116,8 +125,18 @@ public sealed partial class MvvmRuntime
         _freeEdge = index;
         if (--watch.Count == 0)
         {
-            _watches.Remove(watch.Model);
-            watch.Model.PropertyChanged -= watch.Changed;
+            var model = watch.Model;
+            _watches.Remove(model);
+            try { model.PropertyChanged -= watch.Handler; }
+            finally { watch.Model = null!; }
+            // Last unlink cleared all heads. A failed detach never reaches the pool.
+            if (watch.Versioned && _dispose == null)
+            {
+                var type = model.GetType();
+                if (!_idleWatches.TryGetValue(type, out var pool))
+                    _idleWatches.Add(type, pool = new());
+                pool.Push(watch);
+            }
         }
         else if (lastMemberEdge && watch.Model is IMvvmDependencies dependencies)
             dependencies.ObserveDependencies();

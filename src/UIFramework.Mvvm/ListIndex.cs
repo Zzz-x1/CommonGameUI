@@ -93,7 +93,7 @@ internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
         else Include(first, end);
     }
 
-    private void Include(int first, int end)
+    internal void Include(int first, int end)
     {
         _first = Math.Min(_first, first);
         _end = Math.Max(_end, end);

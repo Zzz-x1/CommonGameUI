@@ -62,6 +62,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private readonly Stack<Row> _pool = new();
     private IReadOnlyList<T>? _items;
     private NotifyCollectionChangedEventHandler? _changed;
+    private Action<ListEdit>? _edited;
     private ListRange _range;
     private float _size, _offset;
     private int _remainingBudget;
@@ -132,12 +133,35 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _index.Invalidate();
         if (_items != null)
         {
-            if (_items is INotifyCollectionChanged old) old.CollectionChanged -= _changed;
+            if (_items is IListEditSource edits) edits.Edited -= _edited;
+            else if (_items is INotifyCollectionChanged old) old.CollectionChanged -= _changed;
             FinishSeek(false);
         }
         _items = items;
         _changed = null;
-        if (items is not INotifyCollectionChanged source) return;
+        _edited = null;
+        if (items is IListEditSource editsSource) Listen(editsSource);
+        else if (items is INotifyCollectionChanged source) Listen(source);
+    }
+
+    private void Listen(IListEditSource source)
+    {
+        Action<ListEdit>? handler = null;
+        handler = edit =>
+        {
+            if (!ReferenceEquals(_edited, handler)) return;
+            _scope.Node.Context.Host.VerifyAccess();
+            _index.Include(edit.First, edit.End);
+            if (edit.Reset) InvalidateRows();
+            else if (edit.Removed != null) InvalidateRow(edit.Removed);
+            Connection.InvalidateList();
+        };
+        _edited = handler;
+        source.Edited += handler;
+    }
+
+    private void Listen(INotifyCollectionChanged source)
+    {
         // An event invocation can outlive its subscription, even across A -> B -> A.
         NotifyCollectionChangedEventHandler? handler = null;
         handler = (sender, change) =>
@@ -154,23 +178,27 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _scope.Node.Context.Host.VerifyAccess();
         _index.Invalidate(change);
         // A removal must invalidate a captured press even if the same VM is reinserted before repaint.
-        if (change.Action == NotifyCollectionChangedAction.Reset)
-        {
-            FinishSeek(false);
-            foreach (var row in _active.Values)
-                row.Invalid = true;
-        }
+        if (change.Action == NotifyCollectionChangedAction.Reset) InvalidateRows();
         else if (change.Action != NotifyCollectionChangedAction.Move && change.OldItems != null)
         {
             for (int i = 0; i < change.OldItems.Count; i++)
-            {
-                var removed = change.OldItems[i];
-                if (_seek != null && ReferenceEquals(removed, _seek.Item)) FinishSeek(false);
-                foreach (var row in _active.Values)
-                    if (ReferenceEquals(removed, row.Item)) row.Invalid = true;
-            }
+                InvalidateRow(change.OldItems[i]);
         }
         Connection.InvalidateList();
+    }
+
+    private void InvalidateRows()
+    {
+        FinishSeek(false);
+        foreach (var row in _active.Values)
+            row.Invalid = true;
+    }
+
+    private void InvalidateRow(object? removed)
+    {
+        if (_seek != null && ReferenceEquals(removed, _seek.Item)) FinishSeek(false);
+        foreach (var row in _active.Values)
+            if (ReferenceEquals(removed, row.Item)) row.Invalid = true;
     }
 
     internal void Update(BindingScope.TypedConnection binding)

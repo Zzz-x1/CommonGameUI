@@ -335,6 +335,15 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 }
 ```
 
+如果频繁替换或移动物品，只需更换背包属性的类型，沿用上面的 `BindCards`。
+
+```csharp
+[FieldNotify]
+public ObservableList<ItemVm> Items { get; set; } = new();
+```
+
+其他代码需要监听 `CollectionChanged` 或调用 `ApplySnapshot` 时，继续使用 `ObservableCollection<T>`。
+
 有入场动画时，框架会在布局后复核视口，只等待可见行。缓冲区仍在加载或视口高度为零时，都不会额外等待。没有转场时，强类型窗口在提交后的绘制前刷新中挂接行，打开操作完成时异步行可能还未就绪。
 
 每个物理行只执行一次 SetupItem。绑定使用传入的来源，复用时文本和命令一起切换。Unity 只在复用行内校验按压时的物品身份，列表中的固定按钮仍使用 `onClick`。Godot 背包与商店共用同一个卡片场景。商店还根据玩家金币更新卡片颜色。

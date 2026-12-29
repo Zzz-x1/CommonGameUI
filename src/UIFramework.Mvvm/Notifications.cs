@@ -95,10 +95,20 @@ public static class MvvmNotifications
         model.NotifyChanged(propertyName);
     }
 
+    private static Delegate[]? SnapshotOf(PropertyChangedEventHandler? handlers)
+    {
+        if (handlers?.Target is MvvmRuntime.ModelWatch watch && ReferenceEquals(handlers, watch.Handler))
+            return watch.Single ??= [watch.Handler];
+        return handlers?.GetInvocationList();
+    }
+
     public static void Subscribe(IMvvmObject owner, ref PropertyChangedEventHandler? handlers, ref Delegate[]? listeners, PropertyChangedEventHandler? value)
     {
+        if (value?.Target is MvvmRuntime.ModelWatch watch &&
+            ReferenceEquals(value, watch.Handler) && ReferenceEquals(owner, watch.Model))
+            watch.Versioned = true;
         handlers += value;
-        listeners = handlers?.GetInvocationList();
+        listeners = SnapshotOf(handlers);
         if (owner is IMvvmDependencies dependencies)
         {
             try { dependencies.ObserveDependencies(); }
@@ -114,7 +124,7 @@ public static class MvvmNotifications
     public static void Unsubscribe(IMvvmObject owner, ref PropertyChangedEventHandler? handlers, ref Delegate[]? listeners, PropertyChangedEventHandler? value)
     {
         handlers -= value;
-        listeners = handlers?.GetInvocationList();
+        listeners = SnapshotOf(handlers);
         if (owner is IMvvmDependencies dependencies)
             dependencies.ObserveDependencies();
     }

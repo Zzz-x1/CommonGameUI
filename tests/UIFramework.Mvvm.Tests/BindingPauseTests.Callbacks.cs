@@ -9,10 +9,12 @@ public sealed partial class BindingPauseTests
     {
         private PropertyChangedEventHandler? _changed;
         public Action? OnSubscribe;
+        public Action? OnUnsubscribe;
+        public PropertyChangedEventHandler? Listeners => _changed;
         public event PropertyChangedEventHandler? PropertyChanged
         {
             add { OnSubscribe?.Invoke(); _changed += value; }
-            remove { _changed -= value; }
+            remove { OnUnsubscribe?.Invoke(); _changed -= value; }
         }
         public int Subscribers => _changed?.GetInvocationList().Length ?? 0;
         public int Price = 7;
@@ -35,6 +37,35 @@ public sealed partial class BindingPauseTests
         public void Write(string member, object? value) => throw new NotSupportedException();
         public bool CanExecute(string command) => throw new NotSupportedException();
         public Task Execute(string command, object? parameter, CancellationToken token) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandwrittenEventHandlersStayDetachedEvenWhenRemovalFails(bool fail)
+    {
+        await using var runtime = new MvvmRuntime();
+        var model = new OfferSource();
+        int hits = 0;
+        var edge = runtime.Subscribe(model, "Price", () => Assert.Fail("retired callback"));
+        var stale = model.Listeners!;
+        if (fail)
+        {
+            var error = new IOException();
+            model.OnUnsubscribe = () => throw error;
+            Assert.Same(error, Assert.Throws<IOException>(() => runtime.Unsubscribe(edge)));
+            model.OnUnsubscribe = null;
+        }
+        else runtime.Unsubscribe(edge);
+        Assert.Equal(0, runtime.SubscriptionCount);
+        var current = runtime.Subscribe(model, "Price", () => hits++);
+        var args = new PropertyChangedEventArgs("Price");
+        stale(model, args);
+        Assert.Equal(0, hits);
+        model.Listeners!(model, args);
+        Assert.Equal(1, hits);
+        runtime.Unsubscribe(current);
+        Assert.Equal(0, runtime.SubscriptionCount);
     }
 
     [Theory]

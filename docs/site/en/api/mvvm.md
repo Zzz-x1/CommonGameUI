@@ -161,13 +161,13 @@ Related: [Getting started](../manual/mvvm.md) · [GUI](../manual/mvvm-editor.md)
 
 ## ListView
 
-`Binder.Items(list, source, key, setup)` returns an `IDisposable`. Supply a generated property of type `ObservableCollection<T>`, a unique non-null key and an `Action<IUINode, BindingSource<T>>`. One binding owns the viewport and borrows the item VMs. Hiding defers updates. Dormancy detaches observers and keeps the row pool.
+`Binder.Items(list, source, key, setup)` returns an `IDisposable`. Supply a generated property of type `ObservableList<T>` or `ObservableCollection<T>`, a unique non-null key and an `Action<IUINode, BindingSource<T>>`. One binding owns the viewport and borrows the item VMs. Hiding defers updates. Dormancy detaches observers and keeps the row pool.
 
 Call `Dispose()` on the returned handle to unbind early. Destroying the viewport or its owner also disconnects the binding and releases the rows. The old handle no longer holds the viewport, source or items. Disposing it again leaves a new binding intact.
 
 For saved Collection bindings, target the same control and set `BindingRule.ItemKey` to the name of a stable, unique, non-null VM member. The default is `Id`. The list supplies `Item` to the row. Row paths can reference parent sources by name. `GetViewModel` still checks the current node and global providers. See [Configuring a list](../manual/mvvm-editor.md#commands-and-collections).
 
-Use `ObservableCollection<T>` for live inserts, removals and moves. Assets exposing only `IEnumerable` are read as snapshots on source replacement.
+Both collection types support live edits in typed and saved bindings. Use `ObservableList<T>` for frequent edits to item VMs. It sends changes to the framework by value. Construct an empty list or use `new ObservableList<ItemVm>(items)` to copy the item references. In addition to standard `Collection<T>` operations, `Move(from, to)` moves an item to its final index. Use `ObservableCollection<T>` when you need `INotifyCollectionChanged` or `ApplySnapshot`. Assets exposing only `IEnumerable` are read as snapshots on source replacement.
 
 Custom controls implement `IListViewport`. To support saved bindings, implement `ISerializedListViewport.GetRowBindings(IUINode row)` and return the physical row’s `IViewBindingSlots`. `ListViewState.IsPreview` identifies editor preview.
 

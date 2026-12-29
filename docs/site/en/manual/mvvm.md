@@ -335,6 +335,15 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 }
 ```
 
+For frequent edits, change just the inventory property. The same `BindCards` method observes replacements and moves.
+
+```csharp
+[FieldNotify]
+public ObservableList<ItemVm> Items { get; set; } = new();
+```
+
+Use `ObservableCollection<T>` if other code listens for `CollectionChanged` or uses `ApplySnapshot`.
+
 With an opening animation, the framework checks the viewport again after layout and waits only for visible rows. Buffer rows can still be loading. A collapsed viewport adds no wait. Without a transition, typed windows attach rows at the pre-draw flush after commit. Asynchronous rows may still be loading when the open operation completes.
 
 Each physical row runs SetupItem once. Keep the bindings on the supplied source so reuse switches the command and text together. Unity checks for stale presses only inside reusable rows. Fixed buttons in the list still use `onClick`. The Godot inventory and shop share a card scene. Shop cards also observe the player’s gold to indicate affordability.

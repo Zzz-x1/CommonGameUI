@@ -29,6 +29,7 @@ public sealed partial class MvvmRuntime
         internal List<Ticket> Current = new();
     }
 
+    private static readonly Comparison<Ticket> CompareTickets = static (left, right) => left.CompareTo(right);
     private readonly Batch _immediate = new();
     private readonly Batch _lists = new();
     private readonly Dictionary<UIFrameClock, int> _listHosts = new();
@@ -141,7 +142,7 @@ public sealed partial class MvvmRuntime
         (batch.Current, batch.Pending) = (batch.Pending, batch.Current);
         try
         {
-            if (batch.Current.Count > 1) batch.Current.Sort();
+            if (batch.Current.Count > 1) batch.Current.Sort(CompareTickets);
             foreach (var ticket in batch.Current)
             {
                 if (!Valid(ticket)) continue;

@@ -99,9 +99,23 @@ public static class ListViewExtensions
 
 public readonly partial struct Binder
 {
+    public IDisposable Items<TOwner, T, TKey>(IListViewport list, PropertyRef<TOwner, ObservableList<T>> source,
+        Func<T, TKey> key, Action<IUINode, BindingSource<T>> setup)
+        where TOwner : class where T : class where TKey : notnull
+    {
+        return BindItems(list, source, key, setup);
+    }
+
     public IDisposable Items<TOwner, T, TKey>(IListViewport list, PropertyRef<TOwner, ObservableCollection<T>> source,
         Func<T, TKey> key, Action<IUINode, BindingSource<T>> setup)
         where TOwner : class where T : class where TKey : notnull
+    {
+        return BindItems(list, source, key, setup);
+    }
+
+    private IDisposable BindItems<TOwner, TCollection, T, TKey>(IListViewport list, PropertyRef<TOwner, TCollection> source,
+        Func<T, TKey> key, Action<IUINode, BindingSource<T>> setup)
+        where TOwner : class where TCollection : class, IReadOnlyList<T> where T : class where TKey : notnull
     {
         if (list == null) throw new ArgumentNullException(nameof(list));
         if (key == null) throw new ArgumentNullException(nameof(key));

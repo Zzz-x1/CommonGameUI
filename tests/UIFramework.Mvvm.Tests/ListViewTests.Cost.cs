@@ -85,7 +85,7 @@ public sealed partial class ListViewTests
                 view.Offset = ++step % 2 == 0 ? 100 : 110;
                 view.State.Invalidate();
                 driver.Tick();
-            }, 1000, false);
+            }, 1000, pass == 1);
             Measure("move", () =>
             {
                 catalog.Items.Move(count - 1, count - 2);

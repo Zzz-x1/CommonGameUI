@@ -136,14 +136,18 @@ internal sealed partial class BindingScope
 
         protected override void Resume()
         {
-            if (_command == null || _invoke != null) return;
+            if (_command != null && _invoke == null) AttachCommand(_command);
+        }
+
+        private void AttachCommand(ICommandTarget command)
+        {
             Action? current = null;
             current = () =>
             {
                 if (ReferenceEquals(current, _invoke)) Invoke();
             };
             _invoke = current;
-            _command.Invoked += current;
+            command.Invoked += current;
         }
 
         private void RemoveAt(int index)

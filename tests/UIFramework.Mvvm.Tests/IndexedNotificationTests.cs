@@ -149,6 +149,66 @@ public sealed class IndexedNotificationTests
     }
 
     [Fact]
+    public async Task ReturningToTheSameModelDuringAnEventCannotDeliverTheOldSnapshot()
+    {
+        await using var runtime = new MvvmRuntime();
+        await using var other = new MvvmRuntime();
+        var first = new DerivedVm();
+        var second = new DerivedVm();
+        var a = (IMvvmObject)(object)first;
+        var b = (IMvvmObject)(object)second;
+        int current = 0, delivered = 0, external = 0, independent = 0;
+        void Replace(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName != nameof(first.Other)) return;
+            external++;
+            runtime.Unsubscribe(current);
+            var temporary = runtime.Subscribe(b, nameof(second.Other), () => Assert.Fail("detached model"));
+            runtime.Unsubscribe(temporary);
+            current = runtime.Subscribe(a, nameof(first.Other), () => delivered++);
+        }
+
+        a.PropertyChanged += Replace;
+        var observer = other.Subscribe(a, nameof(first.Other), () => independent++);
+        current = runtime.Subscribe(a, nameof(first.Other), () => Assert.Fail("stale subscription"));
+        first.Other++;
+        Assert.Equal((1, 1, 0), (external, independent, delivered));
+        a.PropertyChanged -= Replace;
+        second.Other++;
+        first.Other++;
+        Assert.Equal((1, 2, 1), (external, independent, delivered));
+        other.Unsubscribe(observer);
+        first.Other++;
+        Assert.Equal((1, 2, 2), (external, independent, delivered));
+        runtime.Unsubscribe(current);
+    }
+
+    [Fact]
+    public async Task ReusingTheOnlyGeneratedListenerDoesNotAllocateAfterWarmup()
+    {
+        await using var runtime = new MvvmRuntime();
+        var first = (IMvvmObject)(object)new DerivedVm();
+        var second = (IMvvmObject)(object)new DerivedVm();
+        int hits = 0;
+        Action changed = () => hits++;
+        void Observe(IMvvmObject model)
+        {
+            int edge = runtime.Subscribe(model, nameof(DerivedVm.Other), changed);
+            model.NotifyChanged(nameof(DerivedVm.Other));
+            runtime.Unsubscribe(edge);
+        }
+        Observe(first);
+        Observe(second);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 500; i++)
+            Observe(i % 2 == 0 ? first : second);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(502, hits);
+        Assert.Equal(0, runtime.SubscriptionCount);
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
     public void MultipleObserversAllocateNothingAfterWarmup()
     {
         var vm = new DerivedVm();

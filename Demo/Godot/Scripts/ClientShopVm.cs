@@ -5,5 +5,5 @@ namespace HierarchyDemo;
 {
     [FieldNotify] public ObservableCollection<ClientInventoryItemVm> Equipment { get; set; } = new();
     [FieldNotify] public ObservableCollection<ClientInventoryItemVm> Materials { get; set; } = new();
-    [FieldNotify] public ObservableCollection<ClientInventoryItemVm> Bundles { get; set; } = new();
+    [FieldNotify] public ObservableList<ClientInventoryItemVm> Bundles { get; set; } = new();
 }
