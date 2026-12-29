@@ -38,7 +38,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         public bool HasItem => Item != null;
         public bool IsSerialized => owner._serializedSource != null;
         public BindingScope ParentScope => owner._scope;
-        public bool CanInteract => Ready && !Invalid && owner.Available && !owner._sourceDirty;
+        public bool CanInteract => Ready && !Invalid && owner.Available && !owner.SourceDirty;
     }
 
     private sealed class Seek(TKey key, T item, float offset)
@@ -71,7 +71,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private bool _bufferQueued;
     private Seek? _seek;
     private bool? _end;
-    private bool _dirty, _sourceDirty = true;
+    private int _sourceChanges = 1;
     private float _extent = float.NaN;
     private TaskCompletionSource<bool>? _initial;
     public BindingScope.TypedConnection Connection
@@ -85,6 +85,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             if (_clock != null) value.Runtime.AttachList(_clock);
         }
     } = null!;
+    private bool SourceDirty => _sourceChanges != 0;
     private bool Available => !Connection.Disposed && !_scope.Hidden && !_scope.Dormant;
 
     internal ListBinding(BindingScope scope, IListViewport view, Func<BindingScope.TypedConnection, IReadOnlyList<T>?> read,
@@ -111,7 +112,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
 
     public void SourceChanged()
     {
-        _sourceDirty = true;
+        _sourceChanges++;
         if (_seek == null) return;
         // A collection can change and change back before the next presentation.
         try
@@ -128,7 +129,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private void Subscribe(IReadOnlyList<T>? items)
     {
         if (ReferenceEquals(_items, items)) return;
-        _dirty = true;
+        _index.Invalidate();
         if (_items != null)
         {
             if (_items is INotifyCollectionChanged old) old.CollectionChanged -= _changed;
@@ -151,7 +152,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     {
         if (!ReferenceEquals(sender, _items)) return;
         _scope.Node.Context.Host.VerifyAccess();
-        _dirty = true;
+        _index.Invalidate(change);
         // A removal must invalidate a captured press even if the same VM is reinserted before repaint.
         if (change.Action == NotifyCollectionChangedAction.Reset)
         {
@@ -177,15 +178,13 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         if (!Available) return;
         try
         {
+            int changes = _sourceChanges;
             var items = _read(binding);
             Subscribe(binding.Ready ? items : null);
-            if (_dirty)
-            {
-                if (_items == null) _index.Clear();
-                else _index.Reset(_items);
-                _dirty = false;
-            }
-            _sourceDirty = false;
+            if (_index.Dirty) _index.Refresh(_items);
+            // Keep the previous source inert until validation succeeds without another edit.
+            if (_index.Dirty || changes != _sourceChanges) return;
+            _sourceChanges = 0;
             Reconcile();
         }
         catch (Exception error)
@@ -268,7 +267,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private void FillBuffer()
     {
         _bufferQueued = false;
-        if (!Available || _dirty || _sourceDirty) return;
+        if (!Available || _index.Dirty || SourceDirty) return;
         bool before = Buffer(_range.Start, _range.First);
         bool after = Buffer(_range.End, _range.Limit);
         if (!before || !after) Connection.InvalidateList();
@@ -290,7 +289,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     {
         for (int i = start; i < end; i++)
         {
-            if (!Available || _dirty || _sourceDirty) return false;
+            if (!Available || _index.Dirty || SourceDirty) return false;
             var key = _index.Key(i);
             if (!_active.TryGetValue(key, out var row))
             {
@@ -409,7 +408,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
             // A replacement already ended its own seek. A player scroll can still precede this receipt.
             if (_seek is { } seek && ReferenceEquals(seek.Item, row.Item))
                 FinishSeek(false, _view.Offset == seek.ExpectedOffset ? error : null);
-            if (_initial == null || (_sourceDirty && !ReferenceEquals(_items, _read(Connection)))) return false;
+            if (_initial == null || (SourceDirty && !ReferenceEquals(_items, _read(Connection)))) return false;
             if (!ReferenceEquals(CurrentItem(row.Key, out int index), row.Item)) return false;
             var range = _view.Layout.Range(_items!.Count, _view.Offset, _view.ViewportSize);
             if (index < range.First || index >= range.End) return false;
@@ -428,7 +427,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _view.SetReady(node, false);
         MvvmExtensions.Scope(node.Node).ListRow = row;
         _setup(node, row.Source);
-        if (!Available || row.Invalid || _dirty || _sourceDirty)
+        if (!Available || row.Invalid || _index.Dirty || SourceDirty)
         {
             Connection.InvalidateList();
             return;
@@ -499,7 +498,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         if (!Available) return null;
         // Layout may give a formerly zero-sized viewport its first visible rows.
         // An unchanged viewport keeps its remaining work on the next frame's budget.
-        if (!_dirty && !_sourceDirty && (_view.Offset != _offset || _view.ViewportSize != _size))
+        if (!_index.Dirty && !SourceDirty && (_view.Offset != _offset || _view.ViewportSize != _size))
             Reconcile(afterLayout: true);
         if (CheckReady()) return null;
         return (_initial ??= new()).Task;
@@ -508,7 +507,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     private bool CheckReady()
     {
         if (!Available) return true;
-        if (_dirty || _sourceDirty) return false;
+        if (_index.Dirty || SourceDirty) return false;
         if (_view.Offset != _offset || _view.ViewportSize != _size)
         {
             Connection.InvalidateList();
@@ -535,7 +534,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     public bool Find(TKey key, out IUINode node, out long version)
     {
         _scope.Node.Context.Host.VerifyAccess();
-        if (Available && !_sourceDirty && _active.TryGetValue(key, out var row) && row.Ready && !row.Invalid)
+        if (Available && !SourceDirty && _active.TryGetValue(key, out var row) && row.Ready && !row.Invalid)
         {
             node = row.Node!;
             version = row.Version;
@@ -549,14 +548,14 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
     public void Visit(Action<IUINode, int> visit)
     {
         _scope.Node.Context.Host.VerifyAccess();
-        if (!Available || _sourceDirty) return;
+        if (!Available || SourceDirty) return;
         for (int i = _range.First; i < _range.End && Available; i++)
             if (Find(_index.Key(i), out var node, out _)) visit(node, i);
     }
 
     private T? CurrentItem(TKey key, out int index)
     {
-        if (!_dirty) return _index.TryFind(key, out index) ? _index[index] : null;
+        if (!_index.Dirty) return _index.TryFind(key, out index) ? _index[index] : null;
         index = -1;
         return _items == null ? null : _index.FindPending(_items, key, out index);
     }
@@ -570,7 +569,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         if (!Available) return Task.FromResult(false);
         // Observe the requested collection now so removal/reinsertion before the next flush
         // invalidates this exact item, and late events from the previous collection cannot.
-        if (_sourceDirty) Subscribe(_read(Connection));
+        if (SourceDirty) Subscribe(_read(Connection));
         var item = CurrentItem(key, out _);
         if (item == null) return Task.FromResult(false);
         var seek = _seek = new Seek(key, item, _view.Offset);
@@ -618,7 +617,7 @@ internal sealed class ListBinding<T, TKey> : IListBinding, IListRows<TKey> where
         _index.Clear();
         _range = default;
         _extent = float.NaN;
-        _sourceDirty = true;
+        _sourceChanges++;
         _end = null;
         FinishSeek(false);
         FinishInitial(null);

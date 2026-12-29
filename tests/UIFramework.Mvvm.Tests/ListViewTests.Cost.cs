@@ -5,6 +5,43 @@ namespace UIFramework.Mvvm.Tests;
 
 public sealed partial class ListViewTests
 {
+    [Fact]
+    public async Task HiddenAndVisibleEditsReadOnlyTheCoalescedRangeAtFlush()
+    {
+        await using var ui = Context();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "Inventory", initiallyVisible: true);
+        var runtime = ui.GetMvvm();
+        var view = new View();
+        var data = Data(10000);
+        int reads = 0;
+        using var binding = page.GetBinder().Items(view, data.AsSource().Items, item =>
+        {
+            reads++;
+            return item.Id;
+        }, view.Configure);
+        Assert.Equal(data.Items.Count, reads);
+        reads = 0;
+        data.Items[0] = new Item { Id = 10000 };
+        data.Items.Move(1, 2);
+        Assert.Equal(0, reads);
+        runtime.FlushBindings();
+        Assert.Equal(3, reads);
+        Assert.Equal(10, view.Get(2).Y);
+
+        await Advance(ui, page.HideAsync().AsTask());
+        reads = 0;
+        data.Items.Move(2, 1);
+        runtime.FlushBindings();
+        data.Items[1] = new Item { Id = 1, Count = 55 };
+        runtime.FlushBindings();
+        Assert.Equal(0, reads);
+        await Advance(ui, page.ShowAsync().AsTask());
+        runtime.FlushBindings();
+        Assert.Equal(2, reads);
+        Assert.Equal(55, view.Get(1).Count);
+    }
+
     [Theory]
     [InlineData(1000)]
     [InlineData(10000)]

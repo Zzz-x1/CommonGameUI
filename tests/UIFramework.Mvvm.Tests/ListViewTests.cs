@@ -200,6 +200,64 @@ public sealed partial class ListViewTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task AnEditDuringValidationPreservesBothEditsForTheNextRefresh()
+    {
+        await using var ui = Context();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        var view = new View();
+        var data = Data(10);
+        var runtime = ui.GetMvvm();
+        bool edit = false;
+        using var binding = page.GetBinder().Items(view, data.AsSource().Items, item =>
+        {
+            if (edit)
+            {
+                edit = false;
+                data.Items[1] = new Item { Id = 11 };
+            }
+            return item.Id;
+        }, view.Configure);
+        data.Items[0] = new Item { Id = 10 };
+        edit = true;
+        runtime.FlushBindings();
+        runtime.FlushBindings();
+        Assert.True(view.TryGetItemView(10, out _));
+        Assert.True(view.TryGetItemView(11, out _));
+    }
+
+    [Fact]
+    public async Task ReplacingTheSourceKeepsOldCardsInertUntilValidationSucceeds()
+    {
+        await using var ui = Context();
+        var page = new UINode();
+        await page.AttachAsync(ui.Root, "List", initiallyVisible: true);
+        var data = Data(4);
+        var view = new View { Inputs = true };
+        var runtime = ui.GetMvvm();
+        var original = data.Items[0];
+        Action? click = null;
+        using var binding = page.GetBinder().Items(view, data.AsSource().Items, item =>
+        {
+            if (click != null)
+            {
+                click();
+                Assert.False(view.TryGetItemView(0, out _));
+            }
+            return item.Id;
+        }, view.Configure);
+        click = view.Get(0).Click;
+        data.Items = new ObservableCollection<Item> { new() { Id = 20 }, new() { Id = 20 } };
+        Assert.Throws<InvalidOperationException>(runtime.FlushBindings);
+        click();
+        Assert.Equal(0, original.Clicks);
+        Assert.False(view.TryGetItemView(0, out _));
+        data.Items.RemoveAt(1);
+        runtime.FlushBindings();
+        Assert.True(view.TryGetItemView(20, out _));
+    }
+
+    [Fact]
     public async Task PreservesMovesRetargetsSameKeyAndRecoversFromDuplicateKeys()
     {
         await using var ui = Context();

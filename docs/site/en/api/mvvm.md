@@ -176,7 +176,7 @@ In Godot, `ViewportSize` measures the space available along the scrolling axis a
 - `TryGetItemView<TKey>(key, out row, out long version)` finds a ready row including the buffer. Use the exact key type. Omit the version for synchronous reads.
 - `ForEachVisibleItem(Action<IUINode, int>)` visits ready visible rows in index order after reconciliation.
 - `ScrollToTop()` and `ScrollToBottom()` schedule a position. `ScrollToAsync<TKey>(key, cancellationToken)` returns Task&lt;bool&gt;. The task returns false if the collection changes identity, the item is missing, removed or replaced, or a new request supersedes this one. Token cancellation cancels the task. Target creation errors fault it.
-- Structural changes rebuild the key index once per dirty refresh in O(N). An explicit seek captures the item instance at request time and may scan the current collection by key if the index is stale. Normal scrolling only reconciles the buffered range. Physical rows remain pooled up to peak demand. The project owns sorting, filtering and animation.
+- Each refresh combines edits into one range. Moves and equal-size replacements recompute keys only in that range. Inserts, removals and size-changing replacements extend it to the end. A new collection, a reset or a notification without a position triggers a full rebuild. An explicit seek captures the item instance at request time and may scan the current collection by key if the index is stale. Normal scrolling only reconciles the buffered range. Physical rows remain pooled up to peak demand. The project owns sorting, filtering and animation.
 
 ## Keyed collection snapshots
 

@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+
 namespace UIFramework.Mvvm;
 
 internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
@@ -6,6 +8,13 @@ internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
     {
         internal readonly List<(T Item, TKey Key)> Rows = new();
         internal readonly Dictionary<TKey, int> Positions = new();
+
+        internal void Reserve(int count)
+        {
+            if (Rows.Capacity >= count) return;
+            Rows.Capacity = Math.Max(count, Rows.Capacity * 2);
+            Positions.EnsureCapacity(Rows.Capacity);
+        }
 
         internal void Clear()
         {
@@ -19,6 +28,7 @@ internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
     private readonly Func<T, TKey> _key;
     private Snapshot _current = new();
     private Snapshot _next = new();
+    private int _first = int.MaxValue, _end;
 
     internal ListIndex(Func<T, TKey> key)
     {
@@ -55,35 +65,121 @@ internal sealed class ListIndex<T, TKey> where T : class where TKey : notnull
         return null;
     }
 
+    internal bool Dirty => _first < _end;
+
+    internal void Invalidate(NotifyCollectionChangedEventArgs? change = null)
+    {
+        // A size change shifts all later positions. Leave the suffix open until flush.
+        int first = 0, end = int.MaxValue;
+        switch (change?.Action)
+        {
+            case NotifyCollectionChangedAction.Add:
+                first = change.NewStartingIndex;
+                break;
+            case NotifyCollectionChangedAction.Remove:
+                first = change.OldStartingIndex;
+                break;
+            case NotifyCollectionChangedAction.Replace:
+                first = change.NewStartingIndex;
+                if (change.NewItems!.Count == change.OldItems!.Count)
+                    end = first + change.NewItems.Count;
+                break;
+            case NotifyCollectionChangedAction.Move:
+                first = Math.Min(change.OldStartingIndex, change.NewStartingIndex);
+                end = Math.Max(change.OldStartingIndex, change.NewStartingIndex) + change.NewItems!.Count;
+                break;
+        }
+        if (first < 0) Include(0, int.MaxValue);
+        else Include(first, end);
+    }
+
+    private void Include(int first, int end)
+    {
+        _first = Math.Min(_first, first);
+        _end = Math.Max(_end, end);
+    }
+
+    internal void Refresh(IReadOnlyList<T>? items)
+    {
+        if (items == null) Clear();
+        else if (_first == 0 && _end >= items.Count) Reset(items);
+        else Rebuild(items, _first, _end);
+    }
+
     internal void Reset(IReadOnlyList<T> items)
     {
         if (items == null) throw new ArgumentNullException(nameof(items));
-        var count = items.Count;
-        if (_next.Rows.Capacity < count) _next.Rows.Capacity = count;
-        _next.Positions.EnsureCapacity(count);
+        Rebuild(items, 0, int.MaxValue);
+    }
+
+    private void Rebuild(IReadOnlyList<T> items, int first, int end)
+    {
+        int count = items.Count;
+        int oldEnd = Math.Min(end, Count);
+        int newEnd = Math.Min(end, count);
+        bool full = first == 0 && end == int.MaxValue;
+        _first = int.MaxValue;
+        _end = 0;
         try
         {
-            for (int i = 0; i < count; i++)
+            _next.Reserve(newEnd - first);
+            for (int i = first; i < newEnd; i++)
             {
                 var item = items[i] ?? throw new InvalidOperationException($"Null list item at index {i}.");
                 var key = _key(item);
+                if (Dirty)
+                {
+                    // The selector changed the collection. Retry the combined range on its next flush.
+                    Include(first, end);
+                    return;
+                }
                 if (KeyCanBeNull && key is null)
                     throw new InvalidOperationException($"Null list key at index {i}.");
-                if (!_next.Positions.TryAdd(key, i))
+                if ((!full && TryFind(key, out int old) && (old < first || old >= oldEnd)) ||
+                    !_next.Positions.TryAdd(key, i))
                     throw new InvalidOperationException($"Duplicate list key '{key}' at index {i}.");
                 _next.Rows.Add((item, key));
             }
-            (_current, _next) = (_next, _current);
+            if (full) (_current, _next) = (_next, _current);
+            else Publish(first, oldEnd, count);
+        }
+        catch
+        {
+            Include(first, end);
+            throw;
         }
         finally
         {
-            // Release the previous rows on success or the partial snapshot on failure.
-            _next.Clear();
+            if (full) _next.Clear();
+            else
+            {
+                // Dictionary.Clear touches every bucket, even for a one-item patch.
+                foreach (var row in _next.Rows)
+                    _next.Positions.Remove(row.Key);
+                _next.Rows.Clear();
+            }
+        }
+    }
+
+    private void Publish(int first, int oldEnd, int count)
+    {
+        _current.Reserve(count);
+        for (int i = first; i < oldEnd; i++)
+            _current.Positions.Remove(_current.Rows[i].Key);
+        if (count < Count) _current.Rows.RemoveRange(count, Count - count);
+        int position = first;
+        foreach (var row in _next.Rows)
+        {
+            if (position < Count) _current.Rows[position] = row;
+            else _current.Rows.Add(row);
+            _current.Positions.Add(row.Key, position++);
         }
     }
 
     internal void Clear()
     {
+        _first = int.MaxValue;
+        _end = 0;
         _current.Clear();
     }
 }
