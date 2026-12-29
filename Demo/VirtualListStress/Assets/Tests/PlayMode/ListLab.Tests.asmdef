@@ -1,0 +1,20 @@
+{
+    "name": "UIFramework.Mvvm.Tests",
+    "rootNamespace": "ListLab.Tests",
+    "references": [
+        "ListLab.Runtime",
+        "UIFramework.Unity",
+        "UIFramework.Mvvm.Unity",
+        "UnityEngine.UI"
+    ],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "autoReferenced": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "UIFramework.Core.dll",
+        "UIFramework.Mvvm.dll",
+        "nunit.framework.dll"
+    ]
+}

@@ -1,0 +1,5 @@
+{
+  "name": "UIFramework.Unity",
+  "references": ["UnityEngine.UI"],
+  "autoReferenced": true
+}

@@ -1,0 +1,5 @@
+{
+    "name": "ListLab.Runtime",
+    "rootNamespace": "ListLab",
+    "references": ["UIFramework.Unity", "UIFramework.Mvvm.Unity", "UnityEngine.UI"]
+}

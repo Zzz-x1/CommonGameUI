@@ -1,0 +1,5 @@
+# Unity serializes empty values with a space after the field name.
+*.unity whitespace=-blank-at-eol
+*.asset whitespace=-blank-at-eol
+*.prefab whitespace=-blank-at-eol
+*.meta whitespace=-blank-at-eol

@@ -1,0 +1,6 @@
+{
+    "name": "ListLab.Editor",
+    "rootNamespace": "ListLab.Editor",
+    "references": ["ListLab.Runtime", "UIFramework.Unity", "UIFramework.Mvvm.Unity", "UnityEngine.UI"],
+    "includePlatforms": ["Editor"]
+}
