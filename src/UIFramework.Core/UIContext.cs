@@ -619,6 +619,18 @@ public sealed class UIContext : IAsyncDisposable
         }
     }
 
+    internal void CancelAndReport(CancellationTokenSource? source, string stage)
+    {
+        if (source == null || source.IsCancellationRequested) return;
+        try { source.Cancel(); }
+        catch (AggregateException callbacks)
+        {
+            // Linked tokens wrap the same callback failures at each cancellation boundary.
+            foreach (var error in callbacks.Flatten().InnerExceptions)
+                Report(error, stage);
+        }
+    }
+
     internal void Report(Exception exception, string context)
     {
         Host.VerifyAccess();

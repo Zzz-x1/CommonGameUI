@@ -343,8 +343,7 @@ public abstract class WindowViewBase : PageView
     {
         if (_self == null) return;
         _ending = true;
-        try { _lifetime?.Cancel(); }
-        catch (Exception error) { Context.Report(error, "Window lifetime"); }
+        Context.CancelAndReport(_lifetime, "Window lifetime");
         EndPages();
         if (notify) NotifyClosed();
         _lifetime?.Dispose();

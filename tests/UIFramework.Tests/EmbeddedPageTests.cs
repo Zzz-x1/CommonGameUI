@@ -632,8 +632,7 @@ public sealed class EmbeddedPageTests
         Assert.Equal(1, exits);
         if (cancel)
         {
-            var error = Assert.IsType<AggregateException>(Assert.Single(host.Errors));
-            Assert.Same(callback, Assert.Single(error.InnerExceptions));
+            Assert.Same(callback, Assert.Single(host.Errors));
             Assert.ThrowsAny<OperationCanceledException>(close.GetResult);
             Assert.True(root.Interactive && equipment.Interactive && head.Interactive);
             Assert.False(materials.Visible);

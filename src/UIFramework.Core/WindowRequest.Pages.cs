@@ -86,8 +86,8 @@ internal sealed partial class WindowRequest
     {
         if (ClosingAll && _removed?.Contains(page.Window.Self) == true) return true;
         if (_exiting == page || page.Window.Self.Dialog?.PendingRemoval == true) return true;
-        // Covered modals remain visible during a multi-level return.
-        return Owner is ModalContainerNode && Action == WindowAction.PopTo &&
+        // A return removes every opening above the destination.
+        return Owner is ModalContainerNode or StackContainerNode && Action == WindowAction.PopTo &&
             _exiting != null && page.Window.Self.Order > Opening!.Order;
     }
 
@@ -151,15 +151,6 @@ internal sealed partial class WindowRequest
             foreach (var page in _pages)
                 if (page.View == node) return true;
         }
-        return false;
-    }
-
-    internal bool BelongsTo(PageView parent)
-    {
-        if (_parent == null) return false;
-        if (parent is WindowViewBase) return _parent.Instance == parent;
-        for (UINode? node = Owner; node != null; node = node.Parent)
-            if (node == parent) return true;
         return false;
     }
 }

@@ -543,9 +543,7 @@ internal sealed partial class WindowRequest
 
     internal void CancelPreparation()
     {
-        if (_preparation == null || _preparation.IsCancellationRequested) return;
-        try { _preparation.Cancel(); }
-        catch (Exception error) { Context.Report(error, "Cancel window preparation"); }
+        Context.CancelAndReport(_preparation, "Cancel window preparation");
     }
 
     internal void RollbackArguments()

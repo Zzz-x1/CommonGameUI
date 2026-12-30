@@ -512,7 +512,12 @@ public class UINode : IUINode
                 catch (Exception error) { failed(error); task = Task.CompletedTask; }
                 return new UIContext.CleanupTask(Context.Host, task, failed);
             }
-            await Attempt(() => { if (this is IDialogResult dialog) dialog.EndSession(); _lifetime.Cancel(); return Task.CompletedTask; });
+            await Attempt(() =>
+            {
+                if (this is IDialogResult dialog) dialog.EndSession();
+                Context.CancelAndReport(_lifetime, "Node lifetime");
+                return Task.CompletedTask;
+            });
             if (_busy != 0 && _idle != null) await new UIContext.CleanupTask(Context.Host, _idle.Task);
             if (this == Context.Root) await Attempt(Context.ShutdownKernelAsync);
             await Attempt(WaitForOperationsAsync);

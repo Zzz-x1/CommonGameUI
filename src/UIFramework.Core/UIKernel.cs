@@ -261,6 +261,7 @@ internal sealed partial class UIKernel(UIContext ui)
         {
             if (slot.Window is { } request)
             {
+                if (request.Owner is not EmbeddedTabs && IsDeparting(request.Owner)) request.Revoked = true;
                 if (request.Revoked || request is { Action: WindowAction.Close, Opening.Closed: true }) return;
                 if (request.Owner.State != NodeState.Ready || request.Owner.IsCached)
                     throw new InvalidOperationException("Unavailable window container.");
@@ -397,26 +398,43 @@ internal sealed partial class UIKernel(UIContext ui)
         return _queues.TryGetValue(key, out var window) && window.Head.Window?.IsExiting(page) == true;
     }
 
-    internal UIOperation? CancelPages(PageView parent)
+    internal bool IsDeparting(UINode owner)
+    {
+        for (UINode? node = owner; node != null; node = node.Parent)
+        {
+            if (ContainerOperations.Departing(node)) return true;
+            if (node is PageView page && page.Window.Opening is { Published: true, Closed: false } && IsExiting(page))
+                return true;
+        }
+        return false;
+    }
+
+    internal UIOperation? CancelPages(UINode parent)
     {
         return CancelPages(parent, out _);
     }
 
-    internal UIOperation? CancelPages(PageView parent, out bool revoked)
+    internal UIOperation? CancelPages(UINode parent, out bool revoked, ContainerOperations.Request? request = null)
+    {
+        var pending = CancelWindows(parent, out revoked);
+        return ContainerOperations.StopDescendants(parent, request, ref revoked) ?? pending;
+    }
+
+    private UIOperation? CancelWindows(UINode parent, out bool revoked)
     {
         revoked = false;
-        if (parent.Groups == null) return null;
+        if (parent.ChildrenCore.Count == 0 && parent is not ContainerNode) return null;
         UIOperation? pending = null;
         List<WindowRequest>? cancel = null;
         foreach (var queue in _queues.Values)
         {
-            if (queue.Head.Window?.BelongsTo(parent) != true) continue;
-            var first = !queue.Head.Window.Revoked;
+            if (queue.Head.Window is not { } window || !UIContext.IsWithin(window.Owner, parent)) continue;
+            var first = !window.Revoked;
             // Cancelling preparation can expire another page. Recheck the batch after
             // the first cancellation, then wait only for writers still rolling back.
-            if (first || queue.Head.Window.Playing || queue.Head.Window.Previewing)
-                pending = queue.Head.Result;
-            if (first) (cancel ??= new()).Add(queue.Head.Window);
+            if (first || window.Playing || window.Previewing)
+                pending = queue.Head.Closures ?? queue.Head.Result;
+            if (first) (cancel ??= new()).Add(window);
             for (var slot = queue.Head; slot != null; slot = slot.Next)
                 slot.Window!.Revoked = true;
             if (!first || queue.Head.Waiting is not (Wait.Preparation or Wait.Playback)) continue;
@@ -439,7 +457,7 @@ internal sealed partial class UIKernel(UIContext ui)
     internal void Invalidate(UINode node)
     {
         ui.Host.VerifyAccess();
-        if (node is WindowViewBase window) CancelPages(window);
+        if (node is WindowViewBase window) CancelWindows(window, out _);
         if (node is PageView or ContainerNode)
         {
             foreach (var pair in _queues.Values)
@@ -741,6 +759,11 @@ internal sealed partial class UIKernel(UIContext ui)
                 {
                     if (request.Revoked)
                     {
+                        // A new modal cannot start under a departing parent. Preserve
+                        // the same rejection as the final active-parent check.
+                        if (request is { Owner: ModalContainerNode, Action: WindowAction.Open, NewOpening: false }
+                            && IsDeparting(request.Owner))
+                            throw new InvalidOperationException("Cannot publish a dialog in an inactive container.");
                         slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
                         _batch[count++] = slot;
                         continue;
@@ -851,12 +874,18 @@ internal sealed partial class UIKernel(UIContext ui)
         for (int i = firstRemoval; i < _batch.Count; i++)
         {
             var slot = _batch[i];
-            if (slot.Failure == null && slot.Window is { MayRemove: true } request &&
-                !slot.Token.IsCancellationRequested && request.CheckRemovals() is { } pending)
+            if (slot.Failure == null && slot.Window is { MayRemove: true } request && !slot.Token.IsCancellationRequested)
             {
-                request.WaitingForRemoval = true;
-                WaitForChild(slot, pending);
-                continue;
+                try
+                {
+                    if (request.CheckRemovals() is { } pending)
+                    {
+                        request.WaitingForRemoval = true;
+                        WaitForChild(slot, pending);
+                        continue;
+                    }
+                }
+                catch (Exception error) { Fail(slot, error); }
             }
             if (count != i) _batch[count] = slot;
             count++;

@@ -2,6 +2,11 @@
 
 ## 未发布 / Unreleased
 
+- 关闭缓存窗口时，内核会取消未提交的子操作。重开窗口只恢复已提交的页面。取消回调抛错时，框架记录异常并继续取消。
+- Closing a cached window cancels pending child operations. Reopening preserves the last committed pages. A throwing cancellation callback is logged and cancellation continues.
+- **生成器兼容性**　生成的绑定来源名称用 `_0` 表示类型名中的下划线。引用这些生成类型的项目请按[升级说明](docs/site/api/mvvm.md#生成的绑定成员)重新编译。
+- **Generator compatibility**　Generated binding source names now encode literal underscores as `_0`. Rebuild projects that reference affected types using the [migration notes](docs/site/en/api/mvvm.md#generated-binding-members).
+
 - 同帧的独立操作分别处理写入失败。子节点启用交互失败且可恢复时，原窗口和历史保持不变，其他成功的操作照常发布。一次清空或返回涉及的窗口仍一起提交或回滚。
 - Independent operations in the same frame now handle write failures separately. A recoverable failure while enabling a child keeps the previous page and history intact. Other successful operations still publish together. A single clear or return still succeeds or rolls back as a unit.
 

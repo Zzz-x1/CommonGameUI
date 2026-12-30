@@ -133,7 +133,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
     private Request? _active;
     private CancellationTokenSource? _execution;
     private CancellationToken _commitLifetime;
-    private TaskCompletionSource<bool>? _resume, _commit, _notify, _idle;
+    private TaskCompletionSource<bool>? _resume, _commit, _notify;
+    private UIOperation? _idle;
     private Exception? _failure, _error;
     private bool _stopping, _restart, _validated, _published, _finished, _advancing, _pendingCancellation;
     internal bool Scheduled;
@@ -173,7 +174,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     }
 
     internal Task CurrentTask => _members[0].Completion;
-    internal Task WhenIdle => _idle?.Task ?? Task.CompletedTask;
+    internal Task WhenIdle => _idle?.AsTask() ?? Task.CompletedTask;
 
     // A retained page keeps its Lifetime across openings. Stop only the queues
     // below departing pages and reject new child work until this request releases.
@@ -184,49 +185,63 @@ internal sealed class ContainerOperations(ContainerNode owner)
         if (_active is not { } request) return;
         request.Leaving = page;
         request.Removed = removed;
+        var kernel = owner.Context.Kernel;
+        while (true)
+        {
+            UIOperation? pending = null;
+            if (removed == null) pending = kernel.CancelPages(page, out _, request);
+            else
+            {
+                foreach (var entry in removed)
+                    if (!entry.Ended) pending = kernel.CancelPages(entry.Node, out _, request) ?? pending;
+            }
+            if (pending == null) return;
+            // The child owns the canceled result. Resume only after its writer
+            // has finished restoring the last committed presentation.
+            try { await pending; }
+            catch (OperationCanceledException) { }
+            await ResumeOnFrame();
+        }
+    }
+
+    internal static UIOperation? StopDescendants(UINode page, Request? request, ref bool revoked)
+    {
         List<ContainerOperations>? queues = null;
         void Collect(UINode node)
         {
             if (node is ContainerNode { Queue: { } queue } && (queue.IsBusy || queue._failure != null))
             {
-                if (queue._active is { } child)
-                {
-                    if (Reaches(child, request, new HashSet<Request>()))
-                        throw new InvalidOperationException("Circular dependency while waiting for a child operation.");
-                    request.Dependencies.Add(child);
-                }
+                if (request != null && queue._active is { } child && request.Dependencies.Add(child) &&
+                    Reaches(child, request, new HashSet<Request>()))
+                    throw new InvalidOperationException("Circular dependency while waiting for a child operation.");
                 (queues ??= new()).Add(queue);
             }
             for (int i = 0; i < node.ChildrenCore.Count; i++)
                 Collect(node.ChildrenCore[i]);
         }
 
-        if (removed == null) Collect(page);
-        else
-            for (int i = 0; i < removed.Count; i++)
-                if (!removed[i].Ended) Collect(removed[i].Node);
-        if (queues == null) return;
-
-        // A writer may be awaiting another queue. Release pending callers and
-        // signal all writers before waiting for any one of them to finish.
+        Collect(page);
+        if (queues == null) return null;
+        // Signal every descendant before waiting. One child may depend on another.
+        UIOperation? pending = null;
         foreach (var queue in queues)
         {
-            foreach (var pending in queue._pending)
-                queue.Settle(pending, new OperationCanceledException(pending.Token));
+            foreach (var child in queue._pending)
+                queue.Settle(child, new OperationCanceledException(child.Token));
             queue._pending.Clear();
             queue._restart = false;
-            try
+            if (!queue._validated && queue._execution is { IsCancellationRequested: false })
             {
-                if (!queue._validated) queue._execution?.Cancel();
+                revoked = true;
+                page.Context.CancelAndReport(queue._execution, "Stop child operation");
             }
-            catch (Exception error) { owner.Context.Report(error, "Stop child operation"); }
             queue.RetireIfIdle();
+            pending = queue._idle ?? pending;
         }
-        foreach (var queue in queues)
-            await queue.WhenIdle;
-        await ResumeOnFrame();
-        foreach (var queue in queues)
-            if (queue._failure != null) ExceptionDispatchInfo.Capture(queue._failure).Throw();
+        if (pending == null)
+            foreach (var queue in queues)
+                if (queue._failure != null) ExceptionDispatchInfo.Capture(queue._failure).Throw();
+        return pending;
     }
 
     internal static bool Departing(UINode node)
@@ -270,7 +285,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
             throw new ObjectDisposedException(owner.Name);
         var request = new Request<T>(operation, action, token, target, allowCached, intent) { Order = ui.Kernel.NextRegisteredOrder() };
         _incoming.Add(request);
-        _idle ??= new TaskCompletionSource<bool>();
+        _idle ??= new UIOperation();
         ui.Kernel.WakeRegistered(this);
         return request;
     }
@@ -304,8 +319,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
     {
         // Requests from a child's cancellation callbacks still enter through the
         // next frame, but cannot restart work while the parent is draining it.
-        for (UINode? node = owner; node != null; node = node.Parent)
-            if (Departing(node)) return false;
+        if (owner.Context.Kernel.IsDeparting(owner)) return false;
         if (request.Token.IsCancellationRequested) _pendingCancellation = true;
         else if (request.Token.CanBeCanceled)
             request.Registration = ((IUIFrameHost)owner.Context.Host).RegisterCancellation(request.Token, Cancel);
@@ -408,8 +422,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
             CancelReturns(i);
         }
         if (_active?.Kind != Intent.Open || _validated || _published) return;
-        try { _execution?.Cancel(); }
-        catch (Exception error) { owner.Context.Report(error, "Cancel pending opening"); }
+        owner.Context.CancelAndReport(_execution, "Cancel pending opening");
     }
 
     // A targetless return depends on its predecessor's structural outcome.
@@ -453,7 +466,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         if (_execution != null && !_members.Exists(member => !member.Token.IsCancellationRequested))
         {
             // The final waiters observe a fully restored presentation, including input.
-            _execution.Cancel();
+            owner.Context.CancelAndReport(_execution, "Cancel container operation");
             return false;
         }
         for (int i = _members.Count - 1; i >= 0; i--)
@@ -466,7 +479,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         if (_members.Count != 0 && (active.Kind != Intent.CloseTo || !active.Token.IsCancellationRequested ||
             ((ModalContainerNode)owner).CoversRange(active.Target!, _members))) return true;
         _restart = _members.Count != 0;
-        if (_execution != null) _execution.Cancel();
+        if (_execution != null) owner.Context.CancelAndReport(_execution, "Cancel container operation");
         else Finish();
         return false;
     }
@@ -658,7 +671,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
         var idle = _idle;
         _idle = null;
         owner.Context.Kernel.RetireRegistered(this);
-        idle.TrySetResult(true);
+        idle.Finish(null);
+        idle.Resume(owner.Context);
     }
 
     internal void Shutdown()
@@ -670,7 +684,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         _incoming.Clear();
         foreach (var request in _pending) Settle(request, error);
         _pending.Clear();
-        if (!_validated) _execution?.Cancel();
+        if (!_validated) owner.Context.CancelAndReport(_execution, "Stop container operation");
         Resume();
         Publish();
         Notify();

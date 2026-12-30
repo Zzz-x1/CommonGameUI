@@ -77,9 +77,10 @@ public sealed partial class ControlAdapterGenerator
 
     private static string SourceName(INamedTypeSymbol type)
     {
-        var name = type.Name;
+        // A nested C# name cannot start with a digit, so _0 always denotes a literal underscore.
+        var name = type.Name.Replace("_", "_0");
         for (var owner = type.ContainingType; owner != null; owner = owner.ContainingType)
-            name = owner.Name + "_" + name;
+            name = owner.Name.Replace("_", "_0") + "_" + name;
         return name + "Source";
     }
 

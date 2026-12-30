@@ -328,8 +328,7 @@ internal sealed partial class WindowRequest
     {
         if (_playback == null || _playback.IsCancellationRequested) return;
         FinishPresentation(false);
-        try { _playback.Cancel(); }
-        catch (Exception error) { ReportEffect(error); }
+        Context.CancelAndReport(_playback, "Cancel window transition");
     }
 
     internal bool TryFinishPlayback(CancellationToken token, bool abort, out Exception? failure)

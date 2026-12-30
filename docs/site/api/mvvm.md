@@ -14,6 +14,8 @@
 2. 先编译 `Contracts`。生成的 `PriceArgsSource` 和 `ArgsSource()` 扩展位于参数类型的命名空间。跨程序集调用时，参数类型和外层类型都要公开。仅程序集内可见的类型生成内部来源，私有和文件局部类型不生成来源。
 3. 在各窗口项目引用 `Contracts`，导入参数类型的命名空间，再重新编译。仅调用共享扩展无需在调用方运行生成器。要在本地生成 `Bind`、VM 来源或适配器，仍需启用生成器。
 
+**类型名含下划线时。** 生成器用 `_` 分隔外层类型和内层类型，用 `_0` 表示类型名原有的下划线。例如，`Shop.ItemArgs` 生成 `Shop_ItemArgsSource`，`Shop_ItemArgs` 生成 `Shop_0ItemArgsSource`。若代码直接引用受影响的来源类型或扩展类，请更新名称，或改用 `var source = this.ArgsSource();` 或 `var source = vm.AsSource();`。先重新编译声明类型的程序集，再编译依赖它的项目。
+
 `Binder.Apply(target, source1, …, handler, timing)` 接收一至三个 `PropertyRef<TOwner, TValue>`。处理函数依次接收目标和强类型值。默认在 `EndOfFrame` 合并刷新，`Immediate` 同步处理。提前释放返回的句柄可解除监听。`Binder.Command(target, command, parameter)` 接受 `ICommandTarget` 和生成的 `CommandRef<TVm>`。引擎扩展 `Text`、`Visible` 和 `Value` 转发到 Apply。参见[强类型报价](../manual/mvvm.md)。
 
 `Binder.TwoWay(target, source1, …, apply, subscribe[, commit], timing)` 返回 `IDisposable`，默认 `Immediate`。传入一至三个生成的属性。`apply` 接收控件和各值，`subscribe` 接收控件与 `Action<TEdit>` 并返回解除操作。`commit` 按顺序接收当前叶成员的所有者，最后接收编辑值。仅单个可写成员且编辑类型与显示类型一致时可省略。字符串输入保留原有的默认时机。见[编辑价格区间](../manual/mvvm.md#编辑价格区间)。
