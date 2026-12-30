@@ -167,7 +167,12 @@ Call `Dispose()` on the returned handle to unbind early. Destroying the viewport
 
 For saved Collection bindings, target the same control and set `BindingRule.ItemKey` to the name of a stable, unique, non-null VM member. The default is `Id`. The list supplies `Item` to the row. Row paths can reference parent sources by name. `GetViewModel` still checks the current node and global providers. See [Configuring a list](../manual/mvvm-editor.md#commands-and-collections).
 
-Both collection types support live edits in typed and saved bindings. Use `ObservableList<T>` for frequent edits to item VMs. It sends changes to the framework by value. Construct an empty list or use `new ObservableList<ItemVm>(items)` to copy the item references. In addition to standard `Collection<T>` operations, `Move(from, to)` moves an item to its final index. Use `ObservableCollection<T>` when you need `INotifyCollectionChanged` or `ApplySnapshot`. Assets exposing only `IEnumerable` are read as snapshots on source replacement.
+Both types support live updates in code and in saved **Collection** bindings.
+
+- For new lists, **use `UIFramework.Mvvm.ObservableList<T>` by default**. It requires a reference type for `T` and sends edits by value. Use `new ObservableList<ItemVm>()` for an empty list or `new ObservableList<ItemVm>(items)` to copy item references. `Move(from, to)` moves an item to its final index.
+- Use `System.Collections.ObjectModel.ObservableCollection<T>` for `INotifyCollectionChanged` or [`ApplySnapshot`](#keyed-collection-snapshots).
+
+Assets exposing only `IEnumerable` are read as snapshots on source replacement.
 
 Custom controls implement `IListViewport`. To support saved bindings, implement `ISerializedListViewport.GetRowBindings(IUINode row)` and return the physical row’s `IViewBindingSlots`. `ListViewState.IsPreview` identifies editor preview.
 

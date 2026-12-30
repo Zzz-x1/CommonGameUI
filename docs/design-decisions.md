@@ -4159,7 +4159,7 @@ public bool CanBuy => Player.Gold >= Total;
 
 **Godot 视口。** 列表按滚动轴的可用尺寸计算行范围、定位和滚动上限。主题的 panel 占用边距。启用 DrawFocusBorder 时，每侧取 panel 与 focus 较大的边距。主题边距按需缓存。主题、焦点边框或控件大小改变时，复用现有刷新流程重新核对可见行，即使滚动偏移保持不变。项目设置的 Padding 仍属于内容布局。
 
-下面以 Unity 物品卡为例。`Items` 是业务持有的 `ObservableCollection<ItemVm>`。`key` 返回集合内唯一且稳定的实例 ID。业务负责筛选、排序以及选择命令的实现。
+下面以 Unity 物品卡为例。`Items` 是业务持有的 `ObservableList<ItemVm>`。`key` 返回集合内唯一且稳定的实例 ID。业务负责筛选、排序以及选择命令的实现。
 
 ```csharp
 protected override void OnCreate()
@@ -4181,7 +4181,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 
 **单线程更新。** MVVM 共用布局和按键核对逻辑。适配器负责原生滚动、布局和行控件。只调度发生变化或尚待补建的列表，在绘制前按最新数据和最终范围更新，再刷新行绑定。按滚动偏移直接计算范围，优先重用离开范围的控件，按预算先补可见区再补缓冲区。滚动不扫描全部数据，也不触发窗口提交。普通属性变化沿用成员订阅。Budget 只限制本次刷新新建的物理行。保留行在核对时同步位置，回收行保留到峰值容量。
 
-**集合选择。** 频繁替换、移动物品时可用 `ObservableList<T>`。它复制传入的条目引用，增删、替换、移动和清空时按值向绑定发送区间及移除信息。需要标准集合通知或 `ApplySnapshot` 时继续用 `ObservableCollection<T>`。两种集合都可接入 `Binder.Items` 和已保存的 Collection 绑定，共用索引、行池、定位和失效规则。
+**集合选择。** 新建列表默认推荐 `UIFramework.Mvvm.ObservableList<T>`，由业务 VM 声明并初始化。增删、替换、移动和清空时，它按值发送变更信息，避免为每次操作创建集合事件参数。需要 `INotifyCollectionChanged` 或 `ApplySnapshot` 时使用 `ObservableCollection<T>`。现有绑定无需迁移。两种集合都支持 `Binder.Items` 和编辑器保存的 Collection 绑定，共用索引、行池、定位和失效规则。
 
 **高频刷新。** 仅在换集合或挂接命令时建立对应回调，批量投递复用排序比较器。最后一个观察者离开后，运行时按具体 VM 类型复用已成功解绑的生成通知监听器、成员索引和单监听器快照，清除原 VM 引用。通知沿用开始时的订阅版本，A → B → A 也不能把旧变化交给新订阅。手写事件保留独立回调，多播保留完整监听器顺序。
 

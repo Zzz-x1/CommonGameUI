@@ -66,6 +66,8 @@ Unity 配置保存在组件中，随 Prefab／场景保存，支持 Undo 和 Pre
 
 命令选择无参数、常量或来源路径；编辑器显示业务参数类型并检查匹配。无业务参数的命令不显示参数字段。
 
+新建 `Inventory.Items` 来源时，默认推荐使用 `ObservableList<ItemVm>`。现有的 `ObservableCollection<ItemVm>` 来源使用相同的 **Collection** 配置。
+
 1. 添加 `ListView`。Unity 指定 `RowPrefab`，在预制体根上挂 `MvvmBindings`。Godot 指定 `RowTemplate`，在场景根下直接添加一个 `MvvmBindings` 子节点。
 2. 在父级绑定表中选择 **Collection**，目标选择 **ListView** 控件，来源填 `Inventory.Items`。**条目键**填写行 VM 的成员名，例如 `Id` 或 `InstanceId`。该成员需可通过生成的访问器读取，例如 `[FieldNotify] public int Id { get; set; }`。集合内每个键都应稳定、唯一且非空。手动提供的来源应在 `OnInitializeAsync` 中设置，之后可再替换。
 3. 行内标签绑定 `Item.Title`。按钮可使用父级命令 `Inventory.Select`，参数来源填 `Item.Id`。预览显示示例数据，跳过命令执行和反向写入。

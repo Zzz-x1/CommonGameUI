@@ -74,7 +74,7 @@ Resources/UI 保存业务 Prefab；ClientRoot 用于隔离测试。ClientSceneAu
 
 创建 UIContext 即自动启用 MVVM，关闭 Context 时自动清理；Demo 不创建或释放 Runtime。
 
-金币使用共享 ScriptableObject 克隆；详情和设置为节点独立 VM。背包和商店通过 `Binder.Items` 将各自的 `ObservableCollection` 绑定到 `ListView`，共用 `Resources/MVVM/InventoryRow.prefab`。购买使用可等待确认的命令，购买窗口的关闭按钮直接绑定 VM 命令并等待关闭自身。Window → UIFramework → View Bindings 打开 GUI；玩家初始模板位于 Resources/MVVM/Player.asset。
+金币使用共享 ScriptableObject 克隆；详情和设置为节点独立 VM。背包和商店通过 `Binder.Items` 将各自的 `ObservableCollection` 绑定到 `ListView`，共用 `Resources/MVVM/InventoryRow.prefab`。背包使用 `ApplySnapshot` 同步筛选结果，因此保留标准集合。新建列表默认推荐使用 [`ObservableList<T>`](../../docs/site/manual/mvvm.md#自动复用的物品卡)。购买使用可等待确认的命令，购买窗口的关闭按钮直接绑定 VM 命令并等待关闭自身。Window → UIFramework → View Bindings 打开 GUI；玩家初始模板位于 Resources/MVVM/Player.asset。
 
 [模块入门与 GUI](../../docs/site/manual/mvvm.md)。
 

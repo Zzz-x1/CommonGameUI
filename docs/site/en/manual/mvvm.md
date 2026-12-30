@@ -317,7 +317,20 @@ Use any participating path to pause the whole multi-source binding. It ignores i
 
 Use a Unity uGUI `ScrollRect` with a viewport, content and `UIFramework.Mvvm.Unity.ListView`. Assign a `RowPrefab` with a root Button and a child Text named Text. In Godot, use `UIFramework.Mvvm.Godot.ListView` (a ScrollContainer) and assign a Control scene to `RowTemplate`. Set `CellSize`, `Horizontal`, `Lanes` (columns for vertical scrolling, rows for horizontal), `Spacing` and `Padding`. `Buffer` adds lines on each side. `Budget` limits only the number of new physical rows per refresh. Existing rows move into place during the same refresh when you insert or move items. Before drawing, the host processes visible rows across lists first, then spends the remaining `Clock.PrewarmBudget` on buffered rows. Lists on the same frame pump share this time budget (1 ms by default). Setting it to zero pauses buffer fills. Visible rows still follow each list’s `Budget`, and tab selection proceeds normally. `Clock.PrewarmOverruns` counts synchronous buffer creation steps that exhausted the remaining time.
 
-For this Unity example, mark both classes with `[ViewModel]`. Expose `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();` on InventoryVm. Each ItemVm has a stable unique Id, a [FieldNotify] Text property and a [Command] Select method. Call BindCards once on the UI thread.
+For new list bindings, **use `ObservableList<T>` by default**. Declare and initialize it on the ViewModel that owns the items.
+
+```csharp
+using UIFramework.Mvvm;
+
+[ViewModel]
+public class InventoryVm
+{
+    [FieldNotify]
+    public ObservableList<ItemVm> Items { get; set; } = new();
+}
+```
+
+In this Unity example, mark `ItemVm` with `[ViewModel]`. Give each item a stable, unique `Id`, a `[FieldNotify]` property named `Text` and a `[Command]` method named `Select`. Call `BindCards` once on the UI thread.
 
 ```csharp
 private static void BindCards(IUINode page, UIFramework.Mvvm.Unity.ListView list, InventoryVm inventory)
@@ -335,14 +348,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 }
 ```
 
-For frequent edits, change just the inventory property. The same `BindCards` method observes replacements and moves.
-
-```csharp
-[FieldNotify]
-public ObservableList<ItemVm> Items { get; set; } = new();
-```
-
-Use `ObservableCollection<T>` if other code listens for `CollectionChanged` or uses `ApplySnapshot`.
+Existing `ObservableCollection<T>` bindings still work. Keep that type if other code subscribes to `CollectionChanged` or uses `ApplySnapshot`. The same `BindCards` method works with either collection.
 
 With an opening animation, the framework checks the viewport again after layout and waits only for visible rows. Buffer rows can still be loading. A collapsed viewport adds no wait. Without a transition, typed windows attach rows at the pre-draw flush after commit. Asynchronous rows may still be loading when the open operation completes.
 
@@ -352,9 +358,18 @@ After awaiting an icon, repeat `list.TryGetItemView(id, out var current, out var
 
 ### Updating a list
 
-Bind the control once. Filter or sort the VM collection in your project. Change a property on the current row VM to update just that field.
+Start with an empty inventory and two `ItemVm` instances, `sword` and `shield`, with different IDs. After calling `BindCards`, update the items directly on the UI thread.
 
-When the inventory is sorted or receives a full server snapshot, call `ApplySnapshot` on the bound collection on the UI thread. Use an instance ID to distinguish two items of the same type.
+```csharp
+inventory.Items.Add(sword);
+inventory.Items.Add(shield);
+inventory.Items.Move(1, 0);
+sword.Text = "Iron Sword +1";
+```
+
+`ObservableList<T>` reports additions and moves by value, avoiding a new event argument object for each edit. `[FieldNotify]` on `ItemVm.Text` updates the sword’s label. `[FieldNotify]` on `InventoryVm.Items` lets you replace the entire collection without rebinding.
+
+If the server supplies a complete ordered inventory and you want to **apply a snapshot by key**, declare `Equipment` as an `ObservableCollection<EquipmentRowVm>` from `System.Collections.ObjectModel`. Call `ApplySnapshot` on the UI thread. Use an instance ID to distinguish two items of the same type.
 
 ```csharp
 Equipment.ApplySnapshot(sortedItems,

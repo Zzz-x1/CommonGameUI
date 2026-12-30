@@ -167,7 +167,12 @@ Godot `MvvmBindings` 保存具名来源和绑定配置，Unity 仅保存绑定�
 
 序列化 Collection 绑定也指向该控件。`BindingRule.ItemKey` 指定行 VM 上稳定、唯一且非空的键成员名，默认为 `Id`。列表为行提供 `Item`，行内绑定路径可直接使用父级来源名。`GetViewModel` 仍按当前节点和全局来源查找。见[列表配置](../manual/mvvm-editor.md#命令与集合配置)。
 
-代码绑定和已保存的绑定都支持这两种集合的实时变化。频繁修改条目时可使用 `ObservableList<T>`，它按值向框架发送变化。可创建空列表，或用 `new ObservableList<ItemVm>(items)` 复制条目引用。除标准 `Collection<T>` 操作外，`Move(from, to)` 将条目移到最终索引。需要 `INotifyCollectionChanged` 或 `ApplySnapshot` 时使用 `ObservableCollection<T>`。只提供 `IEnumerable` 的资产在换源时读取快照。
+代码绑定和编辑器保存的 **Collection** 绑定都支持这两种集合的实时更新。
+
+- **新建列表默认推荐** `UIFramework.Mvvm.ObservableList<T>`。条目须为引用类型，集合按值通知变化。用 `new ObservableList<ItemVm>()` 创建空列表，或用 `new ObservableList<ItemVm>(items)` 复制条目引用。`Move(from, to)` 将条目移到最终索引。
+- 需要 `INotifyCollectionChanged` 或 [`ApplySnapshot`](#按键应用集合快照) 时使用 `System.Collections.ObjectModel.ObservableCollection<T>`。
+
+只提供 `IEnumerable` 的资产在换源时读取快照。
 
 自定义控件实现 `IListViewport`。如需支持序列化配置，实现 `ISerializedListViewport.GetRowBindings(IUINode row)` 返回物理行的 `IViewBindingSlots`。通过 `ListViewState.IsPreview` 识别编辑器预览。
 

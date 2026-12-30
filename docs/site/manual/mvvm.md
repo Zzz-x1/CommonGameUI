@@ -317,7 +317,20 @@ this.ResumeBinding(nameof(HeroVm.Power));
 
 Unity uGUI 在配有视口和内容节点的 `ScrollRect` 上挂 `UIFramework.Mvvm.Unity.ListView`。将根节点带 Button、子节点 Text 带同名文本控件的预制体指定给 `RowPrefab`。Godot 使用继承 ScrollContainer 的 `UIFramework.Mvvm.Godot.ListView`，将以 Control 为根的场景指定给 `RowTemplate`。在检查器设置 `CellSize`、`Horizontal`、`Lanes`（竖向为列数，横向为行数）、`Spacing` 和 `Padding`。`Buffer` 指视口每侧额外保留的行或列数，`Budget` 只限制每次刷新新建的物理行数。插入或移动物品后，已有行会在本次刷新中移到新位置。绘制前，宿主先处理各列表的可见行，再用 `Clock.PrewarmBudget` 的剩余时间补缓冲行。同一帧泵的列表共享这份时间预算，默认每帧 1 毫秒。设为零时暂停补缓冲行，可见行仍按各列表的 `Budget` 推进，Tab 照常切换。`Clock.PrewarmOverruns` 累计耗尽剩余时间的同步缓冲行创建次数。
 
-下面的 Unity 示例中，两种 VM 都标记 `[ViewModel]`。InventoryVm 提供 `[FieldNotify] public ObservableCollection<ItemVm> Items { get; set; } = new();`。每个 ItemVm 有唯一稳定的 Id、标记 [FieldNotify] 的 Text 属性及标记 [Command] 的 Select 方法。在 UI 线程调用一次 BindCards。
+新建列表绑定时，**默认推荐使用 `ObservableList<T>`**。在持有条目的 ViewModel 中声明并初始化集合。
+
+```csharp
+using UIFramework.Mvvm;
+
+[ViewModel]
+public class InventoryVm
+{
+    [FieldNotify]
+    public ObservableList<ItemVm> Items { get; set; } = new();
+}
+```
+
+在这个 Unity 示例中，给 `ItemVm` 标记 `[ViewModel]`。每个条目都有稳定且唯一的 `Id`、标记了 `[FieldNotify]` 的 `Text` 属性和标记了 `[Command]` 的 `Select` 方法。在 UI 线程调用一次 `BindCards`。
 
 ```csharp
 private static void BindCards(IUINode page, UIFramework.Mvvm.Unity.ListView list, InventoryVm inventory)
@@ -335,14 +348,7 @@ private static void SetupItem(IUINode row, BindingSource<ItemVm> source)
 }
 ```
 
-如果频繁替换或移动物品，只需更换背包属性的类型，沿用上面的 `BindCards`。
-
-```csharp
-[FieldNotify]
-public ObservableList<ItemVm> Items { get; set; } = new();
-```
-
-其他代码需要监听 `CollectionChanged` 或调用 `ApplySnapshot` 时，继续使用 `ObservableCollection<T>`。
+已有的 `ObservableCollection<T>` 绑定可以继续使用。需要监听 `CollectionChanged` 或调用 `ApplySnapshot` 时，保留该类型。两种集合共用同一个 `BindCards` 方法。
 
 有入场动画时，框架会在布局后复核视口，只等待可见行。缓冲区仍在加载或视口高度为零时，都不会额外等待。没有转场时，强类型窗口在提交后的绘制前刷新中挂接行，打开操作完成时异步行可能还未就绪。
 
@@ -352,9 +358,18 @@ public ObservableList<ItemVm> Items { get; set; } = new();
 
 ### 更新列表
 
-控件只需绑定一次。项目对 VM 集合进行筛选或排序，修改单个行 VM 的属性即可更新对应字段。
+准备一个空背包和两个 ID 不同的 `ItemVm` 实例 `sword` 和 `shield`。调用 `BindCards` 后，在 UI 线程直接修改集合和物品属性。
 
-背包排序或收到服务器整表时，在 UI 线程对已绑定的集合调用 `ApplySnapshot`。用装备实例 ID 区分同型号物品。
+```csharp
+inventory.Items.Add(sword);
+inventory.Items.Add(shield);
+inventory.Items.Move(1, 0);
+sword.Text = "Iron Sword +1";
+```
+
+`ObservableList<T>` 按值报告新增和移动操作，避免为每次修改创建事件参数对象。`ItemVm.Text` 上的 `[FieldNotify]` 负责更新剑的名称。`InventoryVm.Items` 上的 `[FieldNotify]` 让你可以替换整个集合，无需重新绑定。
+
+如果服务器下发完整的有序装备列表，需要**按键应用快照**，将 `Equipment` 声明为 `System.Collections.ObjectModel` 中的 `ObservableCollection<EquipmentRowVm>`，在 UI 线程调用 `ApplySnapshot`。用装备实例 ID 区分同型号物品。
 
 ```csharp
 Equipment.ApplySnapshot(sortedItems,

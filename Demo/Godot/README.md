@@ -96,7 +96,7 @@ SelfTest 使用隔离档案，VerifySave 在独立进程检查重启状态。Cap
 
 创建 UIContext 即自动启用 MVVM，关闭 Context 时自动清理；Demo 不创建或释放 Runtime。
 
-大厅金币使用 Shared Asset 克隆；设置和装备详情使用节点独立实例；背包使用 ObservableCollection 与条目场景，筛选／排序由项目 VM 维护。购买确认由单个命令提交业务、等待关闭自身确认窗口，再展示奖励；VM 在命令完成后释放。背包和商店共用 `InventoryCard.tscn`，用 `Binder.Items` 绑定各页的数据。编辑器底部 View Bindings 仍可编辑序列化示例 `InventoryRow.tscn`，原始玩家模板位于 Assets/Mvvm。
+大厅金币使用 Shared Asset 克隆；设置和装备详情使用节点独立实例；背包使用 `ObservableCollection<T>`，通过 `ApplySnapshot` 同步筛选和排序结果。购买确认由单个命令提交业务、等待关闭自身确认窗口，再展示奖励；VM 在命令完成后释放。背包和商店共用 `InventoryCard.tscn`，用 `Binder.Items` 绑定各页的数据。编辑器底部 View Bindings 仍可编辑序列化示例 `InventoryRow.tscn`，原始玩家模板位于 Assets/Mvvm。
 
 在设置窗口拖动音量滑杆时，`this.GetBinder().TwoWay(volumeSlider, vm.AsSource().Volume)` 将输入写回 `Settings.Volume`。若改用 View Bindings，先移除代码绑定，再选择滑杆的 `Value` 和 `TwoWay`。代码补全依照控件的声明类型显示成员，例如 `HSlider` 可选 `Value`，`Label` 可选 `Text`，按钮命令使用 `button.Bindable().Click`。
 
@@ -104,7 +104,7 @@ SelfTest 使用隔离档案，VerifySave 在独立进程检查重启状态。Cap
 
 角色培养：进入角色详情并点击培养，先保存等级和属性，再暂停 Hero.Power 绑定播放战力／攻击数值增长，动画完成后显式 ResumeBinding 同步最新值。简化演出使用较短计数动画。
 
-打开商店并切换到「礼包」。该页使用 `ObservableList<ClientInventoryItemVm>`，装备页和材料页继续使用 `ObservableCollection<ClientInventoryItemVm>`。三页共用 `Binder.Items` 和同一套商品卡绑定。商店为每个商品指定打开购买详情的动作。卡片复用时，标题、图标和点击动作随当前商品切换。卡片颜色同时绑定商品 ID 和玩家金币。余额不足时卡片变暗，仍可点击查看详情。入场动画对整个 Pages 区域淡入，滚动复用不依赖固定的卡片节点名。
+打开商店并切换到「礼包」。该页使用新建列表默认推荐的 [`ObservableList<ClientInventoryItemVm>`](../../docs/site/manual/mvvm.md#自动复用的物品卡)，装备页和材料页继续使用 `ObservableCollection<ClientInventoryItemVm>`。三页共用 `Binder.Items` 和同一套商品卡绑定。商店为每个商品指定打开购买详情的动作。卡片复用时，标题、图标和点击动作随当前商品切换。卡片颜色同时绑定商品 ID 和玩家金币。余额不足时卡片变暗，仍可点击查看详情。入场动画对整个 Pages 区域淡入，滚动复用不依赖固定的卡片节点名。
 
 打开商店并选择商品，在数量框调整数量。`this.GetBinder().TwoWay` 监听数量框的浮点事件，提交时转为整数，写入当前订单的 `Quantity`。报价默认使用 `EndOfFrame`，同一帧的数量和余额变化只计算一次。数量框默认立即回显，确认按钮显式使用 `Immediate`，金币不足时立刻禁用确认。余额足够时点击「确认订单」，下一层使用刚刚提交的数量。
 

@@ -66,6 +66,8 @@ Related: [Setup and ownership](mvvm.md) · [API](../api/mvvm.md)
 
 For commands, choose None, Constant or SourcePath; the editor shows the business parameter type and checks compatibility. Commands without a business parameter have no parameter fields.
 
+For a new `Inventory.Items` source, use `ObservableList<ItemVm>` by default. Existing `ObservableCollection<ItemVm>` sources use the same **Collection** settings.
+
 1. Add a `ListView`. In Unity, assign `RowPrefab` and put `MvvmBindings` on the prefab root. In Godot, assign `RowTemplate` and add an `MvvmBindings` child directly under the scene root.
 2. In the parent binding table, choose **Collection**, select the **ListView** control and enter `Inventory.Items`. Set **ItemKey** to the row VM member name, such as `Id` or `InstanceId`. Expose the key to the generated accessor, for example `[FieldNotify] public int Id { get; set; }`. Every row needs a stable, unique, non-null value. Set manual sources in `OnInitializeAsync`. You can replace them later.
 3. Bind the row’s label to `Item.Title`. A button can use the parent command `Inventory.Select` with source parameter `Item.Id`. Preview displays sample data and skips command execution and writeback.
