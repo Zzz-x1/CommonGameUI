@@ -386,9 +386,15 @@ public class UINode : IUINode
 
     internal void SetInputLocked(bool locked) { _inputLocked = locked; ApplyState(); }
 
+    internal void PublishLocalState(bool visible, bool interactive)
+    {
+        _visible = _committedVisible = visible;
+        _interactive = interactive;
+    }
     internal void SetLocalState(bool visible, bool interactive)
     {
-        _visible = _committedVisible = visible; _interactive = interactive; ApplyState();
+        PublishLocalState(visible, interactive);
+        ApplyState();
     }
     internal void StageVisibility(bool visible) { _visible = visible; ApplyState(); }
     // A native ancestor can rewrite every descendant's input. Reapply child locks

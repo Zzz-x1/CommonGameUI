@@ -44,6 +44,7 @@ internal sealed partial class UIKernel(UIContext ui)
         internal readonly int Index = index;
         // The monotonically increasing acceptance order also identifies this slot generation.
         internal long Order;
+        internal int ChangeStart, ChangeEnd;
         internal object Key = null!;
         internal WindowRequest? Window, Retarget;
         internal NodeCommand? Node;
@@ -293,7 +294,9 @@ internal sealed partial class UIKernel(UIContext ui)
         slot.Protected = node;
         var disable = node.CanRouteInput;
         node.ProtectInput(true);
-        if (disable) node.Element?.SetInteractive(false);
+        // A retained page remains visible while covered. Its native children
+        // must observe the same lock as their parent until publication.
+        if (disable) node.ApplyInput();
     }
 
     private void Recycle(Slot slot)
@@ -490,8 +493,7 @@ internal sealed partial class UIKernel(UIContext ui)
     partial void AdvanceRegistered(long before);
     partial void PrepareRegistered(long before);
     partial void ValidateRegistered();
-    partial void WriteRegistered();
-    partial void CommitRegistered(ExceptionDispatchInfo? failure);
+    partial void CommitRegistered();
     partial void DeliverRegistered();
     partial void ShutdownRegistered();
 
@@ -548,17 +550,20 @@ internal sealed partial class UIKernel(UIContext ui)
             Publishing = true;
             if (_batch.Count != 0) Validate();
             ValidateRegistered();
-            var failure = Commit();
+            Commit();
             Publishing = false;
-            CommitRegistered(failure);
+            CommitRegistered();
             if (_batch.Count != 0 || _stop != null)
             {
                 Publishing = true;
                 ReleaseHeads();
                 Notify();
                 Publishing = false;
-                Cleanup();
             }
+            NotifyRegistered(long.MaxValue);
+            _registeredBatch.Clear();
+            _registeredInput = null;
+            if (_batch.Count != 0) Cleanup();
             Deliver();
             DeliverRegistered();
             if (ui.Root.State == NodeState.Ready) refresh?.Invoke();
@@ -859,7 +864,6 @@ internal sealed partial class UIKernel(UIContext ui)
         if (count != _batch.Count) _batch.RemoveRange(count, _batch.Count - count);
 
         RevalidateClosures();
-        _previousOwner = _nextOwner = ui.InputOwnerNode;
         // Check cancellation after all potentially reentrant validation diagnostics.
         foreach (var slot in _batch)
         {
@@ -867,7 +871,20 @@ internal sealed partial class UIKernel(UIContext ui)
             if (slot.Window?.Revoked == true) slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException());
             else if (slot.Token.IsCancellationRequested)
                 slot.Failure = ExceptionDispatchInfo.Capture(new OperationCanceledException(slot.Token));
-            else if (slot.Window?.Owner is ModalContainerNode)
+        }
+    }
+
+    private void StageChanges()
+    {
+        _changes.Clear();
+        _modalChanges.Clear();
+        _inputChange = null;
+        _registeredInput = null;
+        _previousOwner = _nextOwner = ui.InputOwnerNode;
+        foreach (var slot in _batch)
+        {
+            if (slot.Failure != null) continue;
+            if (slot.Window?.Owner is ModalContainerNode)
             {
                 _modalChanges.Add(slot);
                 if (slot.Key == ui.PendingModal || slot.Key == _previousOwner?.Parent) _inputChange = slot;
@@ -876,17 +893,26 @@ internal sealed partial class UIKernel(UIContext ui)
                 (panel.ClosingAll || slot.Current is { ChildrenCore.Count: > 0 } current && current.LocallyVisible != (panel.Next != null)))
                 _inputChange ??= slot;
         }
-        if (_inputChange != null)
+        if (ui.IsModalInputBlocked)
+            foreach (var queue in _registeredBatch)
+                if (queue.Ready && queue.CommitFailure == null && !queue.MixedClear &&
+                    queue.Owner is ModalContainerNode { OwnsInputBlock: true })
+                    _registeredInput = queue;
+        if (_registeredInput != null)
+            _nextOwner = _registeredInput.Entering ?? ui.ResolveModalInput(this);
+        else if (_inputChange != null)
             _nextOwner = ui.PendingModal != null ? ProjectedTop(ui.PendingModal) : ui.ResolveModalInput(this);
         foreach (var slot in _batch)
         {
             if (slot.Failure != null) continue;
+            slot.ChangeStart = _changes.Count;
             if (slot.Window is { } request)
             {
                 slot.Target = request.Next!;
                 if (request.Owner is ModalContainerNode || request.ClosingAll)
                 {
                     StageBatch(slot, request);
+                    slot.ChangeEnd = _changes.Count;
                     continue;
                 }
                 var old = slot.Current;
@@ -898,6 +924,7 @@ internal sealed partial class UIKernel(UIContext ui)
             }
             else if (slot.Current != slot.Target)
                 _changes.Add(new Change(slot, slot.Tabs, slot.Current, slot.Target, LifecycleReason.Switch, _nextOwner));
+            slot.ChangeEnd = _changes.Count;
         }
     }
 
@@ -977,15 +1004,28 @@ internal sealed partial class UIKernel(UIContext ui)
         finally { _writes.Clear(); }
     }
 
-    private ExceptionDispatchInfo RollbackWrites(Exception error)
+    private ExceptionDispatchInfo RollbackWrites(Exception error, int writeStart = 0, int moveStart = 0)
     {
         var failure = ExceptionDispatchInfo.Capture(error);
         ui.Report(error, "Display write");
-        for (int i = _writes.Count - 1; i >= 0; i--)
+        // Restore the original mounts before using captured sibling indices.
+        for (int i = _cacheMoves.Count - 1; i >= moveStart; i--)
+        {
+            var move = _cacheMoves[i];
+            try
+            {
+                move.Display.Reparent(move.Parent);
+                move.Display.RestoreOrder(move.Order);
+            }
+            catch (Exception secondary) { Stop(failure, secondary); }
+        }
+        _cacheMoves.RemoveRange(moveStart, _cacheMoves.Count - moveStart);
+        for (int i = _writes.Count - 1; i >= writeStart; i--)
         {
             try { _writes[i].Apply(true); }
             catch (Exception secondary) { Stop(failure, secondary); }
         }
+        _writes.RemoveRange(writeStart, _writes.Count - writeStart);
         return failure;
     }
 
@@ -998,72 +1038,109 @@ internal sealed partial class UIKernel(UIContext ui)
         display.Reparent(mount);
     }
 
-    private ExceptionDispatchInfo? Commit()
+    private void WriteChanges(Slot slot)
     {
-        // Cancellation is closed for the entire validated batch.
+        if (slot.Key is ModalContainerNode) WriteModal(slot);
+        var ownerChange = _inputChange?.Key is ModalContainerNode;
+        if (slot == _inputChange && (_previousOwner != _nextOwner || ownerChange &&
+            (ui.PendingModal != null || slot.Window!.Action != WindowAction.Expire || _previousOwner?.InputUnlocked == false)))
+            StageInput(ui.Root, true, ownerChange || ui.PendingModal == null);
+
+        for (int i = slot.ChangeStart; i < slot.ChangeEnd; i++)
+        {
+            var change = _changes[i];
+            if (change.Old != null)
+            {
+                WriteValue(change.Old, false, change.WasVisible, false);
+                foreach (var child in change.Old.ChildrenCore)
+                    StageInput(child, false, false, visible: false);
+            }
+            if (change.Next == null) continue;
+            if (!change.Nested && slot.Window is { NewOpening: true }) RaiseOpening(slot);
+            var target = change.Next;
+            if (slot.Window?.Previewing != true)
+                WriteValue(target, false, target.IsVisible, change.Visible);
+            var enabled = target.ButtonLocks == 0 && change.Active &&
+                (change.Nested ? slot.Enabled : CanEnable(target.Parent!));
+            if (!change.Nested) slot.Enabled = enabled;
+            WriteValue(target, true, false, enabled);
+            foreach (var child in target.ChildrenCore)
+                StageInput(child, change.Active, enabled, enabled, change.Visible);
+        }
+    }
+
+    private void ApplyOperation(Slot? slot, ContainerOperations? queue)
+    {
+        int writeStart = _writes.Count;
+        int moveStart = _cacheMoves.Count;
+        int activationStart = _activation.Count;
         try
         {
-            foreach (var modal in _modalChanges)
-                if (modal.Failure == null) WriteModal(modal);
-            var ownerChange = _inputChange?.Key is ModalContainerNode;
-            if (_previousOwner != _nextOwner || ownerChange &&
-                (ui.PendingModal != null || _inputChange!.Window!.Action != WindowAction.Expire || _previousOwner?.InputUnlocked == false))
-                StageInput(ui.Root, true, ownerChange || ui.PendingModal == null);
-            WriteRegistered();
-            foreach (var change in _changes)
-            {
-                var slot = change.Slot;
-                if (change.Old != null)
-                {
-                    WriteValue(change.Old, false, change.WasVisible, false);
-                    if (_inputChange != null && change.Old.Parent is PanelContainerNode)
-                        foreach (var child in change.Old.ChildrenCore)
-                            StageInput(child, false, false);
-                }
-                if (change.Next == null) continue;
-                if (!change.Nested && slot.Window is { NewOpening: true }) RaiseOpening(slot);
-                var target = change.Next;
-                if (slot.Window?.Previewing != true)
-                    WriteValue(target, false, target.IsVisible, change.Visible);
-                var enabled = target.ButtonLocks == 0 && change.Active &&
-                    (change.Nested ? slot.Enabled : !ownerChange && _previousOwner == _nextOwner
-                        ? target.Parent!.CanRouteInput : CanEnable(target.Parent!)) &&
-                    target.Element != null;
-                if (!change.Nested) slot.Enabled = enabled;
-                WriteValue(target, true, false, enabled);
-                if (_inputChange != null && target.Parent is PanelContainerNode)
-                    foreach (var child in target.ChildrenCore)
-                        StageInput(child, change.Active, enabled, enabled);
-            }
-            // Keep the original hierarchy through all input and visibility writes. A failed
-            // move restores the mounts first, so earlier order snapshots remain valid.
-            foreach (var slot in _batch)
-                if (slot.Failure == null) slot.Window?.MoveCachedDisplays(this);
-            foreach (var queue in _registeredBatch)
-                queue.MoveCachedDisplays(this);
+            if (slot != null) WriteChanges(slot);
+            if (queue != null) WriteRegistered(queue);
+            slot?.Window?.MoveCachedDisplays(this);
+            queue?.MoveCachedDisplays(this);
         }
         catch (Exception error)
         {
-            for (int i = _cacheMoves.Count - 1; i >= 0; i--)
+            var failure = RollbackWrites(error, writeStart, moveStart);
+            _activation.RemoveRange(activationStart, _activation.Count - activationStart);
+            if (slot != null) slot.Failure = failure;
+            if (queue != null) queue.CommitFailure = failure;
+        }
+    }
+
+    private void Commit()
+    {
+        // Background input depends on the final modal owner. Resolve that operation
+        // before staging any dependent writes. A rejection recomputes the owner
+        // against surviving requests without reopening the cancellation boundary.
+        StageChanges();
+        if (_registeredInput is { } queue && _stop == null)
+        {
+            ApplyOperation(null, queue);
+            if (queue.CommitFailure != null && _stop == null)
             {
-                var move = _cacheMoves[i];
-                try
-                {
-                    move.Display.Reparent(move.Parent);
-                    move.Display.RestoreOrder(move.Order);
-                }
-                catch (Exception secondary) { Stop(ExceptionDispatchInfo.Capture(error), secondary); }
+                try { ((ModalContainerNode)queue.Owner).ReleaseInputBlock(); }
+                catch (Exception secondary) { Stop(queue.CommitFailure, secondary); }
+                StageChanges();
             }
-            _cacheMoves.Clear();
-            var failure = RollbackWrites(error);
-            foreach (var change in _changes)
-                change.Slot.Failure = failure;
-            _changes.Clear();
-            _writes.Clear();
-            return failure;
+        }
+        while (_inputChange is { } owner && _stop == null)
+        {
+            ApplyOperation(owner, (owner.Result as MixedClear)?.Joint.Queue);
+            if (owner.Failure == null || _stop != null) break;
+            if (owner.Key == ui.PendingModal)
+            {
+                ui.PendingModal = null;
+                try { ui.Root.ApplyInput(); }
+                catch (Exception secondary) { Stop(owner.Failure, secondary); }
+            }
+            StageChanges();
+        }
+
+        // Both queues are in acceptance order. A mixed clear contributes one
+        // operation encompassing both presentations and all of its cache moves.
+        int registered = 0;
+        foreach (var slot in _batch)
+        {
+            ApplyRegisteredBefore(ref registered, slot.Order);
+            if (_stop != null) break;
+            if (slot.Failure == null && slot != _inputChange)
+                ApplyOperation(slot, (slot.Result as MixedClear)?.Joint.Queue);
+        }
+        ApplyRegisteredBefore(ref registered, long.MaxValue);
+        if (_stop != null)
+        {
+            RollbackWrites(_stop.SourceException);
+            foreach (var slot in _batch)
+                slot.Failure ??= _stop;
+            foreach (var registeredQueue in _registeredBatch)
+                if (registeredQueue.Ready) registeredQueue.CommitFailure ??= _stop;
         }
         _cacheMoves.Clear();
         _writes.Clear();
+        _changes.RemoveAll(static change => change.Slot.Failure != null);
 
         foreach (var change in _changes)
         {
@@ -1098,7 +1175,6 @@ internal sealed partial class UIKernel(UIContext ui)
             foreach (var change in _activation)
                 change.Node.PublishedActive = change.Active;
         }
-        return null;
     }
 
     private void Dequeue(Slot slot)
@@ -1210,6 +1286,7 @@ internal sealed partial class UIKernel(UIContext ui)
         }
         foreach (var change in _changes)
         {
+            NotifyRegistered(change.Slot.Order);
             change.Old?.DispatchPageExit(change.Exit!);
             if (!change.Nested && !change.Removal) change.Slot.Window?.NotifyClose();
             if (change.Enter != null)

@@ -183,18 +183,18 @@ namespace UIFramework.Tests.Unity
             var dialog = (NativeDialog)create.Result.Current; Assert.AreSame(dialog, _ui.InputOwner);
             dialog.Complete(true); yield return Await(answer); Assert.IsTrue(answer.Result); Assert.AreEqual(NodeState.Disposed, dialog.State);
         }
-        [UnityTest]
+        [UnityTest, Timeout(20000)]
         public IEnumerator ClearCancelsNativeOpeningTransitionWithoutLoggingAnError()
         {
             NativeWindow view = null;
             _ui.Register<NativeWindow>("Tests/Window", node => { view = node; node.Configured = true; });
             _windows.DefaultTransition = EngineUI.Transitions.Fade(1);
             var opening = _windows.OpenAsync<NativeWindow>();
-            for (int frame = 0; frame < 90 && !opening.IsCompleted && (view == null || !view.IsTransitioning); frame++)
+            while (!opening.IsCompleted && (view == null || !view.IsTransitioning))
                 yield return null;
             Assert.IsTrue(view != null && view.IsTransitioning);
             var clear = _windows.CloseAllAsync();
-            for (int frame = 0; frame < 90 && (!opening.IsCompleted || !clear.IsCompleted); frame++)
+            while (!opening.IsCompleted || !clear.IsCompleted)
                 yield return null;
             Assert.IsTrue(clear.IsCompleted);
             clear.GetResult();

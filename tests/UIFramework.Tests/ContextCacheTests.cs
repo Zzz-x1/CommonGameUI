@@ -207,6 +207,49 @@ public sealed class ContextCacheTests
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MixedClearRestoresAllItsCacheMovesAndKeepsAnIndependentClose(bool failTyped)
+    {
+        var host = new ManualHost();
+        await using var ui = new UIContext(host, new Assets(), host);
+        var panels = new PanelContainerNode();
+        var other = new PanelContainerNode();
+        await panels.AttachAsync(ui.Root, "Screens", new Display());
+        await other.AttachAsync(ui.Root, "Other", new Display());
+        ui.Register(() => new Card(), "Card", cacheMode: NodeCacheMode.KeepAlive);
+        var definition = new Window<Room, string>("Room", cacheMode: NodeCacheMode.KeepAlive);
+        var registered = panels.OpenAsync<Card>();
+        var independent = other.OpenAsync(definition, "Other");
+        host.Tick();
+        var card = await registered;
+        var separate = independent.GetResult().View;
+        var open = panels.OpenAsync(definition, "Room");
+        host.Tick();
+        var room = open.GetResult().View;
+        var failedMove = (Display)(failTyped ? room.Element! : card.Element!);
+        var error = failedMove.MoveFailure = new IOException("cache reparent");
+        var close = independent.GetResult().CloseAsync();
+        var clear = panels.CloseAllAsync();
+        host.Tick();
+
+        Assert.Same(error, Assert.Throws<IOException>(clear.GetResult));
+        close.GetResult();
+        Assert.True(separate.IsCached);
+        Assert.Same(ui.CacheRoot.Element, ((Display)separate.Element!).Mount);
+        Assert.Equal(1, separate.Closes);
+        Assert.Equal(2, panels.Children.Count);
+        Assert.Equal(0, room.Closes);
+        foreach (var child in new UINode[] { card, room })
+        {
+            var display = (Display)child.Element!;
+            Assert.Same(panels, child.Parent);
+            Assert.Same(panels.Element, display.Mount);
+            Assert.True(child.IsInteractive && display.Interactive && display.Visible);
+        }
+    }
+
     [Fact]
     public Task LateFailureReplacingAnOlderEntryCannotEvictTheNextOpening()
     {

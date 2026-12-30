@@ -27,7 +27,8 @@ public abstract partial class ContainerNode : UINode
     {
         if (child?.State != NodeState.Ready) return;
         var shown = IsPresented(child);
-        child.SetLocalState(shown, shown);
+        if (_operations?.DisplayApplied == true) child.PublishLocalState(shown, shown);
+        else child.SetLocalState(shown, shown);
     }
     private protected Task RecoverPresentationAsync(Exception primary, UINode? child) =>
         Context.CleanupAsync(primary, () => { CommitState(() => ApplyPresentation(child)); return Task.CompletedTask; });
@@ -143,6 +144,7 @@ public abstract partial class ContainerNode : UINode
     protected virtual void OnOperationLockChanged(bool locked) { }
     private bool _operationLocked;
     private PresentationSession? _panelExit;
+    internal bool ExitingPanel => _panelExit != null;
     private Task? _notification;
     private void LockOperation(bool locked, PresentationSession? exiting = null)
     {
@@ -161,6 +163,7 @@ public abstract partial class ContainerNode : UINode
                 if (node.Presentation == session && node.State == NodeState.Ready && node.IsVisible)
                     Context.Notify(node.ApplyInput, locked ? "Protect panel input" : "Restore panel input");
             }
+            else if (!locked && _operations?.DisplayApplied == true) ProtectInput(false);
             else SetInputLocked(locked);
             OnOperationLockChanged(locked);
         }
@@ -237,7 +240,8 @@ public abstract partial class ContainerNode : UINode
             ApplyPresentation(entering);
             if (entering != null) entering.HasEntered = true;
             LockOperation(false);
-            var modalChanged = Context.ReconcileModalInput(closingModal, restoreFocus);
+            var modalChanged = Context.ReconcileModalInput(closingModal, restoreFocus,
+                apply: this is not ModalContainerNode || !Operations.DisplayApplied);
             Context.FocusAfterChange(this, exiting, entering, FocusBeforeOperation, modalChanged);
             FocusBeforeOperation = null;
         }
@@ -707,7 +711,7 @@ public partial class ModalContainerNode : ContainerNode
     private IUIBackdrop? _sharedBackdrop;
     private bool _backdropLocked;
     private bool _dismissPending;
-    private bool _ownsInputBlock;
+    internal bool OwnsInputBlock { get; private set; }
     public ModalBackdropMode BackdropMode { get { VerifyAccess(); return field; } private set; } = ModalBackdropMode.Shared;
     public IUIBackdrop? CurrentBackdrop { get { VerifyAccess(); return Top?.Backdrop ?? _modals.LastOrDefault()?.Backdrop; } }
     public IUINode? Current { get { VerifyAccess(); return Top?.Instance ?? CurrentNode?.Owner; } }
@@ -781,13 +785,26 @@ public partial class ModalContainerNode : ContainerNode
         // Closing a retained modal only locks its own branch.
         var block = locked && (Context.InputOwnerNode?.Parent == this ||
             _modals.Count == 0 && Context.InputOwnerNode == null && Context.PendingModal == null);
-        if (block != _ownsInputBlock)
+        var staged = !locked && Queue?.DisplayApplied == true;
+        if (block != OwnsInputBlock)
         {
-            _ownsInputBlock = block;
-            if (block) Context.BeginModalInputBlock(); else Context.EndModalInputBlock();
+            OwnsInputBlock = block;
+            if (block) Context.BeginModalInputBlock(); else Context.EndModalInputBlock(apply: !staged);
         }
-        UpdateBackdropInput();
+        if (!staged) UpdateBackdropInput();
     }
+    internal void ReleaseInputBlock()
+    {
+        if (!OwnsInputBlock) return;
+        OwnsInputBlock = false;
+        Context.EndModalInputBlock();
+    }
+
+    internal static IUIBackdrop? BackdropFor(UINode node)
+    {
+        return (node.Presentation as ModalRecord)?.Backdrop;
+    }
+
     internal void UpdateBackdropInput(bool updateVisibility = true)
     {
         if (Top != null)
@@ -881,10 +898,10 @@ public partial class ModalContainerNode : ContainerNode
                     node.Element?.BringToFront();
                 }
                 participants.Token.ThrowIfCancellationRequested();
+                ((ModalRecord)node.Presentation!).Backdrop = backdrop;
                 await PrepareChangeAsync(null, enter, participants.Token, playAnimation, TransitionDirection.None,
                     createdBackdrop ? token => backdrop!.ShowAsync(playAnimation, token) : null,
                     createdBackdrop ? () => RestoreBackdrop(backdrop!, true) : null);
-                node.Element?.BringToFront();
                 participants.Token.ThrowIfCancellationRequested();
                 VerifyActiveForOpen();
                 if (Context.InputOwnerNode != null && Context.InputOwnerNode.Parent != this)
@@ -902,7 +919,6 @@ public partial class ModalContainerNode : ContainerNode
             }
             var record = (ModalRecord)node.Presentation!;
             record.Focus = focus;
-            record.Backdrop = backdrop;
             _modals.Add(record);
             if (_modals.Count == 1) Context.TrackModal(this, true);
             if (BackdropMode == ModalBackdropMode.Shared && !ReferenceEquals(_sharedBackdrop, backdrop))
@@ -1013,19 +1029,8 @@ public partial class ModalContainerNode : ContainerNode
             if (_modals.Count == 0) Context.TrackModal(this, false);
             foreach (var entry in removed) { entry.Focus = default; MarkClosed(entry.Node); }
             Exception? first = null;
-            void Attempt(Action action)
-            {
-                try { action(); }
-                catch (Exception ex)
-                { Context.Report(ex, "Modal return completion"); if (first == null) first = ex; else UIFailure.AddSecondary(first, ex); }
-            }
             foreach (var entry in removed)
-            {
-                Attempt(() => CommitState(() => ApplyPresentation(entry.Node)));
-                if (BackdropMode == ModalBackdropMode.PerModal && entry.Backdrop is { } backdrop)
-                    Attempt(() => CommitState(() => { backdrop.SetVisible(false); backdrop.SetInteractive(false); }));
-            }
-            Attempt(() => CommitState(OrderBackdrops));
+                ApplyPresentation(entry.Node);
             try
             {
                 CompleteChange(exit, current, exit, null, null,

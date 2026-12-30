@@ -277,13 +277,13 @@ public sealed class UIContext : IAsyncDisposable
         return current;
     }
 
-    internal bool ReconcileModalInput(ModalContainerNode? closing = null, object? restoreFocus = null)
+    internal bool ReconcileModalInput(ModalContainerNode? closing = null, object? restoreFocus = null, bool apply = true)
     {
         var previous = InputOwnerNode;
         var current = ResolveModalInput();
         if (ReferenceEquals(previous, current)) return false;
         InputOwnerNode = current;
-        Root.ApplyState();
+        if (apply) Root.ApplyState();
         if (previous is WindowViewBase || current is WindowViewBase) return true;
         if (current != null)
         {
@@ -422,11 +422,12 @@ public sealed class UIContext : IAsyncDisposable
     private int _modalInputBlocks;
     internal bool IsModalInputBlocked => _modalInputBlocks != 0;
     internal void BeginModalInputBlock() { _modalInputBlocks++; Root.SetInputLocked(true); }
-    internal void EndModalInputBlock()
+    internal void EndModalInputBlock(bool apply = true)
     {
         if (_modalInputBlocks <= 0) throw new InvalidOperationException("Modal input block is unbalanced.");
         _modalInputBlocks--;
-        Root.SetInputLocked(_modalInputBlocks != 0);
+        if (apply) Root.SetInputLocked(_modalInputBlocks != 0);
+        else Root.ProtectInput(_modalInputBlocks != 0);
     }
 
     public void Register<T>(string resource, Action<T>? configure = null, WindowInstanceMode windowMode = WindowInstanceMode.Single, NodeCacheMode cacheMode = NodeCacheMode.None) where T : class, IUINode =>

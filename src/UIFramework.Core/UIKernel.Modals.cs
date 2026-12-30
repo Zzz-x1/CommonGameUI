@@ -6,6 +6,7 @@ internal sealed partial class UIKernel
     private readonly List<(UINode Node, bool Active)> _activation = new();
     private readonly List<Slot> _modalChanges = new();
     private Slot? _inputChange;
+    private ContainerOperations? _registeredInput;
     private UINode? _previousOwner, _nextOwner;
 
     internal void Recheck(ModalContainerNode modal)
@@ -73,11 +74,15 @@ internal sealed partial class UIKernel
             BlockBackground(child);
     }
 
-    private static bool CanEnable(UINode node)
+    private bool CanEnable(UINode node)
     {
         for (var parent = node; parent != null; parent = parent.Parent)
-            if (!parent.InputUnlocked || !parent.CanActivate) return false;
-        return true;
+        {
+            if (!parent.CanActivate || !UIContext.AllowsInput(parent, _nextOwner)) return false;
+            if (parent.InputUnlocked || parent == ui.Root && _registeredInput != null) continue;
+            if (parent is not ContainerNode { Queue.Ready: true, ButtonLocks: 0 }) return false;
+        }
+        return _inputChange?.Key is ModalContainerNode || ui.PendingModal == null;
     }
 
     private Slot? ModalChange(ModalContainerNode modal)
@@ -91,6 +96,7 @@ internal sealed partial class UIKernel
     // mutating any node before the batch's native writes have succeeded.
     internal UINode? ProjectedTop(ModalContainerNode modal)
     {
+        if (_registeredInput?.Owner == modal) return _registeredInput.Entering;
         var change = ModalChange(modal);
         var top = change != null ? change.Window!.Next : modal.Current?.Node;
         if (top?.State != NodeState.Ready || change == null && !top.LocallyVisible) return null;
@@ -167,32 +173,33 @@ internal sealed partial class UIKernel
         }
     }
 
-    // Only a change of modal ownership can affect otherwise untouched branches.
-    // Never rewrite a node whose visibility is already part of the batch.
-    private void StageInput(UINode node, bool active, bool enabled, bool ancestorEnabled = false)
+    // A page owns its ordinary descendants. Embedded tabs and other scheduled
+    // pages have separate change records. Only a modal change visits the root.
+    private void StageInput(UINode node, bool active, bool enabled, bool ancestorEnabled = false, bool? visible = null)
     {
-        if (!node.LocallyVisible) return;
+        if (!node.LocallyVisible || node == _registeredInput?.Owner || node is EmbeddedTabs && visible.HasValue) return;
         foreach (var change in _changes)
             if (change.Old == node || change.Next == node) return;
+        if (visible.HasValue) WriteValue(node, false, node.IsVisible, visible.Value);
         active &= node.LocallyActive && UIContext.AllowsInput(node, _nextOwner);
         var changeSlot = node.Parent is ModalContainerNode parent ? ModalChange(parent) : null;
         enabled &= active && (node == changeSlot?.Window?.Next
             ? node.ButtonLocks == 0 && changeSlot.Window.Destination?.Dialog?.Settled != true
-            : node.InputUnlocked);
+            : node.InputUnlocked || node == ui.Root && _registeredInput != null);
         if (node is ModalContainerNode retained && retained.CurrentBackdrop is { } mask &&
             (ModalChange(retained) is not { } update || update.Window!.Next == retained.Current?.Node))
         {
             var owned = retained == _previousOwner?.Parent;
             if (owned != (retained == _nextOwner?.Parent)) WriteBackdrop(mask, true, owned);
         }
-        if (node.PublishedActive != active) _activation.Add((node, active));
+        if (_inputChange != null && node.PublishedActive != active) _activation.Add((node, active));
         // Enabling a native parent may also enable a locked child (Godot).
         var previous = node.CanRouteInput;
         if (ancestorEnabled && !previous && !enabled) node.Element?.SetInteractive(false);
         else WriteValue(node, true, previous, enabled);
         if (node.Element != null) ancestorEnabled = enabled && (ancestorEnabled || !previous);
         foreach (var child in node.ChildrenCore)
-            StageInput(child, active, enabled, ancestorEnabled);
+            StageInput(child, active, enabled, ancestorEnabled, visible);
     }
 
     private void PublishModal(Slot slot)

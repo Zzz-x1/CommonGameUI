@@ -191,7 +191,8 @@ public sealed class TabKernelTests(ITestOutputHelper output)
         var error = new Exception();
         var secondary = new Exception();
         UIKernel.Receipt cleanup = default;
-        a.Target.Enter = b.Target.Enter = () => trace.Add("unexpected");
+        a.Target.Enter = () => trace.Add($"enter {a.Tabs.CurrentName} {b.Tabs.CurrentName}");
+        b.Target.Enter = () => trace.Add("unexpected");
         var left = k.SwitchAsync(a.Tabs, "Materials");
         var right = k.SwitchAsync(b.Tabs, "Graphics", cleanup: r => cleanup = r);
         a.A.Write = (input, value) => trace.Add($"A{input}{value}");
@@ -212,6 +213,7 @@ public sealed class TabKernelTests(ITestOutputHelper output)
                 frames.Add(frame);
                 return ex;
             }
+            frames.Add(frame);
             return null;
         }
         var one = Read(left);
@@ -221,22 +223,29 @@ public sealed class TabKernelTests(ITestOutputHelper output)
             frames.Add(-frame++);
         }
         k.Advance(Refresh);
-        Assert.Equal(new[] { "ATrueFalse", "CTrueFalse", "AFalseFalse", "BFalseTrue", "BTrueTrue", "CFalseFalse", "DFalseTrue", "DTrueTrue",
-            "DTrueFalse", "DFalseFalse", "CFalseTrue", "BTrueFalse", "BFalseFalse", "AFalseTrue", "ATrueTrue", "CTrueTrue" }, trace);
-        Assert.Same(a.Old, a.Tabs.Current);
-        Assert.Same(b.Old, b.Tabs.Current);
-        Assert.True(a.A.Visible && b.A.Visible && a.A.Input && b.A.Input);
-        Assert.False(a.B.Visible || b.B.Visible || a.B.Input || b.B.Input);
-        Assert.False(right.IsCompleted);
-        Assert.Same(error, await one);
-        Assert.Contains("SetInteractive", error.StackTrace);
-        var retry = k.SwitchAsync(a.Tabs, "Materials");
-        k.Advance(Refresh);
-        await retry;
-        cleanup.Complete(secondary);
-        k.Advance(Refresh);
+        try
+        {
+            Assert.Equal(new[] { "ATrueFalse", "CTrueFalse", "AFalseFalse", "BFalseTrue", "BTrueTrue", "CFalseFalse", "DFalseTrue", "DTrueTrue",
+                "DTrueFalse", "DFalseFalse", "CFalseTrue", "CTrueTrue", "enter Materials Audio" }, trace);
+            Assert.Same(a.Target, a.Tabs.Current);
+            Assert.Same(b.Old, b.Tabs.Current);
+            Assert.True(a.B.Visible && b.A.Visible && a.B.Input && b.A.Input);
+            Assert.False(a.A.Visible || b.B.Visible || a.A.Input || b.B.Input);
+            Assert.False(right.IsCompleted);
+            Assert.True(one.IsCompletedSuccessfully);
+            Assert.Null(await one);
+            Assert.Contains("SetInteractive", error.StackTrace);
+            var retry = k.SwitchAsync(a.Tabs, "Equipment");
+            k.Advance(Refresh);
+            await retry;
+        }
+        finally
+        {
+            cleanup.Complete(secondary);
+            k.Advance(Refresh);
+        }
         Assert.Same(error, await two);
-        Assert.Same(error, await Assert.ThrowsAsync<Exception>(async () => await left));
+        Assert.Same(error, await Assert.ThrowsAsync<Exception>(async () => await right));
         Assert.Equal(new[] { 10, -10, -11, 12, -12 }, frames);
         Assert.Equal(new[] { error, secondary }, adapter.Errors);
         Assert.Same(secondary, Assert.Single(UIFailure.GetSecondaryExceptions(error)));

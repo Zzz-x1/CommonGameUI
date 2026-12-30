@@ -14,6 +14,20 @@ When `CloseAllAsync()` cancels a pending `OpenAsync()`, awaiting the open throws
 
 Several callers can await the same `UIOperation`. The framework runs pending `OnCompleted` callbacks in registration order. If a callback throws synchronously, the framework logs the error and continues notifying the other callers. The operation keeps its original outcome. A callback registered manually after completion runs immediately and any exception goes directly to the caller.
 
+## When one request fails
+
+Suppose two stacks open pages in the same frame.
+
+```csharp
+var inventory = left.PushAsync<InventoryView>();
+var equipment = right.PushAsync<EquipmentView>();
+await Task.WhenAll(inventory, equipment);
+```
+
+If the engine throws while enabling a child control in Equipment and the previous state can be restored, the right stack keeps its previous page. Inventory still opens. The first entry notification sees both stacks in their final state. `Task.WhenAll` reports the failure to the caller. The `inventory` task still succeeds.
+
+A single `CloseAllAsync()` or `PopToAsync()` can affect several windows. Those changes succeed or roll back together, including a clear that covers both typed and registered windows. A later open has its own outcome. If several callers share one close, each caller still waiting receives the outcome of that close.
+
 ## Usage
 
 Await tasks directly or observe them from the frame entry. Dispose Context before destroying engine mounts.
@@ -76,8 +90,8 @@ await Task.WhenAll(closeLeft.AsTask(), closeRight.AsTask());
 - Requests canceled in the queue never start. Withdrawing the last ordinary close request during exit allows the window to recover unless [required dialog cleanup](modals-and-dialogs.md#when-an-answer-takes-effect) remains. Disposing a parent still cleans up its subtree.
 - When a registered page exits, the framework cancels active and queued requests in its child containers. It waits for child animations to stop writing and clean up before playing the exit. New child requests during that interval are cancelled. Reopening a cached page preserves the last committed tab.
 - [Transition effects](transitions.md) are optional. If an effect fails or cancels itself, the framework logs the original exception. Other effects and the window operation continue.
-- If window loading, required layout or native state changes fail, the framework attempts to restore the previous state and propagates the original error. Unsafe visibility, input or order restoration blocks further affected operations and requires explicit disposal.
-- Errors in notifications or cleanup after commit preserve the committed state. Use `UIFailure` to inspect secondary cleanup errors.
+- If loading, required layout or native writes fail, the affected operation reports the original error after cleanup. If the framework cannot safely restore visibility, input or hierarchy, dispose and rebuild the affected `UIContext`.
+- After publication, synchronous notification exceptions are logged and the remaining notifications continue. Required cleanup failures still reach the caller. Neither undoes the published change. Use `UIFailure.GetSecondaryExceptions(error)` to inspect additional errors.
 - Avoid Wait/Result and unobserved tasks. Frame observers read only completed results.
 - External duplicate Dispose shares its outcome. Lifecycle callbacks cannot dispose their node/ancestors.
 

@@ -140,8 +140,11 @@ internal sealed class ContainerOperations(ContainerNode owner)
     internal long Order { get; private set; }
     internal ContainerNode Owner => owner;
     internal UINode? Entering { get; private set; }
-    internal bool CanEnable => _validated && _commit != null && owner.IsActive && owner.ButtonLocks == 0 &&
-        owner.Presentation is not { Exiting: true } && (owner is ModalContainerNode || owner.Parent?.CanRouteInput == true);
+    internal bool Ready => _validated && _commit != null;
+    internal bool MixedClear => _active?.Joint != null;
+    internal bool DisplayApplied { get; private set; }
+    internal ExceptionDispatchInfo? CommitFailure;
+    internal UINode? Leaving => _active?.Leaving;
     internal bool IsBusy => _idle != null;
     internal bool JointPending => _active?.Joint is { Joined: false, Failure: null };
     internal bool JointCanceled => _active?.Token.IsCancellationRequested == true || _commitLifetime.IsCancellationRequested;
@@ -579,7 +582,7 @@ internal sealed class ContainerOperations(ContainerNode owner)
         _validated = Reconcile() && !_commitLifetime.IsCancellationRequested && !JointPending;
     }
 
-    internal void Publish(ExceptionDispatchInfo? failure = null)
+    internal void Publish()
     {
         if (_commit == null || !_stopping && JointPending && !JointCanceled && _execution?.IsCancellationRequested != true) return;
         var commit = _commit;
@@ -590,8 +593,12 @@ internal sealed class ContainerOperations(ContainerNode owner)
         try
         {
             if (_active?.Joint?.Failure is { } jointError) commit.TrySetException(jointError.SourceException);
-            else if (_validated && failure != null) commit.TrySetException(failure.SourceException);
-            else commit.TrySetResult(true);
+            else if (CommitFailure != null) commit.TrySetException(CommitFailure.SourceException);
+            else
+            {
+                DisplayApplied = _validated;
+                commit.TrySetResult(true);
+            }
         }
         finally { _advancing = false; }
     }
@@ -638,6 +645,8 @@ internal sealed class ContainerOperations(ContainerNode owner)
         _execution?.Dispose();
         _execution = null;
         _error = null;
+        CommitFailure = null;
+        DisplayApplied = false;
         _finished = _restart = _validated = _published = false;
         if (_pending.Count != 0) Wake();
         RetireIfIdle();

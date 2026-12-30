@@ -1,5 +1,3 @@
-using System.Runtime.ExceptionServices;
-
 namespace UIFramework;
 
 // Registered containers keep their Task-based preparation hooks. Only the kernel
@@ -67,27 +65,76 @@ internal sealed partial class UIKernel
             queue.Validate();
     }
 
-    partial void WriteRegistered()
+    private void ApplyRegisteredBefore(ref int index, long before)
     {
-        // Visibility is already staged by TransitionFlow. The last write enables
-        // input, so record it in the same undo buffer as typed windows.
-        foreach (var queue in _registeredBatch)
+        while (_stop == null && index < _registeredBatch.Count && _registeredBatch[index].Order < before)
         {
-            if (!queue.CanEnable) continue;
-            if (queue.Owner is not PanelContainerNode || queue.Entering != null)
-                WriteValue(queue.Owner, true, false, true);
-            if (queue.Entering is { InputUnlocked: true } target)
-                WriteValue(target, true, false, true);
+            var queue = _registeredBatch[index++];
+            if (queue.Ready && !queue.MixedClear && queue != _registeredInput && queue.CommitFailure == null)
+                ApplyOperation(null, queue);
         }
     }
 
-    partial void CommitRegistered(ExceptionDispatchInfo? failure)
+    private void WriteRegistered(ContainerOperations queue)
+    {
+        if (!queue.Ready) return;
+        var owner = queue.Owner;
+        // A scoped panel exit protects just the outgoing window. Its siblings
+        // were never locked. Clear may still have several visible panels.
+        if (queue.Removed != null)
+        {
+            foreach (var entry in queue.Removed)
+                if (!entry.Ended && entry.Node.IsVisible)
+                    WriteValue(entry.Node, false, true, false);
+        }
+        if (owner.ExitingPanel) return;
+
+        bool enabled = owner.CanActivate && owner.ButtonLocks == 0 && owner.Presentation is not { Exiting: true } &&
+            UIContext.AllowsInput(owner, _nextOwner) && CanEnable(owner.Parent!);
+        if (queue == _registeredInput) StageInput(ui.Root, true, true);
+        if (owner is ModalContainerNode dialogs && queue.Entering is { } destination)
+        {
+            if (queue.Leaving == null && !CanPublishDialog(dialogs))
+                throw new InvalidOperationException("Cannot publish a dialog in an inactive container.");
+            if (ModalContainerNode.BackdropFor(destination) is { } backdrop)
+            {
+                if (queue.Leaving != null && dialogs.BackdropMode == ModalBackdropMode.Shared) Raise(backdrop);
+                if (enabled) WriteBackdrop(backdrop, true, false);
+            }
+            if (destination.Element != null) Raise(destination.Element);
+        }
+        WriteValue(owner, true, false, enabled);
+        foreach (var child in owner.ChildrenCore)
+        {
+            if (!child.IsVisible || child == queue.Leaving) continue;
+            if (owner is ModalContainerNode && child != queue.Entering) continue;
+            if (owner is PanelContainerNode && queue.Removed != null && child.Presentation != null) continue;
+            var activate = enabled && (child == queue.Entering || child.LocallyActive) &&
+                UIContext.AllowsInput(child, _nextOwner) && child.InputUnlocked;
+            WriteValue(child, true, false, activate);
+            foreach (var nested in child.ChildrenCore)
+                StageInput(nested, activate, activate, activate);
+        }
+    }
+
+    partial void CommitRegistered()
     {
         foreach (var queue in _registeredBatch)
-            queue.Publish(failure);
-        foreach (var queue in _registeredBatch)
-            queue.Notify();
-        _registeredBatch.Clear();
+            queue.Publish();
+        _registeredIndex = 0;
+    }
+
+    private void NotifyRegistered(long before)
+    {
+        while (_registeredIndex < _registeredBatch.Count && _registeredBatch[_registeredIndex].Order < before)
+        {
+            // Registered callbacks resume the container's operation driver,
+            // which also runs the post-commit cleanup.
+            bool publishing = Publishing;
+            Publishing = false;
+            try { _registeredBatch[_registeredIndex++].Notify(); }
+            finally { Publishing = publishing; }
+        }
     }
 
     partial void DeliverRegistered()

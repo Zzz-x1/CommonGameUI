@@ -50,8 +50,8 @@ With this project closed, run `./run-headless.sh` using Unity CLI. Set `UNITY_CL
 
 ## Unity 2022.3 适配包
 
-此项目内置 [fbbd994](https://github.com/Zzz-x1/CommonGameUI/tree/fbbd99459185e7dfff14215c1c6a91d35b8a752f) 的适配器源码与程序集，包配置使用 uGUI 1.0.0。修改仓库的 `src/` 不会自动更新此副本。
+此项目内置 [fbbd994](https://github.com/Zzz-x1/CommonGameUI/tree/fbbd99459185e7dfff14215c1c6a91d35b8a752f) 的适配器源码和 MVVM 程序集，包配置使用 uGUI 1.0.0。内置的 `UIFramework.Core.dll` 与仓库中的 Unity 包同步，包含按操作回滚的修复。更新内核时，需同时复制 DLL 和 PDB 到这两个包。
 
 ## Package snapshot
 
-This standalone Unity 2022.3 benchmark embeds the [CommonGameUI fbbd994](https://github.com/Zzz-x1/CommonGameUI/tree/fbbd99459185e7dfff14215c1c6a91d35b8a752f) adapter sources and assemblies. Package metadata and assembly references target uGUI 1.0.0. The Unity 6 demo and framework sources remain separate. Changes under `src/` do not automatically update this snapshot.
+This standalone Unity 2022.3 benchmark embeds the [CommonGameUI fbbd994](https://github.com/Zzz-x1/CommonGameUI/tree/fbbd99459185e7dfff14215c1c6a91d35b8a752f) adapter sources and MVVM assemblies with uGUI 1.0.0. The embedded `UIFramework.Core.dll` matches the repository’s Unity package and includes per-operation rollback. When updating Core, copy the DLL and PDB to both packages.

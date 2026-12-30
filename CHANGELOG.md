@@ -2,6 +2,9 @@
 
 ## 未发布 / Unreleased
 
+- 同帧的独立操作分别处理写入失败。子节点启用交互失败且可恢复时，原窗口和历史保持不变，其他成功的操作照常发布。一次清空或返回涉及的窗口仍一起提交或回滚。
+- Independent operations in the same frame now handle write failures separately. A recoverable failure while enabling a child keeps the previous page and history intact. Other successful operations still publish together. A single clear or return still succeeds or rolls back as a unit.
+
 - **破坏性变更**　列表统一使用 `ListView`。旧代码用 `Binder.Items` 替换 `BindCollection`。已有场景需将 Collection 目标改为 `ListView`，在控件上设置行模板并指定唯一键。参见[列表迁移](docs/site/manual/mvvm.md#列表迁移)。
 - **Breaking change**　Use `ListView` with `Binder.Items` in place of `BindCollection`. Retarget saved Collection bindings to a `ListView`, move the row template to the control and specify a unique key. See [Migrating lists](docs/site/en/manual/mvvm.md#migrating-lists).
 

@@ -431,7 +431,7 @@ public sealed class WindowKernelTests
     }
 
     [Fact]
-    public async Task TabAndPanelRollbackTogether()
+    public async Task FailedPanelDoesNotUndoTabSwitch()
     {
         await using var ui = await Create();
         var tabs = new TabContainerNode();
@@ -446,9 +446,11 @@ public sealed class WindowKernelTests
         var view = new Item { Applied = () => loader.Resources.Single().Element.EnableFailure = error };
         var open = windows.OpenAsync(new Window<Item, int>("Item", () => view), 7);
         host.Tick();
-        Assert.Same(error, Assert.Throws<Exception>(change.GetResult));
+        change.GetResult();
         Assert.Same(error, Assert.Throws<Exception>(() => open.GetResult()));
-        Assert.Equal("A", tabs.CurrentName);
+        Assert.Equal("B", tabs.CurrentName);
+        Assert.True(tabs.Current!.IsInteractive);
+        Assert.Empty(windows.Children);
         Assert.True(view.Token.IsCancellationRequested);
         Assert.Equal(1, loader.Resources.Single().Releases);
         Assert.Same(error, Assert.Single(host.Errors));

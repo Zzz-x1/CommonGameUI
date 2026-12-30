@@ -436,7 +436,7 @@ internal sealed partial class WindowRequest
         if (Owner is EmbeddedTabs group) group.Selected = _page;
         if (StackReturn)
         {
-            // Snapshot surviving entries only after the whole batch's native writes succeeded.
+            // Snapshot surviving entries after the native writes for this return succeed.
             var history = Owner.Openings;
             for (int i = history.Count - 1; i >= 0 && history[i] != Opening; i--)
             {

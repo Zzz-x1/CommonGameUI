@@ -376,7 +376,7 @@ public sealed class CloseAllTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FailedNativeInputWriteInTheSameCommitRollsBackEveryPanel(bool mixed)
+    public async Task FailedIndependentPushDoesNotUndoPanelClear(bool mixed)
     {
         await using var ui = await Create();
         CounterView? registered = null;
@@ -394,13 +394,13 @@ public sealed class CloseAllTests
         var clear = panels.CloseAllAsync();
         var result = stack.PushAsync(new Window<Failure>("Failure", () => display));
         host.Tick();
-        Assert.Same(error, Assert.Throws<IOException>(clear.GetResult));
+        clear.GetResult();
         Assert.Same(error, Assert.Throws<IOException>(() => result.GetResult()));
-        Assert.True(first.IsInteractive && second.IsInteractive);
-        Assert.True(((MemoryElement)first.Element!).Visible && ((MemoryElement)second.Element!).Visible);
-        Assert.Equal(0, first.Closes + second.Closes);
-        Assert.Equal(mixed ? 3 : 2, panels.Children.Count);
-        if (registered != null) Assert.True(registered.IsInteractive && registered.IsVisible);
+        Assert.Null(stack.Current);
+        Assert.Empty(panels.Children);
+        Assert.Equal(1, first.Closes);
+        Assert.Equal(1, second.Closes);
+        if (registered != null) Assert.Equal(NodeState.Disposed, registered.State);
     }
 
     [Fact]

@@ -280,7 +280,7 @@ public sealed class TypedPopToTests
     }
 
     [Fact]
-    public async Task SameBatchFailureRestoresOnlySurvivingPages()
+    public async Task FailedReturnRestoresSurvivingPagesAndAllowsIndependentPush()
     {
         await using var ui = await Create();
         var operation = Return();
@@ -293,8 +293,8 @@ public sealed class TypedPopToTests
         animation.SetResult(true);
         host.Tick();
         Assert.Same(failure, Assert.Throws<IOException>(operation.GetResult));
-        Assert.Same(failure, Assert.Throws<IOException>(() => push.GetResult()));
-        Assert.Null(other.Current);
+        Assert.Same(push.GetResult().View, other.Current);
+        Assert.True(other.Current!.IsInteractive);
         Assert.Equal(new[] { a, c }, pages.History);
         Assert.True(c.IsInteractive);
         Assert.False(a.IsVisible);

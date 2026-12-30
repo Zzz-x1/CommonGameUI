@@ -23,11 +23,35 @@ public sealed class RegisteredSchedulingTests
 
     private sealed class TypedPage : WindowView
     {
-        internal Exception? Failure;
+        internal Action? Entered;
 
-        protected override void OnOpen()
+        protected override void OnEntered(LifecycleContext context)
         {
-            if (Failure != null) ((MemoryElement)Element!).EnableFailure = Failure;
+            Entered?.Invoke();
+        }
+    }
+
+    private sealed class InputControl(int depth, IOException? error = null) : NodeLifecycle
+    {
+        internal MemoryElement Display = null!;
+        internal int EnteredCount;
+
+        public override async Task InitializeAsync(IUINode node, CancellationToken token)
+        {
+            for (int i = 0; i < depth; i++)
+            {
+                var child = new UINode();
+                await child.AttachAsync(node, i == depth - 1 ? "Button" : "Body", new MemoryElement(),
+                    token, initiallyVisible: true);
+                node = child;
+            }
+            Display = (MemoryElement)node.Element!;
+            Display.EnableFailure = error;
+        }
+
+        public override void Entered(LifecycleContext context)
+        {
+            EnteredCount++;
         }
     }
 
@@ -176,38 +200,176 @@ public sealed class RegisteredSchedulingTests
         Assert.Same(page, tabs.Items["Item"]);
     }
 
+    public static IEnumerable<object[]> InputCases()
+    {
+        bool[] flags = [false, true];
+        foreach (var scenario in flags)
+        foreach (var typedOther in flags)
+        foreach (var typedInventory in flags)
+        foreach (var otherFirst in flags)
+            yield return [scenario, typedOther, typedInventory, otherFirst];
+    }
+
+    private static Task OpenInventory(UIContext ui, StackContainerNode stack, bool typed,
+        InputControl control, Action entered)
+    {
+        if (typed)
+        {
+            var page = new TypedPage { Entered = entered };
+            page.AddLifecycle(control);
+            return stack.PushAsync(new Window<TypedPage>("Inventory", () => page)).AsTask();
+        }
+        ui.Register(() => new Page { Entered = entered }, "Inventory", configure: node => node.AddLifecycle(control));
+        return stack.PushAsync<Page>(playAnimation: false);
+    }
+
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task AFailedInputWriteRollsBackTheBatch(bool mixed, bool typedFailure)
+    [MemberData(nameof(InputCases))]
+    public async Task FailedInputWriteRestoresOnlyItsStack(bool nested, bool typedFailure, bool typedSuccess, bool failedFirst)
     {
         await using var ui = new UIContext(host, resources, host);
         var left = new StackContainerNode();
         var right = new StackContainerNode();
         await left.AttachAsync(ui.Root, "Left", new MemoryElement());
         await right.AttachAsync(ui.Root, "Right", new MemoryElement());
-        var error = new IOException("Cannot enable input");
-        int entered = 0;
-        ui.Register(() => new Page { Entered = () => entered++ }, "Page", configure: node =>
-        {
-            if (!typedFailure) ((MemoryElement)node.Element!).EnableFailure = error;
-        });
-        ui.Register(() => new CounterView(), "Other");
-        var registered = mixed ? null : left.PushAsync<CounterView>();
-        var typed = mixed ? left.PushAsync(new Window<TypedPage>("Other",
-            () => new TypedPage { Failure = typedFailure ? error : null })) : null;
-        var second = right.PushAsync<Page>();
+        ui.Register(() => new CounterView(), "Previous");
+        Task previous = typedFailure
+            ? right.PushAsync(new Window<TypedPage>("Previous", windowMode: WindowInstanceMode.Multiple)).AsTask()
+            : right.PushAsync<CounterView>(playAnimation: false);
         host.Tick();
-        Assert.True(second.IsFaulted);
-        Assert.Same(error, second.Exception!.InnerException);
-        if (registered != null) Assert.Same(error, registered.Exception!.InnerException);
-        if (typed != null) Assert.Same(error, Assert.Throws<IOException>(() => typed.GetResult()));
-        Assert.Null(left.Current);
-        Assert.Null(right.Current);
-        Assert.Equal(0, entered);
-        Assert.True(left.IsInteractive && right.IsInteractive);
-        Assert.All(resources.Loaded, display => Assert.False(display.Interactive));
+        await previous;
+        var prior = Assert.Single(right.History);
+        var error = new IOException("Cannot enable input");
+        var failure = new InputControl(nested ? 1 : 0, error);
+        var equipment = new TypedPage();
+        equipment.AddLifecycle(failure);
+        ui.Register(() => new UINode(), "Equipment", configure: node => node.AddLifecycle(failure));
+        Task Fail()
+        {
+            if (typedFailure)
+                return right.PushAsync(new Window<TypedPage>("Equipment", () => equipment,
+                    windowMode: WindowInstanceMode.Multiple)).AsTask();
+            return right.PushAsync<UINode>(playAnimation: false);
+        }
+
+        bool priorInteractiveOnEnter = false;
+        void Observe()
+        {
+            priorInteractiveOnEnter = right.Current == prior && prior.IsInteractive;
+        }
+        var control = new InputControl(1);
+        var failed = failedFirst ? Fail() : null;
+        var opened = OpenInventory(ui, left, typedSuccess, control, Observe);
+        failed ??= Fail();
+        host.Tick();
+
+        Assert.True(failed.IsFaulted);
+        Assert.Same(error, failed.Exception!.InnerException);
+        Assert.Same(error, Assert.Single(host.Errors));
+        Assert.Equal(0, failure.EnteredCount);
+        Assert.Same(prior, Assert.Single(right.History));
+        Assert.Same(prior, Assert.Single(right.Children));
+        Assert.Same(prior, right.Current);
+        Assert.True(prior.IsInteractive && ((MemoryElement)prior.Element!).Interactive);
+        Assert.True(opened.IsCompletedSuccessfully);
+        var inventory = Assert.Single(left.History);
+        Assert.True(inventory.IsInteractive && ((MemoryElement)inventory.Element!).Interactive);
+        Assert.Equal(1, control.EnteredCount);
+        Assert.True(priorInteractiveOnEnter);
+        var child = Assert.Single(inventory.Children);
+        Assert.True(child.IsInteractive && control.Display.Interactive);
+        Assert.True(child.IsVisible && control.Display.Visible);
+    }
+
+    [Fact]
+    public async Task IndependentFailuresKeepTheirOriginalErrorsAndPublishTheSuccessfulPush()
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var equipment = new StackContainerNode();
+        var inventory = new StackContainerNode();
+        var settings = new StackContainerNode();
+        await equipment.AttachAsync(ui.Root, "Equipment", new MemoryElement());
+        await inventory.AttachAsync(ui.Root, "Inventory", new MemoryElement());
+        await settings.AttachAsync(ui.Root, "Settings", new MemoryElement());
+        var first = new IOException("Equipment button");
+        var last = new IOException("Settings button");
+        var page = new TypedPage();
+        page.AddLifecycle(new InputControl(1, first));
+        ui.Register(() => new CounterView(), "Settings", configure: node => node.AddLifecycle(new InputControl(1, last)));
+
+        var typed = equipment.PushAsync(new Window<TypedPage>("Equipment", () => page));
+        var opened = inventory.PushAsync(new Window<TypedPage>("Inventory"));
+        var registered = settings.PushAsync<CounterView>();
+        host.Tick();
+
+        Assert.Same(first, Assert.Throws<IOException>(() => typed.GetResult()));
+        Assert.Same(last, registered.Exception!.InnerException);
+        Assert.Equal(new[] { first, last }, host.Errors);
+        Assert.Null(equipment.Current);
+        Assert.Null(settings.Current);
+        Assert.Same(opened.GetResult().View, inventory.Current);
+        Assert.True(inventory.Current!.IsInteractive);
+    }
+
+    [Theory]
+    [MemberData(nameof(InputCases))]
+    public async Task ModalOutcomeDeterminesIndependentOpeningInput(bool fail, bool typedModal, bool typedPage, bool modalFirst)
+    {
+        await using var ui = new UIContext(host, resources, host);
+        var pages = new StackContainerNode();
+        var modals = new ModalContainerNode();
+        await pages.AttachAsync(ui.Root, "Pages", new MemoryElement());
+        await modals.AttachAsync(ui.Root, "Dialogs", new MemoryElement());
+        var error = new IOException("Cannot enable reward");
+        var rewardButton = new InputControl(2, fail ? error : null);
+        var reward = new TypedPage();
+        reward.AddLifecycle(rewardButton);
+        ui.Register(() => new CounterView(), "Reward", configure: node => node.AddLifecycle(rewardButton));
+        Task ShowReward()
+        {
+            if (typedModal)
+                return modals.OpenAsync(new Window<TypedPage>("Reward", () => reward)).AsTask();
+            return modals.OpenAsync<CounterView>(playAnimation: false);
+        }
+
+        var inventoryButton = new InputControl(2);
+        bool? interactiveOnEnter = null;
+        void Observe()
+        {
+            interactiveOnEnter = pages.Current?.IsInteractive;
+        }
+        var dialog = modalFirst ? ShowReward() : null;
+        var opened = OpenInventory(ui, pages, typedPage, inventoryButton, Observe);
+        dialog ??= ShowReward();
+        host.Tick();
+
+        Assert.True(opened.IsCompletedSuccessfully);
+        Assert.Equal(fail, interactiveOnEnter);
+        Assert.Equal(fail, pages.Current!.IsInteractive);
+        Assert.True(inventoryButton.Display.Visible);
+        Assert.Equal(fail, inventoryButton.Display.Interactive);
+        Assert.Null(ui.PendingModal);
+        if (fail)
+        {
+            Assert.True(dialog.IsFaulted);
+            Assert.Same(error, dialog.Exception!.InnerException);
+            Assert.Same(error, Assert.Single(host.Errors));
+            Assert.Equal(0, rewardButton.EnteredCount);
+            Assert.Null(modals.Current);
+            Assert.Null(ui.InputOwner);
+        }
+        else
+        {
+            Assert.True(dialog.IsCompletedSuccessfully);
+            Assert.Same(modals.Current, ui.InputOwner);
+            Assert.True(rewardButton.Display.Visible && rewardButton.Display.Interactive);
+            var close = modals.Current!.CloseAsync();
+            host.Tick();
+            close.GetResult();
+            Assert.True(pages.Current.IsInteractive);
+            Assert.True(inventoryButton.Display.Interactive);
+            Assert.Empty(host.Errors);
+        }
     }
 
     [Theory]
@@ -394,16 +556,20 @@ public sealed class RegisteredSchedulingTests
         await left.AttachAsync(ui.Root, "Left", new MemoryElement());
         await right.AttachAsync(ui.Root, "Right", new MemoryElement());
         var trace = new List<string>();
-        bool published = false;
+        var entered = new List<string>();
+        void Observe(string side)
+        {
+            entered.Add(left.Current?.IsInteractive == true && right.Current?.IsInteractive == true ? side : "incomplete");
+        }
         ui.Register(() =>
         {
             trace.Add("left");
-            return new Page { Entered = () => published = right.Current != null };
+            return new Page { Entered = () => Observe("left") };
         }, "Left");
         var typed = new Window<TypedPage>("Right", () =>
         {
             trace.Add("right");
-            return new TypedPage();
+            return new TypedPage { Entered = () => Observe("right") };
         });
         var second = typedFirst ? right.PushAsync(typed) : null;
         var first = left.PushAsync<Page>();
@@ -413,7 +579,7 @@ public sealed class RegisteredSchedulingTests
         Assert.Equal(typedFirst ? ["right", "left"] : new[] { "left", "right" }, trace);
         Assert.True(first.IsCompletedSuccessfully);
         Assert.True(second.IsCompleted);
-        Assert.True(published);
+        Assert.Equal(trace, entered);
         Assert.Same(second.GetResult().View, right.Current);
     }
 
